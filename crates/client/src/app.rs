@@ -561,7 +561,18 @@ mod imp {
         /// and iOS only shows the keyboard for focus() during a gesture.
         fn drain_events(&mut self) {
             let events: Vec<AppEvent> = std::mem::take(&mut *self.queue.borrow_mut());
-            for ev in events {
+            let mut events = events.into_iter().peekable();
+            while let Some(ev) = events.next() {
+                // Drop a pointer move that is immediately superseded by another move of the
+                // same pointer: replaying every queued sample makes slow gestures (a large
+                // marquee) fall further behind each frame until the page freezes.
+                if let (AppEvent::Input(InputEvent::PointerMove(a)), Some(AppEvent::Input(InputEvent::PointerMove(b)))) =
+                    (&ev, events.peek())
+                    && a.pointer_id == b.pointer_id
+                    && self.tools.can_coalesce_moves()
+                {
+                    continue;
+                }
                 if self.debug && !matches!(ev, AppEvent::Input(InputEvent::PointerMove(_))) {
                     web_sys::console::log_1(&format!("xtt ev {ev:?} tool={:?} editing={}", self.tools.tool, self.tools.editing.is_some()).into());
                 }
@@ -903,8 +914,13 @@ mod imp {
         fn sync_ui(&mut self) {
             let sel = self.tools.selected_elements(&self.store);
             let (style, mixed) = selection_style(&sel, self.tools.style);
-            let mut kinds: Vec<xtt_doc::ElementKind> = sel.iter().map(|e| e.kind).collect();
-            kinds.dedup();
+            // Distinct kinds (few) — not one entry per element, which grows with a big selection.
+            let mut kinds: Vec<xtt_doc::ElementKind> = Vec::new();
+            for e in &sel {
+                if !kinds.contains(&e.kind) {
+                    kinds.push(e.kind);
+                }
+            }
             if kinds.is_empty()
                 && let Some(k) = format::tool_kind(self.tools.tool)
             {
