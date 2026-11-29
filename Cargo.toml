@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/protocol", "crates/doc", "crates/server", "crates/client"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["alloc"] }
+uuid = { version = "1", features = ["v7", "serde", "js"] }
+thiserror = "2"
+xtt-doc = { path = "crates/doc" }
+xtt-protocol = { path = "crates/protocol" }
+
+[profile.release]
+opt-level = "s"
+lto = true

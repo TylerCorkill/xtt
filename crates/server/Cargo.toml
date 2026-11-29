@@ -1,0 +1,19 @@
+[package]
+name = "xtt-server"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "xtt-server"
+path = "src/main.rs"
+
+[dependencies]
+xtt-doc.workspace = true
+xtt-protocol.workspace = true
+serde.workspace = true
+uuid.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.7", features = ["fs", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
