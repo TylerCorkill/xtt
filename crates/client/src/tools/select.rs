@@ -112,22 +112,28 @@ impl Tools {
             }
             State::Marquee { start, base, touching } => {
                 let r = rect_from_points(start, p.world);
-                let mut sel = base.clone();
                 // Fully-contained by default; alt = touching (DESIGN.md §3).
                 let found = if touching || p.mods.alt {
                     ctx.store.query_intersecting(r)
                 } else {
                     ctx.store.query_contained(r)
                 };
+                // Set membership, not `Vec::contains`: a big marquee selects thousands of
+                // elements and runs on every pointer move, so this must stay O(n).
+                let mut seen: std::collections::HashSet<ElementId> = base.iter().copied().collect();
+                let mut sel = base.clone();
+                sel.reserve(found.len());
                 for e in found {
-                    if !e.locked && !sel.contains(&e.id) {
+                    if !e.locked && seen.insert(e.id) {
                         sel.push(e.id);
                     }
                 }
                 if sel != self.selection {
                     self.selection = sel;
-                    self.touch();
                 }
+                // Always: the marquee rect follows the pointer even when the selection is
+                // unchanged (otherwise nothing re-renders and the box lags / jumps).
+                self.touch();
                 State::Marquee { start, base, touching }
             }
             State::Resizing { handle, frame, origins, keep_aspect } => {

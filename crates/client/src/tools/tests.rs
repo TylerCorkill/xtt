@@ -199,6 +199,21 @@ fn shift_click_and_marquee() {
 }
 
 #[test]
+fn marquee_rerenders_on_every_move_even_without_selection_change() {
+    let mut h = H::new();
+    h.rect(0.0, 0.0, 50.0, 50.0);
+    h.tool(Tool::Select);
+    h.down(300.0, 300.0, NONE);
+    for i in 1..=5 {
+        let v = h.tools.version;
+        h.mv(300.0 + i as f32 * 20.0, 300.0 + i as f32 * 10.0, NONE);
+        assert!(h.tools.selection.is_empty());
+        assert_ne!(h.tools.version, v, "marquee move {i} did not request a re-render");
+    }
+    h.up(400.0, 350.0, NONE);
+}
+
+#[test]
 fn resize_corner_and_shift_keeps_aspect() {
     let mut h = H::new();
     let id = h.rect(100.0, 100.0, 200.0, 100.0);

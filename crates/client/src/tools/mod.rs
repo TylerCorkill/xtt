@@ -434,6 +434,12 @@ impl Tools {
     }
 
     /// True while a pointer gesture is in progress (app flushes ops on a throttle then).
+    /// Whether intermediate pointer moves can be dropped (only the latest position matters).
+    /// False for gestures that consume every sample: freehand strokes and the eraser trail.
+    pub fn can_coalesce_moves(&self) -> bool {
+        !matches!(self.state, State::DrawPath { .. } | State::Erasing { .. } | State::Pinch)
+    }
+
     pub fn is_dragging(&self) -> bool {
         !matches!(self.state, State::Idle) || self.pan.is_some()
     }
