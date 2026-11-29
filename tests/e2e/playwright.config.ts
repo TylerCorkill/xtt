@@ -67,5 +67,12 @@ export default defineConfig({
       },
       metadata: { backend: 'webgl2' },
     },
+    {
+      // Safari: WebKit's WebGPU. Only the Safari-gap specs for now.
+      name: 'webkit',
+      testMatch: /safari\.spec\.ts/,
+      use: { ...devices['Desktop Safari'], viewport: { width: 1280, height: 800 } },
+      metadata: { backend: 'webgpu' },
+    },
   ],
 });
