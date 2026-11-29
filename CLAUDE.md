@@ -1,0 +1,59 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+xtt is a real-time collaborative whiteboard. It's Rust end to end: an axum/WebSocket server (native) and a Rust→wasm32 client that renders with WebGPU through `wgpu`, falling back to WebGL2.
+
+## Commands
+
+```sh
+make dev           # wasm-pack --dev build → web/pkg, then run server on http://127.0.0.1:8080
+make web-release   # optimized wasm build (use for perf checks; `make dev` builds an unoptimized client)
+make test          # cargo test --workspace
+make lint          # clippy native AND --target wasm32-unknown-unknown, -D warnings
+make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu + webgl2 projects
+```
+
+- Run a single test with `cargo test -p xtt-client --lib shift_click_and_marquee`. The packages are `xtt-doc`, `xtt-protocol`, `xtt-server`, `xtt-client` and `xtt-integration-tests`.
+- Ignored and bench tests:
+  - `cargo test -p xtt-integration-tests --release --test soak -- --ignored --nocapture`
+  - `cargo test -p xtt-client --release render::bench -- --ignored --nocapture` (needs a real GPU)
+- e2e against a server that's already running: set `XTT_E2E_URL=http://127.0.0.1:PORT`. Run one project with `npm run test:webgpu` from `tests/e2e`.
+- Server env vars:
+  - `XTT_ADDR` (default `127.0.0.1:8080`)
+  - `XTT_DB` (default `./xtt.db`)
+  - `XTT_WEB_DIR` (default `web`)
+  - Tuning knobs are in `crates/server/src/config.rs`.
+- In a git worktree, another checkout's server may already hold port 8080. Run with `XTT_ADDR=127.0.0.1:8081 cargo run -p xtt-server`. Each server serves its own checkout's `web/`.
+- `app.rs`, `ui/dom.rs` and `render/web.rs` compile only for wasm32. Native `cargo test`/`clippy` don't check them, so run the wasm clippy (part of `make lint`) after touching them.
+
+## Architecture
+
+The design doc is `docs/ARCHITECTURE.md`. The UX spec and DOM contract (ids, `data-*` attributes, shortcuts) are in `docs/DESIGN.md`. The bug tracker is `docs/notes/bugs.md`.
+
+**Shared crates (compiled for both targets):**
+- `xtt-doc` is the I/O-free document model. Each element field is an LWW register stamped `(lamport, client_id)`. `Document::apply` is commutative and idempotent, so replicas converge in any order. Deletion is a tombstone field. Z-order uses fractional-index strings (`zindex::between`), with ties broken by id; `paint_cmp` is the canonical order.
+- `xtt-protocol` defines `ClientMsg`/`ServerMsg` with the postcard codec. It is the source of truth for the wire format.
+
+**Server (`crates/server`):** `BoardRegistry` spawns one `BoardActor` per board. The actor is the single writer: it validates, applies, assigns `seq`, persists to SQLite (an op log plus periodic snapshots) and fans out through bounded per-peer channels. A slow peer gets dropped and resyncs. The server is authoritative only for ordering. Presence is rate-limited and dropped silently when it's over the limit or invalid.
+
+**Client (`crates/client`):** `app.rs` owns everything and runs a rAF loop:
+1. `net.poll()`
+2. Drain queued `AppEvent`s into `tools`
+3. Ops → net (throttled while dragging)
+4. Presence (throttled to ~30 Hz inside `net/engine.rs`)
+5. `sync_ui`
+6. Render only when the key `(store.version, camera, tools.version, peers_version, dark)` changes.
+
+- DOM listeners never borrow the app. They push `AppEvent`s onto a queue that the frame drains.
+- `tools/` is pure Rust with no web-sys, and is unit-tested natively (`tools/tests.rs` drives it with synthetic pointer events through an `H` harness). It turns `InputEvent`/`Command` into ops via `edit::Editor`, which stamps them, applies them optimistically and records inverses for per-user undo. Undo emits new ops; it never rewinds. Call `tools.touch()` whenever overlay-visible state changes, otherwise nothing re-renders.
+- `store/` wraps `xtt_doc::Document` with an `rstar` R-tree for culling, hit testing and marquee queries.
+- `net/` keeps a pending queue until `Ack` and re-sends after reconnect. `Hello{last_seq}` gets back a `Sync::Delta` or a `Snapshot`.
+- `render/`:
+  - `frame.rs` (pure, tested) turns a `Scene` into instances, meshes, texts and paint-order layers. It rebuilds the whole scene on every dirty frame.
+  - `gpu.rs` holds the wgpu pipelines: SDF quads for shapes, `lyon` meshes for paths, `glyphon` text.
+  - The overlay (selection, handles, marquee, remote cursors) is drawn as a final layer.
+- `ui/` binds the designer-owned DOM shell in `web/index.html` and `web/style.css`. `format.rs` holds the pure, testable helpers. `dom.rs` diffs state into the DOM.
+- Text editing uses a positioned DOM `<textarea>` over the canvas.
+
+**Performance:** per-pointer-move work in tools has to stay O(n) in the selection size. A big marquee can select thousands of elements, and the dev wasm build is unoptimized. `drain_events` drops a queued pointer move when the next queued event is a move from the same pointer, except while drawing freehand or erasing (`Tools::can_coalesce_moves`).
