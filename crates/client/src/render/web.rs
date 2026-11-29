@@ -2,7 +2,7 @@
 
 use super::gpu::Gpu;
 use super::{PngFuture, RenderStats, Renderer, Scene};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::HtmlCanvasElement;
 use xtt_doc::{Color, Element};
 use xtt_protocol::Rect;
@@ -22,8 +22,38 @@ fn log(msg: &str) {
     web_sys::console::log_1(&msg.into());
 }
 
+/// `GPUAdapterInfo` members wgpu reads in `Adapter::get_info()`, with the value to report when
+/// the browser doesn't implement them. Safari (27.x) has no `subgroupMinSize`/`subgroupMaxSize`;
+/// wgpu's bindings expect numbers, and in debug builds wasm-bindgen throws on `undefined`, which
+/// aborted boot before the socket and input listeners were set up.
+const ADAPTER_INFO_DEFAULTS: &[(&str, &str)] =
+    &[("subgroupMinSize", "return 0"), ("subgroupMaxSize", "return 0"), ("isFallbackAdapter", "return false")];
+
+/// Define getters for any `ADAPTER_INFO_DEFAULTS` member missing from `GPUAdapterInfo.prototype`.
+/// Members the browser implements are left alone. No-op without WebGPU.
+fn polyfill_adapter_info() {
+    let global = js_sys::global();
+    let Ok(class) = js_sys::Reflect::get(&global, &"GPUAdapterInfo".into()) else { return };
+    if class.is_undefined() {
+        return;
+    }
+    let Ok(proto) = js_sys::Reflect::get(&class, &"prototype".into()) else { return };
+    let Some(proto) = proto.dyn_ref::<js_sys::Object>() else { return };
+    for &(name, body) in ADAPTER_INFO_DEFAULTS {
+        if js_sys::Reflect::has(proto, &name.into()).unwrap_or(true) {
+            continue;
+        }
+        let desc = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&desc, &"get".into(), &js_sys::Function::new_no_args(body));
+        let _ = js_sys::Reflect::set(&desc, &"configurable".into(), &true.into());
+        js_sys::Object::define_property(proto, &name.into(), &desc);
+        log(&format!("xtt: GPUAdapterInfo.{name} missing; using default"));
+    }
+}
+
 impl WebRenderer {
     pub async fn create(canvas: HtmlCanvasElement) -> Result<Self, JsValue> {
+        polyfill_adapter_info();
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL;
         let instance = wgpu::util::new_instance_with_webgpu_detection(desc).await;
