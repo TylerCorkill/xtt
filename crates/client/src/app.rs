@@ -101,6 +101,8 @@ mod imp {
         last_selection_len: usize,
         last_dpr: f32,
         reload_shown: bool,
+        /// `localStorage['xtt:debug']` set → log queued events.
+        debug: bool,
         queue: Queue,
     }
 
@@ -167,6 +169,7 @@ mod imp {
             last_selection_len: 0,
             last_dpr: 0.0,
             reload_shown: false,
+            debug: dom::window().local_storage().ok().flatten().and_then(|s| s.get_item("xtt:debug").ok().flatten()).is_some(),
             queue: queue.clone(),
         }));
         app.borrow_mut().resize();
@@ -180,6 +183,13 @@ mod imp {
 
     fn push(q: &Queue, e: AppEvent) {
         q.borrow_mut().push(e);
+    }
+
+    /// Run queued events now if the app isn't already mid-frame (re-entrant events stay queued).
+    fn drain_now(app: &Rc<RefCell<App>>) {
+        if let Ok(mut a) = app.try_borrow_mut() {
+            a.drain_events();
+        }
     }
 
     fn mods_of(e: &web_sys::MouseEvent) -> Modifiers {
@@ -262,9 +272,11 @@ mod imp {
             })?;
         }
         {
-            let (q, c) = (q.clone(), canvas.clone());
+            let (q, c, a) = (q.clone(), canvas.clone(), app.clone());
             listen::<PointerEvent>(cv, "pointerup", None, move |e| {
                 push(&q, AppEvent::Input(InputEvent::PointerUp(pointer_info(&c, &e))));
+                // After the browser's mousedown focus handling, so the text editor keeps focus.
+                drain_now(&a);
             })?;
         }
         {
@@ -388,7 +400,7 @@ mod imp {
             let q = q.clone();
             listen::<web_sys::MouseEvent>(&doc, "click", None, move |e| {
                 let Some(t) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
-                if let Ok(Some(b)) = t.closest("[data-tool]") {
+                if let Ok(Some(b)) = t.closest("button[data-tool]") {
                     if let Some(tool) = b.get_attribute("data-tool").and_then(|n| Tool::from_name(&n)) {
                         push(&q, AppEvent::SetTool(tool));
                     }
@@ -402,7 +414,7 @@ mod imp {
                     }
                     return;
                 }
-                if let Ok(Some(b)) = t.closest("[data-action]") {
+                if let Ok(Some(b)) = t.closest("button[data-action], [role=menuitem][data-action]") {
                     if b.has_attribute("disabled") {
                         return;
                     }
@@ -543,6 +555,21 @@ mod imp {
             (&mut self.tools, Ctx { store: &mut self.store, camera: &mut self.camera })
         }
 
+        /// Process queued input and UI requests. Also called synchronously from pointer
+        /// listeners so that opening the text editor (and focusing it) happens inside the
+        /// user gesture: otherwise keys typed before the next frame act as tool shortcuts,
+        /// and iOS only shows the keyboard for focus() during a gesture.
+        fn drain_events(&mut self) {
+            let events: Vec<AppEvent> = std::mem::take(&mut *self.queue.borrow_mut());
+            for ev in events {
+                if self.debug && !matches!(ev, AppEvent::Input(InputEvent::PointerMove(_))) {
+                    web_sys::console::log_1(&format!("xtt ev {ev:?} tool={:?} editing={}", self.tools.tool, self.tools.editing.is_some()).into());
+                }
+                self.on_event(ev);
+            }
+            self.handle_requests();
+        }
+
         fn frame(&mut self, t: f64) {
             let dt = (t - self.last_frame_ms).clamp(0.0, 250.0);
             self.last_frame_ms = t;
@@ -565,11 +592,7 @@ mod imp {
             }
 
             // 2. queued input / UI events
-            let events: Vec<AppEvent> = std::mem::take(&mut *self.queue.borrow_mut());
-            for ev in events {
-                self.on_event(ev);
-            }
-            self.handle_requests();
+            self.drain_events();
 
             // Ops → network (live while dragging, throttled; immediately otherwise).
             let ops = self.tools.take_ops();

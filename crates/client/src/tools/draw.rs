@@ -8,6 +8,21 @@ use super::geom::*;
 use super::*;
 use xtt_doc::Color;
 
+/// Live freehand strokes are re-simplified once they reach this many points (BUG-2).
+const LIVE_POINT_BUDGET: usize = xtt_doc::validate::MAX_POINTS / 2;
+
+/// RDP-simplify, doubling epsilon until the result fits in `cap` points.
+fn simplify_to_cap(points: &[Point], epsilon: f32, cap: usize) -> Vec<Point> {
+    let mut eps = epsilon.max(1e-4);
+    loop {
+        let out = simplify(points, eps);
+        if out.len() <= cap || out.len() <= 2 {
+            return out;
+        }
+        eps *= 2.0;
+    }
+}
+
 const SNAP_STEP: f32 = std::f32::consts::PI / 12.0;
 
 impl Tools {
@@ -90,6 +105,10 @@ impl Tools {
                     // Skip sub-pixel jitter; simplification happens on commit.
                     if dist(last, p.world) * zoom >= 1.0 {
                         abs.push(p.world);
+                        // Keep the live stroke under the server's per-element point cap.
+                        if abs.len() >= LIVE_POINT_BUDGET {
+                            abs = simplify_to_cap(&abs, 0.5 / zoom, LIVE_POINT_BUDGET / 2);
+                        }
                         let (t, rel) = path_from_abs(&abs, 0.0);
                         self.editor.set(ctx.store, id, Field::Transform(t));
                         self.editor.set(ctx.store, id, Field::Points(rel));
@@ -164,7 +183,7 @@ impl Tools {
                     if dist(*abs.last().expect("pts"), p.world) * zoom >= 1.0 {
                         abs.push(p.world);
                     }
-                    let simplified = simplify(&abs, 0.5 / zoom);
+                    let simplified = simplify_to_cap(&abs, 0.5 / zoom, xtt_doc::validate::MAX_POINTS);
                     let (t, rel) = path_from_abs(&simplified, 0.0);
                     self.editor.set(ctx.store, id, Field::Transform(t));
                     self.editor.set(ctx.store, id, Field::Points(rel));

@@ -34,7 +34,8 @@ test.describe('collaboration (two contexts on one board)', () => {
   test('undo in A does not remove B\'s shape', async ({ alice, bob, board, request }) => {
     await openBoard(alice, board);
     await openBoard(bob, board);
-    await drawRect(alice, 200, 200, 300, 300);
+    // x ≥ 260: the style panel (left, ~210px wide) opens with the rectangle tool.
+    await drawRect(alice, 300, 200, 400, 300);
     await expectExport(request, board, (els) => live(els).length === 1, 'A rect');
     await drawRect(bob, 600, 200, 700, 300);
     await expectExport(request, board, (els) => live(els).length === 2, 'both rects');

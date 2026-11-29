@@ -2,6 +2,23 @@
 
 Announcements, contract changes, requests to other roles. Newest at top.
 
+## [STATUS 2] Eng 2/Eng 3 APIs adopted + browser-verified (Playwright, 2 contexts, server :8084)
+- Adopted: `net::resolve_board_id()`, `needs_reload()` (shows `#fatal` re-titled "new version"), `reconnect_now()`
+  on `online`, peers cleared on `Disconnected`, `get_live`/`is_live` everywhere, `xtt_doc::ops` builders for
+  create/set/delete/z-order/duplicate (recorded for undo via `Editor::apply_ops`). Undo survives a snapshot
+  resync (changes to vanished/placeholder elements are skipped) — unit-tested.
+- Renderer: `overlay.erasing` (eraser dims to 30 %), `overlay.theme` + `Scene.background = theme.background()`
+  from `html[data-theme]` / `xtt:theme`, PNG export via `renderer.export_png` + `content_bounds(…, 24)` → Blob download.
+- **Bug fixed**: delegated click used `closest('[data-tool]')`, which matched `<body data-tool>` → every canvas
+  click re-sent SetTool (cancelled drawing, closed the text editor). Now `button[data-tool]`.
+- Verified in Chromium (WebGL2; WebGPU in headless hits a device-lost — Eng 3 FYI): tool buttons + shortcuts,
+  draw rect/ellipse/arrow/text/sticky, style swatch on selection, shift-resize, arrow follows bound shape,
+  eraser preview, undo/redo, zoom buttons/ctrl+wheel/fit, context menu, grid, tool lock, dark theme, export
+  download, second client sees shapes live + remote cursor + avatar label.
+- Debug: `localStorage['xtt:debug']=1` logs queued app events to the console.
+- **Eng 3 request**: Text elements wrap at `transform.w`; DOM vs glyphon metrics differ so I pad measured width ×1.15.
+  Consider not wrapping `Text` (only explicit newlines) so this slack can go.
+
 ## [STATUS 1] tools/ + ui/ + app.rs landed
 
 ### What exists

@@ -56,13 +56,13 @@ test.describe('shortcuts, a11y, backend', () => {
     await expect(alice.locator('#btn-redo')).toBeEnabled();
   });
 
-  test('delete key tombstones the selection', async ({ alice, board, request }) => {
+  test('delete key deletes the selection', async ({ alice, board, request }) => {
     await openBoard(alice, board);
     await drawRect(alice, 300, 300, 450, 400);
     await expectExport(request, board, (els) => live(els).length === 1, 'drawn');
     await alice.mouse.click(300, 350); // edge of rect, select tool active
     await alice.keyboard.press('Delete');
-    await expectExport(request, board, (els) => els.length === 1 && live(els).length === 0, 'tombstoned, not removed');
+    await expectExport(request, board, (els) => live(els).length === 0, 'deleted (export lists live elements only; tombstones are covered by Rust tests)');
   });
 
   test('a11y basics: names, roles, focus', async ({ alice, board }) => {
@@ -110,5 +110,25 @@ test.describe('shortcuts, a11y, backend', () => {
     await zoom.click();
     await expect(zoom).toHaveText('100%');
     expect((alice as any).__errors).toEqual([]);
+  });
+});
+
+test.describe('text entry', () => {
+  // Regression: the editor used to open on the next animation frame, so keys typed right
+  // after the click were consumed as tool shortcuts ("Fast typing" → "t typing").
+  test('typing immediately after placing text/sticky keeps every character', async ({ alice, board, request }) => {
+    await openBoard(alice, board);
+    await selectTool(alice, 'sticky');
+    await alice.mouse.click(500, 300);
+    await alice.keyboard.type('Fast sticky');
+    await alice.keyboard.press('Escape');
+    await selectTool(alice, 'text');
+    await alice.mouse.click(800, 550);
+    await alice.keyboard.type('Hello there');
+    await alice.keyboard.press('Escape');
+    await expectExport(request, board, (els) => {
+      const texts = live(els).map((e) => (e as { text?: string }).text).sort();
+      return JSON.stringify(texts) === JSON.stringify(['Fast sticky', 'Hello there']);
+    }, 'both texts complete');
   });
 });

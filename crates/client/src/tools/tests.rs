@@ -564,3 +564,28 @@ fn duplicate_and_delete_use_doc_builders_with_undo() {
     h.cmd(Command::Undo);
     assert_eq!(h.live().len(), 1);
 }
+
+/// BUG-2: a very long, wiggly pen stroke must stay within the server's point cap,
+/// both while drawing and after commit.
+#[test]
+fn long_pen_stroke_is_capped() {
+    let mut h = H::new();
+    h.cam.zoom = 20.0; // high zoom → tiny simplification epsilon
+    h.tool(Tool::Pen);
+    let m = Modifiers::default();
+    h.down(10.0, 10.0, m);
+    let mut max_live = 0;
+    for i in 0..25_000 {
+        let x = 10.0 + (i % 900) as f32 + (i as f32 * 0.37).sin() * 3.0;
+        let y = 10.0 + (i / 900) as f32 * 25.0 + if i % 2 == 0 { 4.0 } else { -4.0 };
+        h.mv(x, y, m);
+        if let Some(e) = h.live().first() {
+            max_live = max_live.max(e.points.len());
+        }
+    }
+    h.up(500.0, 500.0, m);
+    let e = h.live()[0].clone();
+    assert!(max_live <= xtt_doc::validate::MAX_POINTS, "live stroke had {max_live} points");
+    assert!(e.points.len() <= xtt_doc::validate::MAX_POINTS, "committed {} points", e.points.len());
+    assert!(e.points.len() > 100, "stroke over-simplified to {} points", e.points.len());
+}

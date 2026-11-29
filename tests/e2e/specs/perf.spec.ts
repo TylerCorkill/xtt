@@ -13,6 +13,13 @@ test('5k elements: pan frame times', async ({ alice, board, baseURL }, info) => 
   const ws = baseURL!.replace(/^http/, 'ws') + `/ws/${board}`;
   execFileSync(seedBin, [ws, board, '5000'], { stdio: 'inherit' });
   await openBoard(alice, board);
+  // Frame budgets are meaningless on a software rasterizer (headless Chromium's WebGL2 = SwiftShader).
+  const gpu = await alice.evaluate(() => {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+    return String((ext && gl!.getParameter(ext.UNMASKED_RENDERER_WEBGL)) ?? gl?.getParameter(gl.RENDERER) ?? '');
+  });
+  test.skip(info.project.name === 'webgl2' && /swiftshader|llvmpipe|software/i.test(gpu), `software GPU (${gpu})`);
   await alice.locator('[data-action="zoom-fit"]').click().catch(() => {});
   const frames: number[] = await alice.evaluate(async () => {
     const out: number[] = [];

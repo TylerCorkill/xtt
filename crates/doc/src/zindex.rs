@@ -53,7 +53,10 @@ pub fn try_between(a: Option<&str>, b: Option<&str>) -> Result<String, ZError> {
     }
     let da = digits_of(a.unwrap_or("")).unwrap_or_default();
     let db = b.and_then(digits_of);
-    let out = midpoint(&da, db.as_deref());
+    // Appending on top is the common path (every new element): increment instead of
+    // bisecting, so key length grows ~log(n) rather than ~1 digit per 5 inserts.
+    let appended = if db.is_none() && !da.is_empty() { append_after(&da) } else { None };
+    let out = appended.unwrap_or_else(|| midpoint(&da, db.as_deref()));
     Ok(out.into_iter().map(|d| DIGITS[d] as char).collect())
 }
 
@@ -93,6 +96,50 @@ fn fill(a: Option<String>, b: Option<String>, n: usize, out: &mut Vec<String>) {
     fill(a, Some(mid.clone()), left, out);
     out.push(mid.clone());
     fill(Some(mid), b, n - 1 - left, out);
+}
+
+/// Smallest-ish key above `a` using a length-prefixed integer head:
+/// head digit 'a'..'y' (36..=60) means an integer part of (head - 35) digits follows,
+/// so "a1".."az", then "b11".."bzz", "c111"… sort correctly and stay short.
+/// Integer parts never end in '0' (keeps keys valid). Returns None to fall back to bisection.
+fn append_after(a: &[usize]) -> Option<Vec<usize>> {
+    const FIRST_HEAD: usize = 36; // 'a'
+    const LAST_HEAD: usize = 60; // 'y'; 'z' is left to bisection
+    let h = *a.first()?;
+    if h < FIRST_HEAD {
+        return Some(vec![FIRST_HEAD, 1]);
+    }
+    if h > LAST_HEAD {
+        return None;
+    }
+    let len = h - FIRST_HEAD + 1;
+    let mut int: Vec<usize> = (0..len).map(|i| a.get(1 + i).copied().unwrap_or(0)).collect();
+    loop {
+        let mut carry = true;
+        for d in int.iter_mut().rev() {
+            *d += 1;
+            if *d == BASE {
+                *d = 0;
+            } else {
+                carry = false;
+                break;
+            }
+        }
+        if carry {
+            if h == LAST_HEAD {
+                return None;
+            }
+            let mut v = vec![h + 1];
+            v.extend(std::iter::repeat_n(1, len + 1));
+            return Some(v);
+        }
+        if int.last() != Some(&0) {
+            break;
+        }
+    }
+    let mut v = vec![h];
+    v.extend(int);
+    Some(v)
 }
 
 /// Digits of a key strictly between a and b (b = None: +inf). a < b, both valid.
@@ -141,6 +188,25 @@ mod tests {
             let n = between(Some(&a), Some(&k));
             assert!(a < n && n < k && is_valid(&n));
             k = n;
+        }
+    }
+
+    #[test]
+    fn top_inserts_stay_short() {
+        let mut top: Option<String> = None;
+        for _ in 0..5000 {
+            let k = between(top.as_deref(), None);
+            if let Some(t) = &top {
+                assert!(k > *t, "{k} <= {t}");
+            }
+            assert!(is_valid(&k), "{k}");
+            top = Some(k);
+        }
+        assert!(top.unwrap().len() <= 5);
+        // also from a fractional / legacy key
+        for a in ["V", "a1V", "b1", "bzz", "zzV"] {
+            let k = between(Some(a), None);
+            assert!(k.as_str() > a && is_valid(&k), "{a} -> {k}");
         }
     }
 

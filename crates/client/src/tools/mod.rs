@@ -251,6 +251,8 @@ pub const BIND_DISTANCE_PX: f32 = 8.0;
 pub const DRAG_THRESHOLD_PX: f32 = 3.0;
 pub const DOUBLE_CLICK_MS: f64 = 400.0;
 pub const HIT_TOLERANCE_PX: f32 = 6.0;
+/// Width multiplier applied to DOM-measured text on commit (see `commit_text`).
+pub const TEXT_WIDTH_SLACK: f32 = 1.15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
@@ -1020,6 +1022,9 @@ impl Tools {
         self.request(UiRequest::EndTextEdit);
         let text = text.trim_end_matches('\n');
         let blank = text.trim().is_empty();
+        // DOM font metrics differ from the renderer's; pad the width so the renderer's
+        // wrap width (= transform.w) never wraps a line the textarea showed unwrapped.
+        let measured = measured.map(|m| pt(m.x * TEXT_WIDTH_SLACK + edit.font_size * 0.5, m.y));
         match (edit.kind, edit.is_new) {
             (ElementKind::Text, true) => {
                 if !blank {

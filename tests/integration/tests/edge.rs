@@ -127,3 +127,29 @@ async fn reconnect_storm_converges_without_duplicates() {
         assert!(all[1].doc.get(id).is_some(), "element lost in reconnect storm");
     }
 }
+
+/// Normal usage puts every new element on top: `between(top_z, None)`. A board must accept
+/// thousands of those (keys must not grow linearly past the server's z-length cap).
+#[tokio::test]
+async fn thousands_of_top_inserts_are_accepted() {
+    let server = TestServer::start().await;
+    let board = unique_board("ztop");
+    let mut a = Client::join(&server, &board, 1).await;
+    for _ in 0..15 {
+        let mut ops = Vec::new();
+        for _ in 0..200 {
+            let (_, op) = a.create(ElementKind::Rectangle, 0.0, 0.0);
+            a.doc.apply(&op);
+            ops.push(op);
+        }
+        a.send_ops(ops);
+        a.pump_until("ack or error", STEP, |c| {
+            c.pending.is_empty() || c.events.iter().any(|e| matches!(e, ServerMsg::Error { .. }))
+        })
+        .await;
+        let errs: Vec<_> = a.events.iter().filter(|e| matches!(e, ServerMsg::Error { .. })).collect();
+        assert!(errs.is_empty(), "after {} top-inserts the server rejects new elements: {:.300?}", a.doc.len(), errs);
+    }
+    let top = a.doc.top_z().unwrap().len();
+    assert!(top <= 64, "z key length after 3000 top-inserts is {top}; should grow ~log(n)");
+}

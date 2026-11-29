@@ -1,0 +1,30 @@
+# xtt — collaborative whiteboard
+
+Real-time multi-user whiteboard (Excalidraw/tldraw scope). Rust end to end: an axum/WebSocket
+server and a Rust→WebAssembly client that renders with **WebGPU** (wgpu, WebGL2 fallback).
+
+## Run
+```sh
+make dev            # build the wasm client into web/pkg, start the server on http://127.0.0.1:8080
+```
+Open the URL, then share the `/b/<id>` link (or open it in a second window) to collaborate.
+Env: `XTT_ADDR` (listen addr), `XTT_DB` (SQLite path, default `./xtt.db`), `XTT_WEB_DIR` (default `web`).
+
+## Features
+Infinite canvas (pan/zoom/fit, grid) · select, hand, rectangle, ellipse, diamond, line, arrow (binds to
+shapes), pen, text, sticky, eraser · move/resize/rotate, multi-select, duplicate, copy/paste, z-order,
+lock · style panel (stroke, fill, width, dash, opacity, font size) · per-user undo/redo · live cursors,
+presence avatars, remote selections · offline edit queue + reconnect resync · persistence · PNG export ·
+light/dark · keyboard shortcuts (`?`).
+
+## Test
+```sh
+make test           # cargo test --workspace (unit, property, server + black-box integration)
+make lint           # clippy native + wasm32, -D warnings
+make e2e            # Playwright, two browser contexts per board (WebGPU + WebGL2 projects)
+```
+
+## Docs
+- `docs/ARCHITECTURE.md` — system design, consistency model, protocol, scaling path
+- `docs/DESIGN.md` — UX spec, DOM contract, tokens, shortcuts
+- `docs/TEST_PLAN.md` — QA plan; `docs/notes/bugs.md` — bug tracker; `docs/notes/*` — team notes

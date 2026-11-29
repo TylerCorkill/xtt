@@ -37,3 +37,9 @@ png = "0.18"
 [dev-dependencies]
 proptest = "1" # store/net tests (Eng 2)
 pollster = "0.4"
+
+# wasm-pack 0.10's bundled wasm-opt (binaryen v90) can't parse modern wasm (reference
+# types etc.), so it's disabled; rustc's opt-level="s" + LTO still apply. Re-enable after
+# upgrading wasm-pack (>= 0.13 bundles a current binaryen).
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

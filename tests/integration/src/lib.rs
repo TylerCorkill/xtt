@@ -560,11 +560,12 @@ impl Client {
             let left = deadline.saturating_duration_since(Instant::now());
             match tokio::time::timeout(left, self.rx.recv()).await {
                 Err(_) => panic!(
-                    "client {}: timed out waiting for {what} (seq={}, pending={:?}, closed={})",
+                    "client {}: timed out waiting for {what} (seq={}, pending={:?}, closed={}, last events={:?})",
                     self.id,
                     self.seq,
                     self.pending.keys().collect::<Vec<_>>(),
-                    self.closed
+                    self.closed,
+                    &self.events[self.events.len().saturating_sub(3)..]
                 ),
                 Ok(Some(Some(m))) => self.handle(m),
                 Ok(_) => {
