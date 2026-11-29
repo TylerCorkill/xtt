@@ -7,10 +7,10 @@ edition = "2024"
 version = "0.1.0"
 
 [workspace.dependencies]
-serde = { version = "1", features = ["derive"] }
-postcard = { version = "1", features = ["alloc"] }
-uuid = { version = "1", features = ["v7", "serde", "js"] }
-thiserror = "2"
+serde = { version = "1.0.229", features = ["derive"] }
+postcard = { version = "1.2", features = ["alloc"] }
+uuid = { version = "1.29", features = ["v7", "serde", "js"] }
+thiserror = "2.0.21"
 xtt-doc = { path = "crates/doc" }
 xtt-protocol = { path = "crates/protocol" }
 

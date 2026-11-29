@@ -10,5 +10,5 @@ thiserror.workspace = true
 xtt-doc.workspace = true
 
 [dev-dependencies]
-proptest = "1"
+proptest = "1.12"
 xtt-doc = { workspace = true, features = ["testing"] }

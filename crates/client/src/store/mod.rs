@@ -147,7 +147,7 @@ impl Store {
         let env = AABB::from_corners([p.x - t, p.y - t], [p.x + t, p.y + t]);
         let mut hits: Vec<&Element> = self
             .tree
-            .locate_in_envelope_intersecting(&env)
+            .locate_in_envelope_intersecting(env)
             .filter_map(|en| self.doc.get_live(en.id))
             .filter(|e| hit_element(e, p, t))
             .collect();
@@ -163,7 +163,7 @@ impl Store {
     pub fn query_intersecting(&self, r: Rect) -> Vec<&Element> {
         let mut v: Vec<&Element> = self
             .tree
-            .locate_in_envelope_intersecting(&rect_aabb(r))
+            .locate_in_envelope_intersecting(rect_aabb(r))
             .filter_map(|en| self.doc.get_live(en.id))
             .collect();
         v.sort_by(|a, b| paint_cmp(a, b));
@@ -174,7 +174,7 @@ impl Store {
     pub fn query_contained(&self, r: Rect) -> Vec<&Element> {
         let mut v: Vec<&Element> = self
             .tree
-            .locate_in_envelope(&rect_aabb(r))
+            .locate_in_envelope(rect_aabb(r))
             .filter_map(|en| self.doc.get_live(en.id))
             .collect();
         v.sort_by(|a, b| paint_cmp(a, b));
