@@ -1,0 +1,566 @@
+use super::geom::pt;
+use super::*;
+use xtt_doc::{Op, Stamp};
+
+const ME: ClientId = 7;
+const OTHER: ClientId = 9;
+
+struct H {
+    tools: Tools,
+    store: Store,
+    cam: Camera,
+    t: f64,
+}
+
+impl H {
+    fn new() -> Self {
+        Self {
+            tools: Tools::new(ME),
+            store: Store::default(),
+            cam: Camera { width: 1000.0, height: 800.0, ..Default::default() },
+            t: 1000.0,
+        }
+    }
+    fn ev(&mut self, e: InputEvent) {
+        let mut ctx = Ctx { store: &mut self.store, camera: &mut self.cam };
+        self.tools.handle(e, &mut ctx);
+    }
+    fn cmd(&mut self, c: Command) {
+        let mut ctx = Ctx { store: &mut self.store, camera: &mut self.cam };
+        self.tools.exec(c, &mut ctx);
+    }
+    fn tool(&mut self, t: Tool) {
+        self.cmd(Command::SetTool(t));
+    }
+    fn info(&mut self, x: f32, y: f32, mods: Modifiers) -> PointerInfo {
+        self.t += 500.0; // far apart: no accidental double clicks
+        PointerInfo { screen: pt(x, y), mods, time_ms: self.t, ..Default::default() }
+    }
+    fn down(&mut self, x: f32, y: f32, mods: Modifiers) {
+        let i = self.info(x, y, mods);
+        self.ev(InputEvent::PointerDown(i));
+    }
+    fn mv(&mut self, x: f32, y: f32, mods: Modifiers) {
+        let i = self.info(x, y, mods);
+        self.ev(InputEvent::PointerMove(i));
+    }
+    fn up(&mut self, x: f32, y: f32, mods: Modifiers) {
+        let i = self.info(x, y, mods);
+        self.ev(InputEvent::PointerUp(i));
+    }
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32), mods: Modifiers) {
+        self.down(from.0, from.1, mods);
+        let steps = 4;
+        for i in 1..=steps {
+            let f = i as f32 / steps as f32;
+            self.mv(from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f, mods);
+        }
+        self.up(to.0, to.1, mods);
+    }
+    fn live(&self) -> Vec<&Element> {
+        self.store.doc.visible_sorted()
+    }
+    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32) -> ElementId {
+        self.tool(Tool::Rectangle);
+        self.drag((x, y), (x + w, y + h), NONE);
+        let id = self.tools.selection[0];
+        self.tools.take_ops();
+        id
+    }
+    fn t_of(&self, id: ElementId) -> Transform {
+        self.store.doc.get(id).unwrap().transform
+    }
+}
+
+const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false, meta: false };
+const SHIFT: Modifiers = Modifiers { shift: true, ctrl: false, alt: false, meta: false };
+const ALT: Modifiers = Modifiers { shift: false, ctrl: false, alt: true, meta: false };
+
+fn approx(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+#[test]
+fn draw_rect_produces_create_with_transform() {
+    let mut h = H::new();
+    h.tool(Tool::Rectangle);
+    h.drag((100.0, 100.0), (300.0, 250.0), NONE);
+    let ops = h.tools.take_ops();
+    let create = ops.iter().find(|o| matches!(o, Op::Create { .. })).expect("create op");
+    let Op::Create { kind, id, stamp, .. } = create else { unreachable!() };
+    assert_eq!(*kind, ElementKind::Rectangle);
+    assert_eq!(stamp.client, ME);
+    let t = h.t_of(*id);
+    assert_eq!((t.x, t.y, t.w, t.h), (100.0, 100.0, 200.0, 150.0));
+    // Live growth was coalesced: at most one Set Transform for the element survives.
+    let sets = ops.iter().filter(|o| matches!(o, Op::Set { field: Field::Transform(_), .. })).count();
+    assert_eq!(sets, 1);
+    // Tool returns to select with the new shape selected.
+    assert_eq!(h.tools.tool, Tool::Select);
+    assert_eq!(h.tools.selection, vec![*id]);
+}
+
+#[test]
+fn draw_respects_camera() {
+    let mut h = H::new();
+    h.cam.zoom = 2.0;
+    h.cam.x = 50.0;
+    let id = h.rect(100.0, 100.0, 200.0, 100.0);
+    let t = h.t_of(id);
+    assert_eq!((t.x, t.y, t.w, t.h), (100.0, 50.0, 100.0, 50.0));
+}
+
+#[test]
+fn shift_draws_square_and_click_creates_nothing() {
+    let mut h = H::new();
+    h.tool(Tool::Ellipse);
+    h.drag((0.0, 0.0), (100.0, 40.0), SHIFT);
+    let id = h.tools.selection[0];
+    let t = h.t_of(id);
+    assert_eq!((t.w, t.h), (100.0, 100.0));
+    // Click without drag places a 100×100 default centred on the click.
+    h.tool(Tool::Rectangle);
+    h.down(500.0, 500.0, NONE);
+    h.up(500.0, 500.0, NONE);
+    assert_eq!(h.live().len(), 2);
+    let t = h.t_of(h.tools.selection[0]);
+    assert_eq!((t.x, t.y, t.w, t.h), (450.0, 450.0, 100.0, 100.0));
+}
+
+#[test]
+fn move_with_drag_is_one_undo_step() {
+    let mut h = H::new();
+    let id = h.rect(100.0, 100.0, 100.0, 100.0);
+    h.drag((150.0, 150.0), (250.0, 180.0), NONE);
+    let t = h.t_of(id);
+    assert_eq!((t.x, t.y), (200.0, 130.0));
+    h.cmd(Command::Undo);
+    let t = h.t_of(id);
+    assert_eq!((t.x, t.y), (100.0, 100.0));
+    h.cmd(Command::Redo);
+    assert_eq!(h.t_of(id).x, 200.0);
+    h.cmd(Command::Undo);
+    h.cmd(Command::Undo); // undo the creation
+    assert!(h.live().is_empty());
+    h.cmd(Command::Redo);
+    assert_eq!(h.live().len(), 1);
+}
+
+#[test]
+fn undo_emits_fresh_set_ops() {
+    let mut h = H::new();
+    let id = h.rect(0.0, 0.0, 50.0, 50.0);
+    h.cmd(Command::Undo);
+    let ops = h.tools.take_ops();
+    assert!(ops.iter().any(|o| matches!(o, Op::Set { id: i, field: Field::Deleted(true), .. } if *i == id)));
+    assert!(ops.iter().all(|o| o.stamp().client == ME));
+}
+
+#[test]
+fn undo_never_reverts_other_users_edits() {
+    let mut h = H::new();
+    let id = h.rect(0.0, 0.0, 50.0, 50.0);
+    h.drag((25.0, 25.0), (125.0, 25.0), NONE); // we move it to x=100
+    // Peer then moves it to x=500 (higher stamp).
+    let lamport = h.store.doc.next_stamp(OTHER).lamport + 5;
+    let remote_t = Transform { x: 500.0, ..h.t_of(id) };
+    h.store.apply(&Op::Set { id, stamp: Stamp { lamport, client: OTHER }, field: Field::Transform(remote_t) });
+    h.cmd(Command::Undo);
+    assert_eq!(h.t_of(id).x, 500.0, "peer's move must survive our undo");
+}
+
+#[test]
+fn shift_click_and_marquee() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    let b = h.rect(100.0, 0.0, 50.0, 50.0);
+    let c = h.rect(300.0, 300.0, 50.0, 50.0);
+    h.down(1.0, 25.0, NONE); // outline of unfilled a
+    h.up(1.0, 25.0, NONE);
+    assert_eq!(h.tools.selection, vec![a]);
+    h.down(101.0, 25.0, SHIFT);
+    h.up(101.0, 25.0, SHIFT);
+    assert_eq!(h.tools.selection, vec![a, b]);
+    h.down(101.0, 25.0, SHIFT);
+    h.up(101.0, 25.0, SHIFT);
+    assert_eq!(h.tools.selection, vec![a]);
+    // Click on empty space clears.
+    h.down(700.0, 700.0, NONE);
+    h.up(700.0, 700.0, NONE);
+    assert!(h.tools.selection.is_empty());
+    // Marquee fully containing a and b, not c.
+    h.drag((-10.0, -10.0), (200.0, 100.0), NONE);
+    let mut sel = h.tools.selection.clone();
+    sel.sort();
+    let mut want = vec![a, b];
+    want.sort();
+    assert_eq!(sel, want);
+    assert!(!h.tools.selection.contains(&c));
+}
+
+#[test]
+fn resize_corner_and_shift_keeps_aspect() {
+    let mut h = H::new();
+    let id = h.rect(100.0, 100.0, 200.0, 100.0);
+    // Drag SE handle from (300,200) to (400,220).
+    h.drag((300.0, 200.0), (400.0, 220.0), NONE);
+    let t = h.t_of(id);
+    assert!(approx(t.x, 100.0) && approx(t.y, 100.0) && approx(t.w, 300.0) && approx(t.h, 120.0), "{t:?}");
+    h.cmd(Command::Undo);
+    // With shift: aspect 2:1 kept, larger scale wins (1.5).
+    h.drag((300.0, 200.0), (400.0, 220.0), SHIFT);
+    let t = h.t_of(id);
+    assert!(approx(t.w, 300.0) && approx(t.h, 150.0), "{t:?}");
+    assert!(approx(t.x, 100.0) && approx(t.y, 100.0));
+}
+
+#[test]
+fn resize_alt_from_center() {
+    let mut h = H::new();
+    let id = h.rect(100.0, 100.0, 100.0, 100.0);
+    h.drag((200.0, 150.0), (250.0, 150.0), ALT); // E handle, +50
+    let t = h.t_of(id);
+    assert!(approx(t.x, 50.0) && approx(t.w, 200.0) && approx(t.h, 100.0), "{t:?}");
+}
+
+#[test]
+fn resize_math_rotated_element_keeps_anchor() {
+    let mut e = Element::new(ElementId::new(), ElementKind::Rectangle);
+    e.transform = Transform { x: 0.0, y: 0.0, w: 100.0, h: 50.0, rotation: std::f32::consts::FRAC_PI_2 };
+    let f = Frame { c: pt(50.0, 25.0), w: 100.0, h: 50.0, rot: e.transform.rotation };
+    let anchor_before = f.handle_pos(Handle::NW, 1.0);
+    let se = f.handle_pos(Handle::SE, 1.0);
+    let target = add(se, rotate(pt(20.0, 10.0), f.rot));
+    let map = select::resize_map(&f, Handle::SE, target, false, false);
+    let (t, _) = select::resized(&e, &f, &map);
+    assert!(approx(t.w, 120.0) && approx(t.h, 60.0));
+    let nf = Frame { c: center(&t), w: t.w, h: t.h, rot: t.rotation };
+    let anchor_after = nf.handle_pos(Handle::NW, 1.0);
+    assert!(dist(anchor_before, anchor_after) < 1e-3);
+}
+
+#[test]
+fn rotate_with_shift_snaps_to_15_degrees() {
+    let mut h = H::new();
+    let id = h.rect(100.0, 100.0, 100.0, 100.0);
+    // Rotate handle sits ROTATE_HANDLE_OFFSET_PX above top-center (150, 100).
+    h.down(150.0, 100.0 - ROTATE_HANDLE_OFFSET_PX, NONE);
+    // Move to the right of center → ~+90°, plus a bit.
+    h.mv(260.0, 160.0, SHIFT);
+    h.up(260.0, 160.0, SHIFT);
+    let r = h.t_of(id).rotation;
+    let step = std::f32::consts::PI / 12.0;
+    assert!(approx((r / step).round() * step, r), "rotation {r} not snapped");
+    assert!(r > 1.2 && r < 2.0, "{r}");
+}
+
+#[test]
+fn eraser_deletes_swept_elements_as_one_step() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    let b = h.rect(100.0, 0.0, 50.0, 50.0);
+    let c = h.rect(0.0, 300.0, 50.0, 50.0);
+    h.tool(Tool::Eraser);
+    h.down(25.0, 25.0, NONE);
+    h.mv(125.0, 25.0, NONE);
+    assert_eq!(h.tools.erase_preview().len(), 2);
+    let mut ov = crate::render::Overlay::default();
+    h.tools.fill_overlay(&h.store, &mut ov);
+    assert_eq!(ov.erasing.len(), 2);
+    assert!(ov.selection.is_empty(), "no boxes for erase preview");
+    h.up(125.0, 25.0, NONE);
+    let live: Vec<ElementId> = h.live().iter().map(|e| e.id).collect();
+    assert_eq!(live, vec![c]);
+    h.cmd(Command::Undo);
+    assert_eq!(h.live().len(), 3);
+    let _ = (a, b);
+}
+
+#[test]
+fn pen_simplifies_on_commit() {
+    let mut h = H::new();
+    h.tool(Tool::Pen);
+    h.down(0.0, 0.0, NONE);
+    for i in 1..=50 {
+        h.mv(i as f32 * 4.0, 0.0, NONE);
+    }
+    h.up(200.0, 0.0, NONE);
+    let e = h.live()[0];
+    assert_eq!(e.kind, ElementKind::Freehand);
+    assert_eq!(e.points.len(), 2);
+    assert_eq!(h.tools.tool, Tool::Pen, "pen stays active");
+}
+
+#[test]
+fn arrow_binds_and_follows_shape() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 100.0, 100.0);
+    let b = h.rect(300.0, 0.0, 100.0, 100.0);
+    h.tool(Tool::Arrow);
+    h.drag((50.0, 50.0), (350.0, 50.0), NONE);
+    let arrow = h.tools.selection[0];
+    let e = h.store.doc.get(arrow).unwrap().clone();
+    assert_eq!(e.bindings.start, Some(a));
+    assert_eq!(e.bindings.end, Some(b));
+    let pts = geom::abs_points(&e);
+    assert!(approx(pts[0].x, 100.0 + arrows::BIND_GAP), "{pts:?}");
+    assert!(approx(pts[1].x, 300.0 - arrows::BIND_GAP), "{pts:?}");
+    // Move b down 200: the arrow end follows.
+    h.drag((399.0, 50.0), (399.0, 250.0), NONE); // grab b by its right edge
+    let e = h.store.doc.get(arrow).unwrap();
+    let pts = geom::abs_points(e);
+    assert!(pts[1].y > 150.0, "end should follow b: {pts:?}");
+    // Undo the move restores the arrow too.
+    h.cmd(Command::Undo);
+    let e = h.store.doc.get(arrow).unwrap();
+    assert!(approx(geom::abs_points(e)[1].y, 50.0));
+}
+
+#[test]
+fn text_tool_commit_and_empty_deletes() {
+    let mut h = H::new();
+    h.tool(Tool::Text);
+    h.down(100.0, 100.0, NONE);
+    h.up(100.0, 100.0, NONE);
+    let reqs = h.tools.take_requests();
+    assert!(matches!(reqs[0], UiRequest::BeginTextEdit(_)));
+    assert!(h.live().is_empty(), "nothing created before commit");
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.commit_text(&mut ctx, "hello", Some(pt(50.0, 25.0)));
+    }
+    let e = h.live()[0].clone();
+    assert_eq!(e.text, "hello");
+    // Re-edit and clear → deleted.
+    h.tools.edit_element(&h.store, e.id);
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.commit_text(&mut ctx, "   ", None);
+    }
+    assert!(h.live().is_empty());
+}
+
+#[test]
+fn double_click_sticky_edits() {
+    let mut h = H::new();
+    h.tool(Tool::Sticky);
+    h.down(300.0, 300.0, NONE);
+    h.up(300.0, 300.0, NONE);
+    assert!(h.tools.editing.is_some());
+    let id = h.tools.editing.as_ref().unwrap().id;
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.commit_text(&mut ctx, "note", None);
+    }
+    h.tools.take_requests();
+    let t0 = 10_000.0;
+    let p = PointerInfo { screen: pt(300.0, 300.0), time_ms: t0, ..Default::default() };
+    h.ev(InputEvent::PointerDown(p));
+    h.ev(InputEvent::PointerUp(p));
+    let p2 = PointerInfo { time_ms: t0 + 150.0, ..p };
+    h.ev(InputEvent::PointerDown(p2));
+    assert_eq!(h.tools.editing.as_ref().map(|e| e.id), Some(id));
+}
+
+#[test]
+fn copy_paste_and_duplicate_new_ids() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    h.tools.select(vec![a]);
+    let json = h.tools.copy_selection(&h.store).unwrap();
+    assert!(json.contains(clipboard::MARKER));
+    h.mv(500.0, 500.0, NONE);
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.paste(&mut ctx, &json);
+    }
+    assert_eq!(h.live().len(), 2);
+    let pasted = h.tools.selection[0];
+    assert_ne!(pasted, a);
+    let t = h.t_of(pasted);
+    assert_eq!((t.x + t.w / 2.0, t.y + t.h / 2.0), (500.0, 500.0));
+    h.cmd(Command::Duplicate);
+    assert_eq!(h.live().len(), 3);
+    // Plain text pastes as a text element.
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.paste(&mut ctx, "plain words");
+    }
+    assert!(h.live().iter().any(|e| e.kind == ElementKind::Text && e.text == "plain words"));
+}
+
+#[test]
+fn z_order_commands() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    let b = h.rect(10.0, 10.0, 50.0, 50.0);
+    let c = h.rect(20.0, 20.0, 50.0, 50.0);
+    let order = |h: &H| h.live().iter().map(|e| e.id).collect::<Vec<_>>();
+    assert_eq!(order(&h), vec![a, b, c]);
+    h.tools.select(vec![a]);
+    h.cmd(Command::BringForward);
+    assert_eq!(order(&h), vec![b, a, c]);
+    h.cmd(Command::BringToFront);
+    assert_eq!(order(&h), vec![b, c, a]);
+    h.cmd(Command::SendToBack);
+    assert_eq!(order(&h), vec![a, b, c]);
+    h.tools.select(vec![c]);
+    h.cmd(Command::SendBackward);
+    assert_eq!(order(&h), vec![a, c, b]);
+}
+
+#[test]
+fn delete_lock_and_select_all() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    let b = h.rect(100.0, 0.0, 50.0, 50.0);
+    h.tools.select(vec![a]);
+    h.cmd(Command::ToggleLock);
+    assert!(h.store.doc.get(a).unwrap().locked);
+    // Locked elements don't move.
+    h.drag((1.0, 25.0), (201.0, 25.0), NONE);
+    assert_eq!(h.t_of(a).x, 0.0);
+    h.cmd(Command::SelectAll);
+    assert_eq!(h.tools.selection, vec![b]);
+    h.cmd(Command::Delete);
+    assert_eq!(h.live().len(), 1);
+}
+
+#[test]
+fn panning_and_wheel_zoom() {
+    let mut h = H::new();
+    h.tool(Tool::Hand);
+    h.drag((100.0, 100.0), (150.0, 120.0), NONE);
+    assert_eq!((h.cam.x, h.cam.y), (-50.0, -20.0));
+    // Middle-drag pans in any tool.
+    h.tool(Tool::Rectangle);
+    let mut p = h.info(0.0, 0.0, NONE);
+    p.button = 1;
+    h.ev(InputEvent::PointerDown(p));
+    h.ev(InputEvent::PointerMove(PointerInfo { screen: pt(10.0, 0.0), ..p }));
+    h.ev(InputEvent::PointerUp(PointerInfo { screen: pt(10.0, 0.0), ..p }));
+    assert_eq!(h.cam.x, -60.0);
+    assert!(h.live().is_empty());
+    // Ctrl+wheel zooms at the cursor.
+    let anchor = pt(300.0, 200.0);
+    let before = h.cam.screen_to_world(anchor);
+    h.ev(InputEvent::Wheel { screen: anchor, dx: 0.0, dy: -40.0, mods: Modifiers { ctrl: true, ..NONE } });
+    assert!(h.cam.zoom > 1.0);
+    let after = h.cam.screen_to_world(anchor);
+    assert!(dist(before, after) < 1e-3);
+    // Plain wheel pans.
+    let x = h.cam.x;
+    h.ev(InputEvent::Wheel { screen: anchor, dx: 30.0, dy: 0.0, mods: NONE });
+    assert!(h.cam.x > x);
+}
+
+#[test]
+fn space_drag_pans_without_selecting() {
+    let mut h = H::new();
+    h.rect(0.0, 0.0, 100.0, 100.0);
+    h.tools.select(vec![]);
+    h.ev(InputEvent::KeyDown { key: " ".into(), code: "Space".into(), mods: NONE, repeat: false });
+    h.drag((50.0, 50.0), (80.0, 50.0), NONE);
+    h.ev(InputEvent::KeyUp { key: " ".into(), code: "Space".into(), mods: NONE });
+    assert_eq!(h.cam.x, -30.0);
+    assert!(h.tools.selection.is_empty());
+}
+
+#[test]
+fn style_change_applies_to_selection_as_one_step() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    let b = h.rect(100.0, 0.0, 50.0, 50.0);
+    h.tools.select(vec![a, b]);
+    let red = xtt_doc::Color([255, 0, 0, 255]);
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.set_style(&mut ctx, Field::StrokeColor(red));
+    }
+    assert_eq!(h.store.doc.get(a).unwrap().stroke_color, red);
+    assert_eq!(h.store.doc.get(b).unwrap().stroke_color, red);
+    h.cmd(Command::Undo);
+    assert_eq!(h.store.doc.get(a).unwrap().stroke_color, xtt_doc::Color::BLACK);
+    assert_eq!(h.store.doc.get(b).unwrap().stroke_color, xtt_doc::Color::BLACK);
+}
+
+#[test]
+fn escape_cancels_move() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    h.down(25.0, 25.0, NONE);
+    h.mv(125.0, 25.0, NONE);
+    assert_eq!(h.t_of(a).x, 100.0);
+    h.ev(InputEvent::KeyDown { key: "Escape".into(), code: "Escape".into(), mods: NONE, repeat: false });
+    assert_eq!(h.t_of(a).x, 0.0);
+    h.up(125.0, 25.0, NONE);
+    assert_eq!(h.t_of(a).x, 0.0);
+}
+
+#[test]
+fn keymap_basics() {
+    let cmd = Modifiers { ctrl: true, ..NONE };
+    assert_eq!(command_for_key("z", "KeyZ", cmd), Some(Command::Undo));
+    assert_eq!(command_for_key("Z", "KeyZ", Modifiers { shift: true, ..cmd }), Some(Command::Redo));
+    assert_eq!(command_for_key("r", "KeyR", NONE), Some(Command::SetTool(Tool::Rectangle)));
+    assert_eq!(command_for_key("]", "BracketRight", cmd), Some(Command::BringToFront));
+    assert_eq!(command_for_key("c", "KeyC", cmd), None, "copy handled by DOM copy event");
+    // DOM contract action names (DESIGN.md §Actions).
+    for a in ["undo", "redo", "zoom-in", "zoom-out", "zoom-reset", "zoom-fit", "toggle-grid", "toggle-tool-lock",
+        "delete", "duplicate", "copy", "cut", "paste", "select-all", "bring-forward", "send-backward",
+        "bring-to-front", "send-to-back", "toggle-lock", "zoom-selection", "export-png"] {
+        assert!(Command::from_action(a).is_some(), "{a}");
+    }
+    assert_eq!(Command::from_action("toggle-tool-lock"), Some(Command::ToggleToolLock));
+    assert_eq!(Command::from_action("share"), None, "JS-owned");
+}
+
+#[test]
+fn coalesce_keeps_latest_set_per_field() {
+    let id = ElementId::new();
+    let s = |l| Stamp { lamport: l, client: ME };
+    let ops = vec![
+        Op::Create { id, kind: ElementKind::Rectangle, stamp: s(1), fields: vec![] },
+        Op::Set { id, stamp: s(2), field: Field::Opacity(0.1) },
+        Op::Set { id, stamp: s(3), field: Field::Opacity(0.2) },
+        Op::Set { id, stamp: s(4), field: Field::Text("x".into()) },
+    ];
+    let out = edit::coalesce(ops);
+    assert_eq!(out.len(), 3);
+    assert!(matches!(out[1], Op::Set { field: Field::Opacity(v), .. } if v == 0.2));
+}
+
+#[test]
+fn undo_survives_snapshot_resync() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    let b = h.rect(100.0, 0.0, 50.0, 50.0);
+    h.tools.select(vec![a]);
+    h.drag((25.0, 25.0), (125.0, 125.0), NONE);
+    // Server rolled back b's Create (Nack → resync): snapshot without b.
+    let snap: Vec<Element> = h.store.doc.snapshot().into_iter().filter(|e| e.id != b).collect();
+    h.store.replace_with_snapshot(snap);
+    h.tools.prune(&h.store);
+    h.cmd(Command::Undo); // undo the move of a
+    assert_eq!(h.t_of(a).x, 0.0);
+    h.cmd(Command::Undo); // creation of b: element gone → skipped, falls through to a's creation
+    assert!(h.store.doc.get(b).is_none());
+    assert!(h.live().is_empty(), "a's creation undone instead");
+}
+
+#[test]
+fn duplicate_and_delete_use_doc_builders_with_undo() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    h.tools.select(vec![a]);
+    h.cmd(Command::Duplicate);
+    let d = h.tools.selection[0];
+    assert_ne!(d, a);
+    assert_eq!(h.t_of(d).x, 10.0);
+    h.cmd(Command::Delete);
+    assert_eq!(h.live().len(), 1);
+    h.cmd(Command::Undo);
+    assert_eq!(h.live().len(), 2);
+    h.cmd(Command::Undo);
+    assert_eq!(h.live().len(), 1);
+}

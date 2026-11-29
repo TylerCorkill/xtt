@@ -1,0 +1,95 @@
+import { test, expect, openBoard, drawRect, exportBoard, expectExport, live, inkPixels, selectTool } from './fixtures';
+
+test.describe('collaboration (two contexts on one board)', () => {
+  test('rectangle drawn in A appears in B', async ({ alice, bob, board, request }) => {
+    await openBoard(alice, board);
+    await openBoard(bob, board);
+    const before = await inkPixels(bob, 380, 280, 200, 140);
+    await drawRect(alice, 400, 300, 560, 400);
+    await expectExport(request, board, (els) => live(els).some((e) => e.kind === 'Rectangle'), 'server has the rectangle');
+    // Fresh contexts share the default camera, so B should render it at the same screen spot.
+    await expect.poll(() => inkPixels(bob, 380, 280, 200, 140), { message: 'rectangle pixels visible in B' })
+      .toBeGreaterThan(before + 50);
+    await expect(bob.locator('#empty-state')).toBeHidden();
+  });
+
+  test('remote cursor and presence avatar are visible', async ({ alice, bob, board }) => {
+    await openBoard(alice, board);
+    await openBoard(bob, board);
+    // DOM contract v1.1: <li data-client-id> wrapping <button data-slot="button" aria-label=name>.
+    await expect(bob.locator('#presence [data-client-id]:not([data-overflow])')).toHaveCount(1);
+    await expect(bob.locator('#presence [data-client-id] [data-slot="button"]').first()).toHaveAttribute('aria-label', /Alice/);
+    const region = { x: 690, y: 490, w: 140, h: 60 };
+    const before = await inkPixels(bob, region.x, region.y, region.w, region.h);
+    await alice.mouse.move(650, 450);
+    await alice.mouse.move(700, 500, { steps: 5 });
+    // Either DOM-fallback cursor with label, or renderer-drawn cursor + name pill pixels.
+    await expect.poll(async () => {
+      const dom = await bob.locator('#cursor-layer .cursor-name', { hasText: 'Alice' }).count();
+      if (dom > 0) return true;
+      return (await inkPixels(bob, region.x, region.y, region.w, region.h)) > before + 30;
+    }, { message: 'Alice cursor visible in Bob' }).toBe(true);
+  });
+
+  test('undo in A does not remove B\'s shape', async ({ alice, bob, board, request }) => {
+    await openBoard(alice, board);
+    await openBoard(bob, board);
+    await drawRect(alice, 200, 200, 300, 300);
+    await expectExport(request, board, (els) => live(els).length === 1, 'A rect');
+    await drawRect(bob, 600, 200, 700, 300);
+    await expectExport(request, board, (els) => live(els).length === 2, 'both rects');
+    const els = await exportBoard(request, board);
+    await alice.locator('#board').focus();
+    await alice.keyboard.press('ControlOrMeta+z');
+    await expectExport(request, board, (e) => live(e).length === 1, 'one rect after undo');
+    const after = await exportBoard(request, board);
+    // The survivor must be Bob's (the one at x≈600 in screen space → larger world x).
+    const xs = live(els).map((e) => e.transform!.x).sort((a, b) => a - b);
+    expect(live(after)[0].transform!.x).toBeCloseTo(xs[1], 0);
+    await expect(bob.locator('#btn-undo')).toBeEnabled();
+    // Redo brings A's back.
+    await alice.keyboard.press('ControlOrMeta+Shift+z');
+    await expectExport(request, board, (e) => live(e).length === 2, 'redo restores');
+  });
+
+  test('reload keeps the board', async ({ alice, board, request }) => {
+    await openBoard(alice, board);
+    await drawRect(alice, 300, 300, 450, 420);
+    await expectExport(request, board, (els) => live(els).length === 1, 'saved');
+    await alice.reload();
+    await openBoard(alice, board);
+    await expect(alice.locator('#empty-state')).toBeHidden();
+    expect(await inkPixels(alice, 280, 280, 200, 170)).toBeGreaterThan(50);
+  });
+
+  test('offline edits sync after coming back online', async ({ alice, aliceCtx, bob, board, request }) => {
+    await openBoard(alice, board);
+    await openBoard(bob, board);
+    await aliceCtx.setOffline(true);
+    // Client should notice (WS closes or pings fail). Not all Chromium builds kill open sockets;
+    // tolerate that but record it.
+    const noticed = await expect(alice.locator('#conn-status')).not.toHaveAttribute('data-state', 'online', { timeout: 8_000 })
+      .then(() => true, () => false);
+    test.info().annotations.push({ type: 'offline-detected', description: String(noticed) });
+    await drawRect(alice, 500, 300, 650, 420);
+    if (noticed) {
+      // Optimistic local render + pending counter while offline.
+      expect(await inkPixels(alice, 480, 280, 200, 160)).toBeGreaterThan(50);
+      await expect(alice.locator('#conn-pending')).toBeVisible();
+      expect(live(await exportBoard(request, board))).toHaveLength(0);
+    }
+    await aliceCtx.setOffline(false);
+    await expect(alice.locator('#conn-status')).toHaveAttribute('data-state', 'online', { timeout: 20_000 });
+    await expectExport(request, board, (els) => live(els).length === 1, 'offline rect synced exactly once');
+    await expect.poll(() => inkPixels(bob, 480, 280, 200, 160)).toBeGreaterThan(50);
+  });
+
+  test('peer leaving removes their avatar', async ({ alice, bob, bobCtx, board }) => {
+    await openBoard(alice, board);
+    await openBoard(bob, board);
+    await expect(alice.locator('#presence [data-client-id]:not([data-overflow])')).toHaveCount(1);
+    await bob.close();
+    await expect(alice.locator('#presence [data-client-id]:not([data-overflow])')).toHaveCount(0);
+    void bobCtx;
+  });
+});

@@ -1,5 +1,34 @@
 //! Tools, input handling, selection, transforms, undo/redo. OWNER: Eng 4.
 //! Tool names match `data-tool` attributes in web/index.html (designer contract).
+//!
+//! Everything in this module is pure Rust (no web-sys) so it is unit-tested natively.
+//! The app feeds [`InputEvent`]s and [`Command`]s into [`Tools`] together with a
+//! [`Ctx`] (store + camera). Tools write the document through [`edit::Editor`]
+//! (stamped ops, applied optimistically, recorded for undo) and expose:
+//!   * `take_ops()`      → ops for `net.send_ops` (coalesced)
+//!   * `fill_overlay()`  → selection boxes, marquee, hover, erase preview…
+//!   * `cursor()`        → CSS cursor for the canvas
+//!   * `take_requests()` → one-shot UI requests (open text editor, clipboard, export, toast)
+
+pub mod arrows;
+pub mod clipboard;
+pub mod commands;
+pub mod draw;
+pub mod edit;
+pub mod geom;
+pub mod select;
+#[cfg(test)]
+mod tests;
+
+use crate::camera::Camera;
+use crate::render::{Overlay, SelectionBox};
+use crate::store::Store;
+use edit::Editor;
+use geom::*;
+use xtt_doc::{ClientId, Color, Element, ElementId, ElementKind, Field, Point, StrokeStyle, Transform};
+use xtt_protocol::Rect;
+
+pub use commands::{Command, command_for_key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Tool {
@@ -39,5 +68,1011 @@ impl Tool {
     }
     pub fn from_name(s: &str) -> Option<Tool> {
         Tool::ALL.into_iter().find(|t| t.name() == s)
+    }
+    fn shape_kind(self) -> Option<ElementKind> {
+        match self {
+            Tool::Rectangle => Some(ElementKind::Rectangle),
+            Tool::Ellipse => Some(ElementKind::Ellipse),
+            Tool::Diamond => Some(ElementKind::Diamond),
+            Tool::Sticky => Some(ElementKind::Sticky),
+            _ => None,
+        }
+    }
+}
+
+// ───────────────────────────── input ─────────────────────────────
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+impl Modifiers {
+    /// Ctrl on Windows/Linux, Cmd on macOS.
+    pub fn cmd(&self) -> bool {
+        self.ctrl || self.meta
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerInfo {
+    /// CSS px relative to the canvas top-left.
+    pub screen: Point,
+    /// World position; recomputed from `screen` with the current camera by `Tools::handle`.
+    pub world: Point,
+    /// DOM `button`: 0 primary, 1 middle, 2 secondary (-1 for moves).
+    pub button: i16,
+    /// DOM `buttons` bitmask.
+    pub buttons: u16,
+    pub mods: Modifiers,
+    pub pressure: f32,
+    pub time_ms: f64,
+    pub pointer_id: i32,
+    pub is_touch: bool,
+}
+
+impl Default for PointerInfo {
+    fn default() -> Self {
+        Self {
+            screen: Point::default(),
+            world: Point::default(),
+            button: 0,
+            buttons: 0,
+            mods: Modifiers::default(),
+            pressure: 0.5,
+            time_ms: 0.0,
+            pointer_id: 1,
+            is_touch: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum InputEvent {
+    PointerDown(PointerInfo),
+    PointerMove(PointerInfo),
+    PointerUp(PointerInfo),
+    /// pointercancel / lost capture.
+    PointerCancel(PointerInfo),
+    /// Pointer left the canvas (presence cursor hidden).
+    PointerLeave,
+    /// Deltas in CSS px (app converts line/page delta modes). `mods.ctrl` is set by
+    /// browsers for trackpad pinch.
+    Wheel { screen: Point, dx: f32, dy: f32, mods: Modifiers },
+    KeyDown { key: String, code: String, mods: Modifiers, repeat: bool },
+    KeyUp { key: String, code: String, mods: Modifiers },
+    /// Window lost focus: release held keys / abort drags.
+    Blur,
+}
+
+// ───────────────────────────── outputs ─────────────────────────────
+
+/// Text editing session; the UI positions `#text-editor` from this + the camera.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextEdit {
+    pub id: ElementId,
+    pub kind: ElementKind,
+    /// True when the element does not exist yet (created on commit if non-empty).
+    pub is_new: bool,
+    /// World top-left of the text box (unrotated).
+    pub origin: Point,
+    /// Fixed world box size for stickies; for text, the current measured size.
+    pub size: Point,
+    pub rotation: f32,
+    pub font_size: f32,
+    pub color: Color,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiRequest {
+    /// Show the DOM text editor for this session (also read `Tools::editing`).
+    BeginTextEdit(TextEdit),
+    /// Hide the DOM text editor.
+    EndTextEdit,
+    /// Write this string to the system clipboard.
+    WriteClipboard(String),
+    /// Read the system clipboard and call `Tools::paste`.
+    ReadClipboard,
+    ExportPng,
+    Toast(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub stroke_color: Color,
+    pub fill_color: Color,
+    pub stroke_width: f32,
+    pub stroke_style: StrokeStyle,
+    pub opacity: f32,
+    pub font_size: f32,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            stroke_color: Color::BLACK,
+            fill_color: Color::TRANSPARENT,
+            stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
+            opacity: 1.0,
+            font_size: 20.0,
+        }
+    }
+}
+
+impl Style {
+    pub fn from_element(e: &Element) -> Self {
+        Self {
+            stroke_color: e.stroke_color,
+            fill_color: e.fill_color,
+            stroke_width: e.stroke_width,
+            stroke_style: e.stroke_style,
+            opacity: e.opacity,
+            font_size: e.font_size,
+        }
+    }
+    pub fn fields(&self) -> Vec<Field> {
+        vec![
+            Field::StrokeColor(self.stroke_color),
+            Field::FillColor(self.fill_color),
+            Field::StrokeWidth(self.stroke_width),
+            Field::StrokeStyle(self.stroke_style),
+            Field::Opacity(self.opacity),
+            Field::FontSize(self.font_size),
+        ]
+    }
+    pub fn apply(&mut self, f: &Field) {
+        match f {
+            Field::StrokeColor(c) => self.stroke_color = *c,
+            Field::FillColor(c) => self.fill_color = *c,
+            Field::StrokeWidth(w) => self.stroke_width = *w,
+            Field::StrokeStyle(s) => self.stroke_style = *s,
+            Field::Opacity(o) => self.opacity = *o,
+            Field::FontSize(s) => self.font_size = *s,
+            _ => {}
+        }
+    }
+}
+
+pub const STICKY_SIZE: f32 = 200.0;
+pub const STICKY_FILL: Color = Color([255, 224, 102, 255]);
+/// Default size for click-without-drag shapes (DESIGN.md §3).
+pub const DEFAULT_SHAPE_SIZE: f32 = 100.0;
+/// Screen-px constants shared with the renderer's overlay pass (see eng4 notes).
+pub const HANDLE_SIZE_PX: f32 = crate::render::style::HANDLE_PX;
+pub const HANDLE_HIT_PX: f32 = 7.0;
+pub const ROTATE_HANDLE_OFFSET_PX: f32 = crate::render::style::ROTATE_HANDLE_OFFSET_PX;
+/// Arrow endpoints within this many screen px of a shape bind to it.
+pub const BIND_DISTANCE_PX: f32 = 8.0;
+pub const DRAG_THRESHOLD_PX: f32 = 3.0;
+pub const DOUBLE_CLICK_MS: f64 = 400.0;
+pub const HIT_TOLERANCE_PX: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    N,
+    S,
+    E,
+    W,
+    NE,
+    NW,
+    SE,
+    SW,
+    Rotate,
+}
+
+impl Handle {
+    pub const RESIZE: [Handle; 8] =
+        [Handle::NW, Handle::NE, Handle::SE, Handle::SW, Handle::N, Handle::E, Handle::S, Handle::W];
+    /// Direction in the frame's local space: -1, 0 or 1 per axis.
+    pub fn dir(self) -> (f32, f32) {
+        match self {
+            Handle::N => (0.0, -1.0),
+            Handle::S => (0.0, 1.0),
+            Handle::E => (1.0, 0.0),
+            Handle::W => (-1.0, 0.0),
+            Handle::NE => (1.0, -1.0),
+            Handle::NW => (-1.0, -1.0),
+            Handle::SE => (1.0, 1.0),
+            Handle::SW => (-1.0, 1.0),
+            Handle::Rotate => (0.0, 0.0),
+        }
+    }
+    pub fn is_corner(self) -> bool {
+        matches!(self, Handle::NE | Handle::NW | Handle::SE | Handle::SW)
+    }
+    fn cursor(self, rotation: f32) -> &'static str {
+        if self == Handle::Rotate {
+            return "grab";
+        }
+        let (dx, dy) = self.dir();
+        let a = dy.atan2(dx) + rotation;
+        // Octant → cursor (resize cursors are symmetric every 180°).
+        let oct = ((a / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(4);
+        match oct {
+            0 => "ew-resize",
+            1 => "nwse-resize",
+            2 => "ns-resize",
+            _ => "nesw-resize",
+        }
+    }
+}
+
+/// Oriented selection frame: center, size, rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub c: Point,
+    pub w: f32,
+    pub h: f32,
+    pub rot: f32,
+}
+
+impl Frame {
+    pub fn handle_pos(&self, h: Handle, zoom: f32) -> Point {
+        let local = if h == Handle::Rotate {
+            pt(0.0, -self.h / 2.0 - ROTATE_HANDLE_OFFSET_PX / zoom)
+        } else {
+            let (dx, dy) = h.dir();
+            pt(dx * self.w / 2.0, dy * self.h / 2.0)
+        };
+        add(self.c, rotate(local, self.rot))
+    }
+    pub fn rect(&self) -> Rect {
+        Rect { x: self.c.x - self.w / 2.0, y: self.c.y - self.h / 2.0, w: self.w, h: self.h }
+    }
+    pub fn contains(&self, p: Point) -> bool {
+        let q = rotate_about(p, self.c, -self.rot);
+        rect_contains_point(self.rect(), q, 0.0)
+    }
+}
+
+// ───────────────────────────── state machine ─────────────────────────────
+
+#[derive(Clone, Debug)]
+pub(crate) enum State {
+    Idle,
+    /// Primary button down in Select, not yet past the drag threshold.
+    Pressing { start: Point, start_screen: Point, hit: Option<ElementId>, select_on_up: Option<ElementId> },
+    Moving { start: Point, origins: Vec<(ElementId, Transform)> },
+    Marquee { start: Point, base: Vec<ElementId>, touching: bool },
+    Resizing { handle: Handle, frame: Frame, origins: Vec<Element>, keep_aspect: bool },
+    Rotating { frame: Frame, start_angle: f32, origins: Vec<Element> },
+    /// Shape tool down; element is created once the drag threshold is passed.
+    DrawShape { kind: ElementKind, start: Point, start_screen: Point, id: Option<ElementId> },
+    DrawPath { kind: ElementKind, id: ElementId, abs: Vec<Point>, start_binding: Option<ElementId> },
+    Erasing { last: Point, hits: Vec<ElementId> },
+    Pinch,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pan {
+    last: Point,
+}
+
+/// Borrowed app state handed to the tools for one event.
+pub struct Ctx<'a> {
+    pub store: &'a mut Store,
+    pub camera: &'a mut Camera,
+}
+
+pub struct Tools {
+    pub tool: Tool,
+    /// Keep the drawing tool active after creating an element.
+    pub tool_lock: bool,
+    pub style: Style,
+    pub selection: Vec<ElementId>,
+    pub editor: Editor,
+    pub editing: Option<TextEdit>,
+    pub show_grid: bool,
+    pub(crate) state: State,
+    pan: Option<Pan>,
+    space_held: bool,
+    hover: Option<ElementId>,
+    last_click: Option<(f64, Point)>,
+    pub(crate) last_pointer: Option<PointerInfo>,
+    touches: Vec<(i32, Point)>,
+    pinch_last: Option<(Point, f32)>,
+    requests: Vec<UiRequest>,
+    /// Internal clipboard used when the system clipboard is unavailable.
+    pub clipboard_fallback: Option<String>,
+    /// Bumped on any change that affects the overlay or UI (selection, hover, tool…).
+    pub version: u64,
+    /// Snap-to-grid size for moves/drawing when the grid is shown (world units).
+    pub grid_size: f32,
+}
+
+impl Tools {
+    pub fn new(client: ClientId) -> Self {
+        Self {
+            tool: Tool::Select,
+            tool_lock: false,
+            style: Style::default(),
+            selection: Vec::new(),
+            editor: Editor::new(client),
+            editing: None,
+            show_grid: false,
+            state: State::Idle,
+            pan: None,
+            space_held: false,
+            hover: None,
+            last_click: None,
+            last_pointer: None,
+            touches: Vec::new(),
+            pinch_last: None,
+            requests: Vec::new(),
+            clipboard_fallback: None,
+            version: 1,
+            grid_size: 20.0,
+        }
+    }
+
+    /// Called when the server assigns our client id (stamps must use it).
+    pub fn set_client(&mut self, client: ClientId) {
+        self.editor.client = client;
+    }
+
+    pub fn touch(&mut self) {
+        self.version += 1;
+    }
+
+    pub fn take_ops(&mut self) -> Vec<xtt_doc::Op> {
+        self.editor.take_ops()
+    }
+
+    pub fn take_requests(&mut self) -> Vec<UiRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
+    pub(crate) fn request(&mut self, r: UiRequest) {
+        self.requests.push(r);
+    }
+
+    /// True while a pointer gesture is in progress (app flushes ops on a throttle then).
+    pub fn is_dragging(&self) -> bool {
+        !matches!(self.state, State::Idle) || self.pan.is_some()
+    }
+
+    pub fn cursor_world(&self) -> Option<Point> {
+        self.last_pointer.map(|p| p.world)
+    }
+
+    pub fn set_tool(&mut self, tool: Tool, ctx: &mut Ctx) {
+        if self.editing.is_some() {
+            // UI should have committed already; drop the session defensively.
+            self.cancel_text_edit();
+        }
+        self.cancel(ctx);
+        self.tool = tool;
+        if tool != Tool::Select && tool != Tool::Hand {
+            self.selection.clear();
+        }
+        self.hover = None;
+        self.touch();
+    }
+
+    pub fn select(&mut self, ids: Vec<ElementId>) {
+        if ids != self.selection {
+            self.selection = ids;
+            self.touch();
+        }
+    }
+
+    /// Drop selected ids that no longer exist (remote deletes). Call when store.version changes.
+    pub fn prune(&mut self, store: &Store) {
+        let before = self.selection.len();
+        self.selection.retain(|id| store.doc.get_live(*id).is_some());
+        if self.selection.len() != before {
+            self.touch();
+        }
+        if let Some(h) = self.hover
+            && store.doc.get_live(h).is_none()
+        {
+            self.hover = None;
+            self.touch();
+        }
+    }
+
+    pub fn selected_elements<'s>(&self, store: &'s Store) -> Vec<&'s Element> {
+        self.selection.iter().filter_map(|id| store.doc.get_live(*id)).collect()
+    }
+
+    /// Style shown in the style panel: first selected element's, else the current style.
+    pub fn effective_style(&self, store: &Store) -> Style {
+        self.selected_elements(store).first().map(|e| Style::from_element(e)).unwrap_or(self.style)
+    }
+
+    /// Change a style field: updates the current style and the selection (one undo step).
+    pub fn set_style(&mut self, ctx: &mut Ctx, field: Field) {
+        self.style.apply(&field);
+        let ids: Vec<ElementId> = self.selected_elements(ctx.store).iter().filter(|e| !e.locked).map(|e| e.id).collect();
+        if !ids.is_empty() {
+            self.editor.begin();
+            for id in ids {
+                if let (Field::FontSize(new), Some(e)) = (&field, ctx.store.doc.get(id))
+                    && e.kind == ElementKind::Text
+                    && e.font_size > 0.0
+                {
+                    let s = new / e.font_size;
+                    let mut t = e.transform;
+                    t.w *= s;
+                    t.h *= s;
+                    self.editor.set(ctx.store, id, Field::Transform(t));
+                }
+                self.editor.set(ctx.store, id, field.clone());
+            }
+            self.editor.commit();
+        }
+        self.touch();
+    }
+
+    /// Inline cursor override for the canvas. None = use the CSS cursor for
+    /// `body[data-tool]` (designer's stylesheet, e.g. the eraser's SVG cursor).
+    pub fn cursor(&self, store: &Store, camera: &Camera) -> Option<&'static str> {
+        if self.pan.is_some() {
+            return Some("grabbing");
+        }
+        if self.space_held {
+            return Some("grab");
+        }
+        match &self.state {
+            State::Moving { .. } => return Some("move"),
+            State::Resizing { handle, frame, .. } => return Some(handle.cursor(frame.rot)),
+            State::Rotating { .. } => return Some("grabbing"),
+            State::Idle => {}
+            _ => return None,
+        }
+        if self.tool == Tool::Select
+            && let Some(p) = self.last_pointer
+        {
+            if let Some((h, f)) = self.handle_at(store, camera, p.world) {
+                return Some(h.cursor(f.rot));
+            }
+            if self.hover.is_some() {
+                return Some("move");
+            }
+        }
+        None
+    }
+
+    /// True while panning (space-drag / hand / middle) — `body[data-panning]`.
+    pub fn is_panning(&self) -> bool {
+        self.pan.is_some()
+    }
+
+    // ───────────────────────── event dispatch ─────────────────────────
+
+    /// Handle one input event. Returns true if the event was consumed (app should
+    /// `preventDefault`).
+    pub fn handle(&mut self, ev: InputEvent, ctx: &mut Ctx) -> bool {
+        let consumed = match ev {
+            InputEvent::PointerDown(mut p) => {
+                p.world = ctx.camera.screen_to_world(p.screen);
+                self.pointer_down(p, ctx);
+                true
+            }
+            InputEvent::PointerMove(mut p) => {
+                p.world = ctx.camera.screen_to_world(p.screen);
+                self.pointer_move(p, ctx);
+                true
+            }
+            InputEvent::PointerUp(mut p) => {
+                p.world = ctx.camera.screen_to_world(p.screen);
+                self.pointer_up(p, ctx);
+                true
+            }
+            InputEvent::PointerCancel(p) => {
+                self.touches.retain(|(id, _)| *id != p.pointer_id);
+                self.pan = None;
+                self.pinch_last = None;
+                self.finish(ctx);
+                true
+            }
+            InputEvent::PointerLeave => {
+                if matches!(self.state, State::Idle) && self.pan.is_none() {
+                    self.last_pointer = None;
+                    if self.hover.take().is_some() {
+                        self.touch();
+                    }
+                }
+                false
+            }
+            InputEvent::Wheel { screen, dx, dy, mods } => {
+                self.wheel(screen, dx, dy, mods, ctx);
+                true
+            }
+            InputEvent::KeyDown { key, code, mods, repeat } => self.key_down(&key, &code, mods, repeat, ctx),
+            InputEvent::KeyUp { key, code, mods } => self.key_up(&key, &code, mods, ctx),
+            InputEvent::Blur => {
+                self.space_held = false;
+                self.pan = None;
+                self.touches.clear();
+                self.finish(ctx);
+                self.touch();
+                false
+            }
+        };
+        self.after_event(ctx);
+        consumed
+    }
+
+    fn after_event(&mut self, ctx: &mut Ctx) {
+        let moved = self.editor.take_moved();
+        if !moved.is_empty() {
+            arrows::update_bound_arrows(self, ctx, &moved);
+            self.editor.take_moved();
+        }
+    }
+
+    pub fn exec(&mut self, cmd: Command, ctx: &mut Ctx) {
+        commands::exec(self, cmd, ctx);
+        self.after_event(ctx);
+    }
+
+    fn pointer_down(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+        self.last_pointer = Some(p);
+        if p.is_touch {
+            self.touches.retain(|(id, _)| *id != p.pointer_id);
+            self.touches.push((p.pointer_id, p.screen));
+            if self.touches.len() >= 2 {
+                // Second finger: abort whatever the first finger started and pinch.
+                self.cancel(ctx);
+                self.state = State::Pinch;
+                self.pinch_last = Some(self.pinch_metrics());
+                return;
+            }
+        }
+        if self.editing.is_some() {
+            // Clicking the canvas while editing: the textarea blur commits first.
+            return;
+        }
+        let pan_gesture = p.button == 1 || (p.button == 0 && (self.space_held || self.tool == Tool::Hand));
+        if pan_gesture {
+            self.pan = Some(Pan { last: p.screen });
+            self.touch();
+            return;
+        }
+        if p.button != 0 || !matches!(self.state, State::Idle) {
+            return;
+        }
+        match self.tool {
+            Tool::Select => self.select_down(p, ctx),
+            Tool::Hand => {}
+            Tool::Rectangle | Tool::Ellipse | Tool::Diamond | Tool::Sticky => {
+                let kind = self.tool.shape_kind().expect("shape tool");
+                self.state = State::DrawShape { kind, start: self.snap(p.world), start_screen: p.screen, id: None };
+            }
+            Tool::Line | Tool::Arrow | Tool::Pen => self.path_down(p, ctx),
+            Tool::Text => self.text_tool_down(p, ctx),
+            Tool::Eraser => {
+                let hits = self.erase_hits(ctx.store, ctx.camera, p.world, p.world, &[]);
+                self.state = State::Erasing { last: p.world, hits };
+                self.touch();
+            }
+        }
+    }
+
+    fn pointer_move(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+        let prev = self.last_pointer.replace(p);
+        if p.is_touch && let Some(t) = self.touches.iter_mut().find(|(id, _)| *id == p.pointer_id) {
+            t.1 = p.screen;
+        }
+        if matches!(self.state, State::Pinch) {
+            let (mid, d) = self.pinch_metrics();
+            if let Some((lmid, ld)) = self.pinch_last
+                && ld > 0.0
+            {
+                ctx.camera.pan(mid.x - lmid.x, mid.y - lmid.y);
+                ctx.camera.zoom_at(mid, d / ld);
+            }
+            self.pinch_last = Some((mid, d));
+            return;
+        }
+        if let Some(pan) = &mut self.pan {
+            ctx.camera.pan(p.screen.x - pan.last.x, p.screen.y - pan.last.y);
+            pan.last = p.screen;
+            return;
+        }
+        match self.state {
+            State::Idle => {
+                if self.tool == Tool::Select || self.tool == Tool::Eraser {
+                    let tol = HIT_TOLERANCE_PX / ctx.camera.zoom;
+                    let h = self.hit(ctx.store, p.world, tol);
+                    if h != self.hover {
+                        self.hover = h;
+                        self.touch();
+                    }
+                } else if prev.is_none() {
+                    self.touch();
+                }
+            }
+            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } => {
+                self.select_drag(p, ctx)
+            }
+            State::DrawShape { .. } | State::DrawPath { .. } => self.draw_drag(p, ctx),
+            State::Erasing { .. } => self.erase_drag(p, ctx),
+            State::Pinch => {}
+        }
+    }
+
+    fn pointer_up(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+        self.last_pointer = Some(p);
+        if p.is_touch {
+            self.touches.retain(|(id, _)| *id != p.pointer_id);
+            if matches!(self.state, State::Pinch) {
+                if self.touches.is_empty() {
+                    self.state = State::Idle;
+                    self.pinch_last = None;
+                } else {
+                    self.pinch_last = Some(self.pinch_metrics());
+                }
+                return;
+            }
+        }
+        if self.pan.is_some() {
+            self.pan = None;
+            self.touch();
+            return;
+        }
+        match self.state {
+            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } => {
+                self.select_up(p, ctx)
+            }
+            State::DrawShape { .. } | State::DrawPath { .. } => self.draw_up(p, ctx),
+            State::Erasing { .. } => self.erase_up(ctx),
+            _ => {}
+        }
+    }
+
+    fn pinch_metrics(&self) -> (Point, f32) {
+        if self.touches.len() < 2 {
+            return (self.touches.first().map(|t| t.1).unwrap_or_default(), 0.0);
+        }
+        let a = self.touches[0].1;
+        let b = self.touches[1].1;
+        (pt((a.x + b.x) / 2.0, (a.y + b.y) / 2.0), dist(a, b))
+    }
+
+    fn wheel(&mut self, screen: Point, dx: f32, dy: f32, mods: Modifiers, ctx: &mut Ctx) {
+        if mods.cmd() {
+            // Pinch (ctrlKey synthesized by the browser) or ctrl/cmd+wheel: zoom at cursor.
+            let d = dy.clamp(-50.0, 50.0);
+            ctx.camera.zoom_at(screen, (-d * 0.01).exp());
+        } else if mods.shift && dx == 0.0 {
+            ctx.camera.pan(-dy, 0.0);
+        } else {
+            ctx.camera.pan(-dx, -dy);
+        }
+        // Keep the drag in sync with the moved camera.
+        if let Some(mut p) = self.last_pointer
+            && !matches!(self.state, State::Idle)
+        {
+            p.world = ctx.camera.screen_to_world(p.screen);
+            self.pointer_move(p, ctx);
+        }
+    }
+
+    fn key_down(&mut self, key: &str, code: &str, mods: Modifiers, repeat: bool, ctx: &mut Ctx) -> bool {
+        if self.editing.is_some() {
+            return false; // textarea owns the keyboard
+        }
+        if code == "Space" || key == " " {
+            if !self.space_held {
+                self.space_held = true;
+                self.touch();
+            }
+            return true;
+        }
+        if key == "Escape" {
+            if !matches!(self.state, State::Idle) {
+                self.cancel(ctx);
+            } else if !self.selection.is_empty() {
+                self.select(Vec::new());
+            } else if self.tool != Tool::Select {
+                self.set_tool(Tool::Select, ctx);
+            }
+            return true;
+        }
+        if matches!(key, "Shift" | "Alt" | "Control" | "Meta") {
+            self.refresh_modifiers(mods, ctx);
+            return false;
+        }
+        if !matches!(self.state, State::Idle) {
+            return false;
+        }
+        if let Some(cmd) = command_for_key(key, code, mods) {
+            if repeat && !cmd.repeatable() {
+                return true;
+            }
+            self.exec(cmd, ctx);
+            return true;
+        }
+        false
+    }
+
+    fn key_up(&mut self, key: &str, code: &str, mods: Modifiers, ctx: &mut Ctx) -> bool {
+        if code == "Space" || key == " " {
+            self.space_held = false;
+            self.touch();
+            return self.editing.is_none();
+        }
+        if matches!(key, "Shift" | "Alt" | "Control" | "Meta") {
+            self.refresh_modifiers(mods, ctx);
+        }
+        false
+    }
+
+    /// Re-run the active drag with new modifier state (shift/alt pressed mid-drag).
+    fn refresh_modifiers(&mut self, mods: Modifiers, ctx: &mut Ctx) {
+        if let Some(mut p) = self.last_pointer
+            && !matches!(self.state, State::Idle | State::Pinch)
+        {
+            p.mods = mods;
+            p.world = ctx.camera.screen_to_world(p.screen);
+            self.pointer_move(p, ctx);
+        }
+    }
+
+    /// Abort the current gesture, reverting uncommitted geometry.
+    pub fn cancel(&mut self, ctx: &mut Ctx) {
+        let state = std::mem::replace(&mut self.state, State::Idle);
+        match state {
+            State::Moving { origins, .. } => {
+                for (id, t) in origins {
+                    self.editor.set(ctx.store, id, Field::Transform(t));
+                }
+                self.editor.discard();
+            }
+            State::Resizing { origins, .. } | State::Rotating { origins, .. } => {
+                for e in origins {
+                    self.editor.set(ctx.store, e.id, Field::Transform(e.transform));
+                    if is_path_kind(e.kind) {
+                        self.editor.set(ctx.store, e.id, Field::Points(e.points.clone()));
+                    }
+                    self.editor.set(ctx.store, e.id, Field::FontSize(e.font_size));
+                }
+                self.editor.discard();
+            }
+            State::DrawShape { id: Some(id), .. } | State::DrawPath { id, .. } => {
+                self.editor.set(ctx.store, id, Field::Deleted(true));
+                self.editor.discard();
+            }
+            State::Marquee { base, .. } => {
+                self.selection = base;
+            }
+            _ => self.editor.discard(),
+        }
+        self.touch();
+    }
+
+    /// End the current gesture keeping its result (blur / pointercancel).
+    fn finish(&mut self, ctx: &mut Ctx) {
+        match self.state {
+            State::Idle | State::Pinch => {
+                self.state = State::Idle;
+            }
+            _ => {
+                if let Some(p) = self.last_pointer {
+                    self.pointer_up(p, ctx);
+                }
+                self.state = State::Idle;
+                self.editor.commit();
+            }
+        }
+    }
+
+    /// After creating an element: back to Select unless the tool is locked (pen/eraser stay).
+    pub(crate) fn after_create(&mut self, id: ElementId) {
+        if !self.tool_lock && !matches!(self.tool, Tool::Pen | Tool::Eraser) {
+            self.tool = Tool::Select;
+            self.selection = vec![id];
+        }
+        self.touch();
+    }
+
+    pub(crate) fn snap(&self, p: Point) -> Point {
+        // Grid snapping intentionally off by default; grid is visual only for now.
+        p
+    }
+
+    /// Topmost element under `p` (store's precise per-kind hit test: unfilled shapes hit
+    /// on their outline, filled ones anywhere inside).
+    pub fn hit(&self, store: &Store, p: Point, tol: f32) -> Option<ElementId> {
+        store.hit_test(p, tol)
+    }
+
+    /// Selection frame (oriented for a single element, axis-aligned for groups).
+    pub fn selection_frame(&self, store: &Store) -> Option<Frame> {
+        let els = self.selected_elements(store);
+        match els.as_slice() {
+            [] => None,
+            [e] => {
+                let t = &e.transform;
+                Some(Frame { c: center(t), w: t.w, h: t.h, rot: t.rotation })
+            }
+            many => {
+                let r = bounds_of(many.iter().copied())?;
+                Some(Frame { c: pt(r.x + r.w / 2.0, r.y + r.h / 2.0), w: r.w, h: r.h, rot: 0.0 })
+            }
+        }
+    }
+
+    pub(crate) fn handles_enabled(&self, store: &Store) -> bool {
+        let els = self.selected_elements(store);
+        !els.is_empty() && els.iter().all(|e| !e.locked)
+    }
+
+    /// Handle under the world point `p`, if any.
+    pub fn handle_at(&self, store: &Store, camera: &Camera, p: Point) -> Option<(Handle, Frame)> {
+        if !self.handles_enabled(store) {
+            return None;
+        }
+        let f = self.selection_frame(store)?;
+        let tol = HANDLE_HIT_PX / camera.zoom;
+        let small = f.w.max(f.h) * camera.zoom < 4.0 * HANDLE_SIZE_PX;
+        let single_line = {
+            let els = self.selected_elements(store);
+            els.len() == 1 && matches!(els[0].kind, ElementKind::Line | ElementKind::Arrow)
+        };
+        let mut handles: Vec<Handle> = Vec::new();
+        handles.extend(Handle::RESIZE.iter().copied().filter(|h| h.is_corner()));
+        if !small {
+            handles.extend(Handle::RESIZE.iter().copied().filter(|h| !h.is_corner()));
+        }
+        if !single_line {
+            handles.push(Handle::Rotate);
+        }
+        handles.into_iter().find(|h| dist(f.handle_pos(*h, camera.zoom), p) <= tol).map(|h| (h, f))
+    }
+
+    // ───────────────────────── overlay ─────────────────────────
+
+    /// Fill the local parts of the overlay (selection, marquee, hover, editing, grid).
+    /// Remote cursors/selections are filled by the app from presence.
+    pub fn fill_overlay(&self, store: &Store, overlay: &mut Overlay) {
+        overlay.selection.clear();
+        overlay.marquee = None;
+        overlay.preview = None;
+        overlay.hover = None;
+        overlay.show_grid = self.show_grid;
+        overlay.editing_text = self.editing.as_ref().filter(|e| !e.is_new).map(|e| e.id);
+        overlay.erasing.clear();
+        overlay.erasing.extend_from_slice(self.erase_preview());
+        let els = self.selected_elements(store);
+        let handles = self.handles_enabled(store) && !matches!(self.state, State::Moving { .. });
+        if els.len() == 1 {
+            let t = &els[0].transform;
+            overlay.selection.push(SelectionBox {
+                id: Some(els[0].id),
+                rect: Rect { x: t.x, y: t.y, w: t.w, h: t.h },
+                rotation: t.rotation,
+                show_handles: handles,
+            });
+        } else if els.len() > 1 {
+            for e in &els {
+                let t = &e.transform;
+                overlay.selection.push(SelectionBox {
+                    id: Some(e.id),
+                    rect: Rect { x: t.x, y: t.y, w: t.w, h: t.h },
+                    rotation: t.rotation,
+                    show_handles: false,
+                });
+            }
+            if let Some(f) = self.selection_frame(store) {
+                overlay.selection.push(SelectionBox { id: None, rect: f.rect(), rotation: 0.0, show_handles: handles });
+            }
+        }
+        if let (State::Marquee { start, .. }, Some(p)) = (&self.state, self.last_pointer) {
+            overlay.marquee = Some(rect_from_points(*start, p.world));
+        }
+        if matches!(self.state, State::Idle) && self.hover.is_some_and(|h| !self.selection.contains(&h)) {
+            overlay.hover = self.hover;
+        }
+        if let State::Erasing { .. } = self.state {
+            overlay.hover = None;
+        }
+    }
+
+    /// Ids the eraser would delete right now (for a dedicated renderer preview).
+    pub fn erase_preview(&self) -> &[ElementId] {
+        match &self.state {
+            State::Erasing { hits, .. } => hits,
+            _ => &[],
+        }
+    }
+
+    // ───────────────────────── text editing ─────────────────────────
+
+    pub(crate) fn begin_text_edit(&mut self, edit: TextEdit) {
+        self.selection = if edit.is_new { Vec::new() } else { vec![edit.id] };
+        self.editing = Some(edit.clone());
+        self.request(UiRequest::BeginTextEdit(edit));
+        self.touch();
+    }
+
+    /// Start editing an existing text/sticky element.
+    pub fn edit_element(&mut self, store: &Store, id: ElementId) {
+        let Some(e) = store.doc.get_live(id) else { return };
+        if e.locked || !matches!(e.kind, ElementKind::Text | ElementKind::Sticky) {
+            return;
+        }
+        let t = e.transform;
+        self.begin_text_edit(TextEdit {
+            id,
+            kind: e.kind,
+            is_new: false,
+            origin: pt(t.x, t.y),
+            size: pt(t.w, t.h),
+            rotation: t.rotation,
+            font_size: e.font_size,
+            color: e.stroke_color,
+            text: e.text.clone(),
+        });
+    }
+
+    /// Commit the DOM editor's text. `measured` = text box size in *world* units
+    /// (textarea scroll size / zoom). Empty text deletes a Text element.
+    pub fn commit_text(&mut self, ctx: &mut Ctx, text: &str, measured: Option<Point>) {
+        let Some(edit) = self.editing.take() else { return };
+        self.request(UiRequest::EndTextEdit);
+        let text = text.trim_end_matches('\n');
+        let blank = text.trim().is_empty();
+        match (edit.kind, edit.is_new) {
+            (ElementKind::Text, true) => {
+                if !blank {
+                    let size = measured.unwrap_or(pt(text.len() as f32 * edit.font_size * 0.6, edit.font_size * 1.25));
+                    let z = xtt_doc::zindex::between(ctx.store.doc.top_z(), None);
+                    let mut fields = self.style.fields();
+                    fields.push(Field::FontSize(edit.font_size));
+                    fields.push(Field::Transform(Transform { x: edit.origin.x, y: edit.origin.y, w: size.x, h: size.y, rotation: 0.0 }));
+                    fields.push(Field::Text(text.to_string()));
+                    fields.push(Field::Z(z));
+                    self.editor.create(ctx.store, edit.id, ElementKind::Text, fields);
+                    self.selection = vec![edit.id];
+                }
+            }
+            (ElementKind::Text, false) => {
+                self.editor.begin();
+                if blank {
+                    self.editor.set(ctx.store, edit.id, Field::Deleted(true));
+                    self.selection.clear();
+                } else {
+                    self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
+                    if let (Some(m), Some(e)) = (measured, ctx.store.doc.get(edit.id)) {
+                        let mut t = e.transform;
+                        t.w = m.x;
+                        t.h = m.y;
+                        self.editor.set(ctx.store, edit.id, Field::Transform(t));
+                    }
+                }
+                self.editor.commit();
+            }
+            _ => {
+                // Sticky: keep the note even when empty; grow to fit text.
+                self.editor.begin();
+                self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
+                if let (Some(m), Some(e)) = (measured, ctx.store.doc.get(edit.id))
+                    && m.y > e.transform.h
+                {
+                    let mut t = e.transform;
+                    t.h = m.y;
+                    self.editor.set(ctx.store, edit.id, Field::Transform(t));
+                }
+                self.editor.commit();
+            }
+        }
+        self.after_event(ctx);
+        self.touch();
+    }
+
+    /// Abort the editing session without writing (Escape on a brand-new empty text).
+    pub fn cancel_text_edit(&mut self) {
+        if self.editing.take().is_some() {
+            self.request(UiRequest::EndTextEdit);
+            self.touch();
+        }
     }
 }

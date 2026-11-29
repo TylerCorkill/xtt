@@ -1,0 +1,262 @@
+//! All local document writes go through [`Editor`]: it stamps ops, applies them
+//! to the store optimistically, queues them for the network, and records the
+//! inverse values for per-user undo/redo.
+//!
+//! Undo policy: an undo writes the recorded "before" value with a *fresh* stamp,
+//! but only for fields whose current winning stamp is still ours. If another user
+//! has written that field since, their edit wins and we leave it alone.
+
+use crate::store::Store;
+use std::collections::{HashMap, HashSet};
+use xtt_doc::{ClientId, ElementId, ElementKind, Field, FieldTag, Op, Stamp};
+
+const HISTORY_LIMIT: usize = 200;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldChange {
+    pub id: ElementId,
+    pub before: Field,
+    pub after: Field,
+    /// Stamp of our most recent write of `after`.
+    pub stamp: Stamp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Entry {
+    pub changes: Vec<FieldChange>,
+}
+
+#[derive(Default)]
+struct Tx {
+    changes: Vec<FieldChange>,
+    index: HashMap<(ElementId, FieldTag), usize>,
+    created: HashSet<ElementId>,
+}
+
+#[derive(Default)]
+pub struct Editor {
+    pub client: ClientId,
+    /// Ops not yet handed to the network (drained by the app each frame).
+    outbox: Vec<Op>,
+    tx: Option<Tx>,
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    /// Elements whose Transform/Points we wrote since the last `take_moved` (arrow bindings).
+    moved: Vec<ElementId>,
+    /// When set, writes are sent but not recorded (derived updates outside a transaction).
+    silent: bool,
+}
+
+impl Editor {
+    pub fn new(client: ClientId) -> Self {
+        Self { client, ..Default::default() }
+    }
+
+    pub fn in_tx(&self) -> bool {
+        self.tx.is_some()
+    }
+
+    /// Start a history transaction (a drag, a paste…). Nested begins are merged.
+    pub fn begin(&mut self) {
+        if self.tx.is_none() {
+            self.tx = Some(Tx::default());
+        }
+    }
+
+    /// Close the transaction and push it onto the undo stack (if it changed anything).
+    pub fn commit(&mut self) {
+        if let Some(tx) = self.tx.take()
+            && !tx.changes.is_empty()
+        {
+            self.undo.push(Entry { changes: tx.changes });
+            if self.undo.len() > HISTORY_LIMIT {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+    }
+
+    /// Close the transaction without recording history (ops already sent stay sent).
+    pub fn discard(&mut self) {
+        self.tx = None;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn take_ops(&mut self) -> Vec<Op> {
+        coalesce(std::mem::take(&mut self.outbox))
+    }
+
+    pub fn has_ops(&self) -> bool {
+        !self.outbox.is_empty()
+    }
+
+    pub fn take_moved(&mut self) -> Vec<ElementId> {
+        std::mem::take(&mut self.moved)
+    }
+
+    /// Create an element. `Deleted(false)` is always written so undo can tombstone it.
+    pub fn create(&mut self, store: &mut Store, id: ElementId, kind: ElementKind, mut fields: Vec<Field>) {
+        if !fields.iter().any(|f| f.tag() == FieldTag::Deleted) {
+            fields.push(Field::Deleted(false));
+        }
+        let op = xtt_doc::ops::create_with_id(&mut store.doc, self.client, id, kind, fields);
+        let stamp = op.stamp();
+        store.apply(&op);
+        self.outbox.push(op);
+        self.moved.push(id);
+        let auto = self.tx.is_none();
+        self.begin();
+        let tx = self.tx.as_mut().expect("tx");
+        tx.created.insert(id);
+        let key = (id, FieldTag::Deleted);
+        tx.index.insert(key, tx.changes.len());
+        tx.changes.push(FieldChange { id, before: Field::Deleted(true), after: Field::Deleted(false), stamp });
+        if auto {
+            self.commit();
+        }
+    }
+
+    /// Run `f` with history recording suppressed unless a transaction is open
+    /// (derived writes like arrow re-routing after an undo must not clear redo).
+    pub fn derived<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.silent;
+        self.silent = self.tx.is_none();
+        let r = f(self);
+        self.silent = prev;
+        r
+    }
+
+    /// Set one field (skipped when the value is unchanged).
+    pub fn set(&mut self, store: &mut Store, id: ElementId, field: Field) {
+        // Placeholders (orphan Sets awaiting their Create) are not ours to edit.
+        let Some(el) = store.doc.get(id).filter(|e| !e.is_placeholder()) else { return };
+        let tag = field.tag();
+        let before = el.get(tag);
+        if before == field {
+            return;
+        }
+        let op = xtt_doc::ops::set(&mut store.doc, self.client, id, field.clone());
+        let stamp = op.stamp();
+        store.apply(&op);
+        self.outbox.push(op);
+        if matches!(tag, FieldTag::Transform | FieldTag::Points | FieldTag::Deleted) {
+            self.moved.push(id);
+        }
+        if self.silent {
+            return;
+        }
+        let auto = self.tx.is_none();
+        self.begin();
+        let tx = self.tx.as_mut().expect("tx");
+        if tx.created.contains(&id) && tag != FieldTag::Deleted {
+            // Fields of an element created in this transaction need no inverse.
+        } else if let Some(&i) = tx.index.get(&(id, tag)) {
+            tx.changes[i].after = field;
+            tx.changes[i].stamp = stamp;
+        } else {
+            tx.index.insert((id, tag), tx.changes.len());
+            tx.changes.push(FieldChange { id, before, after: field, stamp });
+        }
+        if auto {
+            self.commit();
+        }
+    }
+
+    /// Apply ops made by the `xtt_doc::ops` builders (already stamped from `store.doc`),
+    /// recording inverses exactly like `create`/`set`.
+    pub fn apply_ops(&mut self, store: &mut Store, ops: Vec<Op>) {
+        let auto = self.tx.is_none();
+        self.begin();
+        for op in ops {
+            match op {
+                Op::Create { id, kind, fields, .. } => self.create(store, id, kind, fields),
+                Op::Set { id, field, .. } => self.set(store, id, field),
+            }
+        }
+        if auto {
+            self.commit();
+        }
+    }
+
+    /// Undo our most recent action. Returns the ids touched (empty = nothing to undo).
+    pub fn undo(&mut self, store: &mut Store) -> Vec<ElementId> {
+        self.step(store, true)
+    }
+
+    pub fn redo(&mut self, store: &mut Store) -> Vec<ElementId> {
+        self.step(store, false)
+    }
+
+    fn step(&mut self, store: &mut Store, undo: bool) -> Vec<ElementId> {
+        if self.tx.is_some() {
+            return Vec::new();
+        }
+        loop {
+            let entry = if undo { self.undo.pop() } else { self.redo.pop() };
+            let Some(entry) = entry else { return Vec::new() };
+            let mut applied = Vec::new();
+            let mut touched = Vec::new();
+            let iter: Box<dyn Iterator<Item = &FieldChange>> =
+                if undo { Box::new(entry.changes.iter().rev()) } else { Box::new(entry.changes.iter()) };
+            for ch in iter {
+                // Elements can vanish under us (snapshot resync after a Nack rolled back
+                // their Create, or a placeholder never materialised): skip those changes.
+                let Some(el) = store.doc.get(ch.id).filter(|e| !e.is_placeholder()) else { continue };
+                let tag = ch.before.tag();
+                // Never clobber a newer write by someone else.
+                if let Some(cur) = el.stamps.get(&tag)
+                    && cur.client != self.client
+                    && *cur > ch.stamp
+                {
+                    continue;
+                }
+                let value = if undo { ch.before.clone() } else { ch.after.clone() };
+                let op = xtt_doc::ops::set(&mut store.doc, self.client, ch.id, value);
+                let stamp = op.stamp();
+                store.apply(&op);
+                self.outbox.push(op);
+                if matches!(tag, FieldTag::Transform | FieldTag::Points | FieldTag::Deleted) {
+                    self.moved.push(ch.id);
+                }
+                if !touched.contains(&ch.id) {
+                    touched.push(ch.id);
+                }
+                applied.push(FieldChange { stamp, ..ch.clone() });
+            }
+            if applied.is_empty() {
+                continue; // fully superseded by others' edits; try the next entry
+            }
+            if undo {
+                applied.reverse();
+                self.redo.push(Entry { changes: applied });
+            } else {
+                self.undo.push(Entry { changes: applied });
+            }
+            return touched;
+        }
+    }
+}
+
+/// Drop `Set` ops that are superseded by a later `Set` of the same (element, field)
+/// in the same batch. Safe under LWW because the later op carries a higher stamp.
+pub fn coalesce(ops: Vec<Op>) -> Vec<Op> {
+    if ops.len() < 2 {
+        return ops;
+    }
+    let mut seen: HashSet<(ElementId, FieldTag)> = HashSet::new();
+    let mut keep = vec![true; ops.len()];
+    for (i, op) in ops.iter().enumerate().rev() {
+        if let Op::Set { id, field, .. } = op
+            && !seen.insert((*id, field.tag()))
+        {
+            keep[i] = false;
+        }
+    }
+    ops.into_iter().zip(keep).filter(|(_, k)| *k).map(|(o, _)| o).collect()
+}

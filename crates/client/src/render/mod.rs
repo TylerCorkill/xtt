@@ -3,8 +3,31 @@
 //! Contract: the app builds a [`Scene`] each dirty frame and calls
 //! [`Renderer::render`]. The renderer never mutates app state. The trait keeps
 //! the backend swappable (wgpu WebGPU primary, wgpu WebGL2 fallback).
+//!
+//! Layout:
+//!   frame.rs  — Scene → instance/vertex/text arrays + paint-order layers (pure, tested)
+//!   paths.rs  — lyon tessellation of lines/arrows/freehand + per-element cache (pure, tested)
+//!   text.rs   — glyphon text layout cache + per-layer text renderers
+//!   gpu.rs    — wgpu pipelines/buffers/encoding, offscreen PNG export
+//!   web.rs    — canvas surface, `create()`, resize/DPR, surface-loss recovery (wasm only)
+//!   demo.rs   — `render_demo()` debug entry point (wasm only)
+
+pub mod frame;
+pub mod gpu;
+pub mod paths;
+pub mod style;
+pub mod text;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod bench;
+#[cfg(target_arch = "wasm32")]
+mod demo;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use crate::camera::Camera;
+pub use style::Theme;
+use std::future::Future;
+use std::pin::Pin;
 use xtt_doc::{Color, Element, ElementId, Point};
 use xtt_protocol::Rect;
 
@@ -25,6 +48,11 @@ pub struct Overlay {
     /// Element currently being text-edited via the DOM overlay (renderer should skip its text).
     pub editing_text: Option<ElementId>,
     pub show_grid: bool,
+    /// (additive, eraser preview) Elements about to be erased: drawn at 30 % opacity, no box.
+    pub erasing: Vec<ElementId>,
+    /// (additive) Canvas theme: accent, grid dots, default-ink remap. Scene.background is
+    /// still passed by the app — use `Theme::background()` for the spec colors.
+    pub theme: Theme,
 }
 
 #[derive(Clone, Debug)]
@@ -50,11 +78,147 @@ pub struct Scene<'a> {
     pub background: Color,
 }
 
+/// Per-frame debug statistics (additive; shown in a debug UI / used by benchmarks).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RenderStats {
+    /// CPU time of the last `render()` (frame build + upload + encode + submit), ms.
+    pub cpu_ms: f32,
+    /// Exponential moving average of `cpu_ms`.
+    pub avg_cpu_ms: f32,
+    /// Part of `cpu_ms` spent building instance/vertex arrays.
+    pub build_ms: f32,
+    pub frames: u64,
+    pub elements: u32,
+    pub shape_instances: u32,
+    pub path_vertices: u32,
+    pub path_triangles: u32,
+    pub text_items: u32,
+    pub layers: u32,
+    pub draw_calls: u32,
+    /// Path elements re-tessellated this frame (cache misses).
+    pub retessellated: u32,
+    /// Text buffers re-shaped this frame.
+    pub reshaped_text: u32,
+}
+
+/// Future returned by PNG export. It owns everything it needs (does not borrow the renderer).
+pub type PngFuture = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>>>>;
+
 pub trait Renderer {
     fn resize(&mut self, width_css: f32, height_css: f32, dpr: f32);
     fn render(&mut self, scene: &Scene);
     /// Which backend actually initialized, e.g. "webgpu" or "webgl2" (shown in debug UI).
     fn backend_name(&self) -> &'static str;
+    /// Last-frame statistics (frame time, draw calls, …).
+    fn stats(&self) -> RenderStats {
+        RenderStats::default()
+    }
+    /// Render `elements` (paint order) covering world-space `bounds` at `scale` px per world
+    /// unit into an offscreen texture and return PNG bytes. `background` alpha 0 → transparent.
+    fn export_png(&mut self, elements: &[&Element], bounds: Rect, scale: f32, background: Color) -> PngFuture {
+        let _ = (elements, bounds, scale, background);
+        Box::pin(async { Err("export not supported by this renderer".to_string()) })
+    }
 }
 
-// TODO(eng3): pub async fn create(canvas: web_sys::HtmlCanvasElement) -> Result<Box<dyn Renderer>, JsValue>
+/// Create the renderer for `canvas`: WebGPU when `navigator.gpu` yields an adapter, else WebGL2.
+#[cfg(target_arch = "wasm32")]
+pub async fn create(canvas: web_sys::HtmlCanvasElement) -> Result<Box<dyn Renderer>, wasm_bindgen::JsValue> {
+    web::WebRenderer::create(canvas).await.map(|r| Box::new(r) as Box<dyn Renderer>)
+}
+
+/// Convenience wrapper: PNG of `elements` within `bounds` (add your own padding) at `scale`.
+pub async fn export_png(
+    renderer: &mut dyn Renderer,
+    elements: &[&Element],
+    bounds: Rect,
+    scale: f32,
+    background: Color,
+) -> Result<Vec<u8>, String> {
+    renderer.export_png(elements, bounds, scale, background).await
+}
+
+/// Union of element bounds (rotation + stroke included) plus `padding`, for export.
+pub fn content_bounds(elements: &[&Element], padding: f32) -> Option<Rect> {
+    let mut it = elements.iter().map(|e| frame::element_aabb(e));
+    let first = it.next()?;
+    let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.x + first.w, first.y + first.h);
+    for r in it {
+        x0 = x0.min(r.x);
+        y0 = y0.min(r.y);
+        x1 = x1.max(r.x + r.w);
+        y1 = y1.max(r.y + r.h);
+    }
+    Some(Rect { x: x0 - padding, y: y0 - padding, w: x1 - x0 + 2.0 * padding, h: y1 - y0 + 2.0 * padding })
+}
+
+/// Headless renderer (native or wasm) rendering into an offscreen texture: used by the native
+/// benchmark/tests. Not used by the app.
+pub struct Headless {
+    pub gpu: gpu::Gpu,
+    target: wgpu::Texture,
+    view: wgpu::TextureView,
+    w: u32,
+    h: u32,
+}
+
+impl Headless {
+    pub async fn new(w: u32, h: u32) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor::default()).await.map_err(|e| e.to_string())?;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let samples = if adapter.get_texture_format_features(format).flags.sample_count_supported(4) { 4 } else { 1 };
+        let gpu = gpu::Gpu::new(device, queue, format, samples);
+        let (target, view) = Self::make_target(&gpu, w, h);
+        Ok(Self { gpu, target, view, w, h })
+    }
+
+    fn make_target(gpu: &gpu::Gpu, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
+        let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("headless target"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let v = t.create_view(&Default::default());
+        (t, v)
+    }
+
+    pub fn target(&self) -> &wgpu::Texture {
+        &self.target
+    }
+
+    /// Render and block until the GPU finished (native: true GPU frame time).
+    pub fn render_sync(&mut self, scene: &Scene) {
+        let cmd = self.gpu.encode(scene, &self.view, self.w, self.h, scene.camera.dpr, true);
+        self.gpu.queue.submit([cmd]);
+        self.gpu.end_frame();
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xtt_doc::{ElementKind, Transform};
+
+    #[test]
+    fn content_bounds_unions_and_pads() {
+        let mut a = Element::new(ElementId::new(), ElementKind::Rectangle);
+        a.transform = Transform { x: 0.0, y: 0.0, w: 10.0, h: 10.0, rotation: 0.0 };
+        let mut b = a.clone();
+        b.transform.x = 100.0;
+        let r = content_bounds(&[&a, &b], 5.0).unwrap();
+        assert!(r.x < -5.0 && r.x + r.w > 115.0);
+        assert!(content_bounds(&[], 1.0).is_none());
+    }
+}

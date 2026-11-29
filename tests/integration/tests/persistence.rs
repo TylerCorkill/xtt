@@ -1,0 +1,149 @@
+//! P0: acked data survives SIGKILL + restart; seq never goes backwards; presence is not persisted.
+use std::time::Duration;
+use xtt_doc::*;
+use xtt_integration_tests::*;
+use xtt_protocol::{Presence, ServerMsg};
+
+#[tokio::test]
+async fn server_restart_preserves_board() {
+    let mut server = TestServer::start().await;
+    let board = unique_board("restart");
+    let mut rng = Rng::from_env();
+    let mut a = Client::join(&server, &board, 1).await;
+    for _ in 0..80 {
+        let ops = random_batch(&mut a, &mut rng);
+        a.send_ops(ops);
+    }
+    a.wait_acked().await;
+    let before = export(server.addr, &board).await;
+    let seq_before = a.seq;
+    let off = a.disconnect();
+    server.restart().await; // SIGKILL — no graceful flush
+    let after = export(server.addr, &board).await;
+    if let Some(d) = diff(&before, &after) {
+        panic!("board changed across restart: {d}");
+    }
+    let mut a = off.reconnect().await;
+    assert!(a.seq >= seq_before, "board seq went backwards after restart ({} < {seq_before})", a.seq);
+    let (_, op) = a.create(ElementKind::Rectangle, 0.0, 0.0);
+    a.send_ops(vec![op]);
+    a.wait_acked().await;
+    assert!(a.seq > seq_before, "new batch after restart reused an old seq");
+    assert_converged(&server, &board, &[a]).await;
+}
+
+#[tokio::test]
+async fn many_batches_survive_restart_past_snapshot_threshold() {
+    // Small thresholds so a few hundred batches cross snapshot + truncation several times.
+    let mut server = TestServer::start_with(&[("XTT_SNAPSHOT_EVERY", "50"), ("XTT_RETAIN_OPS", "100")]).await;
+    let board = unique_board("snap");
+    let mut rng = Rng::from_env();
+    let mut a = Client::join(&server, &board, 1).await;
+    for _ in 0..6 {
+        for _ in 0..50 {
+            let ops = random_batch(&mut a, &mut rng);
+            a.send_ops(ops);
+        }
+        a.pump_until("acks", Duration::from_secs(15), |c| c.pending.is_empty()).await;
+    }
+    let before = export(server.addr, &board).await;
+    let seq = a.seq;
+    assert!(seq >= 300);
+    let mut b = Client::join(&server, &board, 2).await;
+    if let Some(d) = diff(&snapshot_of(&a.doc), &snapshot_of(&b.doc)) {
+        panic!("snapshot+tail differs from live doc: {d}");
+    }
+    let off_b = b.disconnect();
+    drop(a);
+    server.restart().await;
+    let after = export(server.addr, &board).await;
+    if let Some(d) = diff(&before, &after) {
+        panic!("board changed across restart (snapshot+truncate path): {d}");
+    }
+    // A client far behind the retention window must get a Snapshot, not a partial Delta.
+    let old = Client::join_with(server.ws_url(&board), &board, 9, Some(5), Document::new()).await;
+    assert!(!old.was_delta, "last_seq outside retention must get Sync::Snapshot");
+    assert!(old.seq >= seq);
+    // A client inside the window reconnects (delta) and converges.
+    b = off_b.reconnect().await;
+    assert_converged(&server, &board, &[old, b]).await;
+}
+
+#[tokio::test]
+async fn presence_is_relayed_but_not_persisted() {
+    let mut server = TestServer::start().await;
+    let board = unique_board("presence");
+    let a = Client::join(&server, &board, 1).await;
+    let mut b = Client::join(&server, &board, 2).await;
+    let p = Presence {
+        cursor: Some([12.5, -3.0]),
+        selection: vec![],
+        viewport: None,
+        tool: Some("rectangle".into()),
+    };
+    a.presence(p.clone());
+    let got = b
+        .wait_event("PeerPresence", STEP, |m| matches!(m, ServerMsg::PeerPresence { client_id: 1, .. }))
+        .await;
+    if let ServerMsg::PeerPresence { presence, .. } = got {
+        assert_eq!(presence, p);
+    }
+    let seq = b.seq;
+    for i in 0..50 {
+        a.presence(Presence { cursor: Some([i as f32, 0.0]), ..Default::default() });
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Presence must not consume seq or touch the document.
+    let c = Client::join(&server, &board, 3).await;
+    assert_eq!(c.seq, seq, "presence consumed board seq");
+    assert!(c.doc.is_empty());
+    let pa = c.welcome_peers.iter().find(|p| p.client_id == 1).expect("A in peers");
+    assert!(pa.presence.cursor.is_some(), "late joiner should see A's current presence");
+    drop(a);
+    b.wait_event("PeerLeft(1)", STEP, |m| matches!(m, ServerMsg::PeerLeft(1))).await;
+    let d = Client::join(&server, &board, 4).await;
+    assert!(!d.welcome_peers.iter().any(|p| p.client_id == 1), "departed peer still listed");
+    drop((b, c, d));
+    server.restart().await;
+    let e = Client::join(&server, &board, 5).await;
+    assert!(e.welcome_peers.is_empty(), "presence/peers survived restart: {:?}", e.welcome_peers);
+    assert!(export(server.addr, &board).await.is_empty());
+}
+
+#[tokio::test]
+async fn presence_rate_is_throttled_or_tolerated() {
+    // 1000 presence frames as fast as possible: the server may throttle/drop, but must not
+    // disconnect honest peers or fall behind on ops.
+    let server = TestServer::start().await;
+    let board = unique_board("pflood");
+    let mut a = Client::join(&server, &board, 1).await;
+    let mut b = Client::join(&server, &board, 2).await;
+    for i in 0..1000 {
+        a.presence(Presence { cursor: Some([i as f32, 0.0]), ..Default::default() });
+    }
+    let (id, op) = a.create(ElementKind::Rectangle, 0.0, 0.0);
+    a.send_ops(vec![op]);
+    a.pump_until("ack after presence flood", STEP, |c| c.pending.is_empty() || c.closed).await;
+    b.pump_until("op after presence flood", STEP, |c| c.doc.get(id).is_some()).await;
+    let n = b.events.iter().filter(|m| matches!(m, ServerMsg::PeerPresence { .. })).count();
+    eprintln!("B received {n}/1000 presence updates");
+    assert!(!b.closed);
+}
+
+#[tokio::test]
+async fn http_routes() {
+    let server = TestServer::start().await;
+    let (st, _, body) = http_get(server.addr, "/healthz").await.unwrap();
+    assert_eq!((st, body.as_slice()), (200, b"ok".as_slice()));
+    let (st, ct, _) = http_get(server.addr, "/b/some-board").await.unwrap();
+    assert_eq!(st, 200, "/b/{{id}} should serve the app shell");
+    assert!(ct.contains("html"), "content-type {ct}");
+    // Unknown board export: 200 with empty list (or 404) — never 500.
+    let (st, ct, body) = http_get(server.addr, &format!("/api/boards/{}/export", unique_board("none"))).await.unwrap();
+    assert!(st == 200 || st == 404, "export of unknown board: {st}");
+    if st == 200 {
+        assert!(parse_export(&ct, &body).unwrap().is_empty());
+    }
+    let (st, _, _) = http_get(server.addr, "/api/boards/..%2f..%2fetc/export").await.unwrap();
+    assert!(st < 500, "path traversal-ish board id caused {st}");
+}

@@ -3,9 +3,14 @@ name = "xtt-doc"
 edition.workspace = true
 version.workspace = true
 
+[features]
+# Exposes `xtt_doc::testing` (proptest strategies) for other crates' tests.
+testing = ["dep:proptest"]
+
 [dependencies]
 serde.workspace = true
 uuid.workspace = true
+proptest = { version = "1", optional = true }
 
 [dev-dependencies]
 proptest = "1"

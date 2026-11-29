@@ -1,0 +1,259 @@
+//! Pure geometry helpers used by the tools (no web-sys).
+
+use xtt_doc::{Element, ElementKind, Point, Transform};
+use xtt_protocol::Rect;
+
+pub fn pt(x: f32, y: f32) -> Point {
+    Point { x, y }
+}
+
+pub fn add(a: Point, b: Point) -> Point {
+    pt(a.x + b.x, a.y + b.y)
+}
+
+pub fn sub(a: Point, b: Point) -> Point {
+    pt(a.x - b.x, a.y - b.y)
+}
+
+pub fn dist(a: Point, b: Point) -> f32 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+pub fn rotate(p: Point, angle: f32) -> Point {
+    let (s, c) = angle.sin_cos();
+    pt(p.x * c - p.y * s, p.x * s + p.y * c)
+}
+
+/// Rotate `p` about `center` by `angle` radians.
+pub fn rotate_about(p: Point, center: Point, angle: f32) -> Point {
+    if angle == 0.0 {
+        return p;
+    }
+    add(center, rotate(sub(p, center), angle))
+}
+
+pub fn center(t: &Transform) -> Point {
+    pt(t.x + t.w / 2.0, t.y + t.h / 2.0)
+}
+
+/// Normalized rect spanning two points.
+pub fn rect_from_points(a: Point, b: Point) -> Rect {
+    Rect { x: a.x.min(b.x), y: a.y.min(b.y), w: (a.x - b.x).abs(), h: (a.y - b.y).abs() }
+}
+
+pub fn rect_union(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = (a.x + a.w).max(b.x + b.w);
+    let y1 = (a.y + a.h).max(b.y + b.h);
+    Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+pub fn rect_contains_rect(outer: Rect, inner: Rect) -> bool {
+    inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.x + inner.w <= outer.x + outer.w
+        && inner.y + inner.h <= outer.y + outer.h
+}
+
+pub fn rect_contains_point(r: Rect, p: Point, tol: f32) -> bool {
+    p.x >= r.x - tol && p.x <= r.x + r.w + tol && p.y >= r.y - tol && p.y <= r.y + r.h + tol
+}
+
+pub fn rect_intersects(a: Rect, b: Rect) -> bool {
+    a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.h && a.y + a.h >= b.y
+}
+
+/// Axis-aligned bounds of an element including its rotation.
+pub fn element_aabb(e: &Element) -> Rect {
+    let t = &e.transform;
+    if t.rotation == 0.0 {
+        return Rect { x: t.x, y: t.y, w: t.w, h: t.h };
+    }
+    let c = center(t);
+    let corners = [pt(t.x, t.y), pt(t.x + t.w, t.y), pt(t.x + t.w, t.y + t.h), pt(t.x, t.y + t.h)];
+    let mut r: Option<Rect> = None;
+    for k in corners {
+        let p = rotate_about(k, c, t.rotation);
+        let pr = Rect { x: p.x, y: p.y, w: 0.0, h: 0.0 };
+        r = Some(match r {
+            None => pr,
+            Some(r) => rect_union(r, pr),
+        });
+    }
+    r.unwrap_or_default()
+}
+
+pub fn bounds_of<'a>(els: impl IntoIterator<Item = &'a Element>) -> Option<Rect> {
+    els.into_iter().map(element_aabb).reduce(rect_union)
+}
+
+pub fn is_path_kind(k: ElementKind) -> bool {
+    matches!(k, ElementKind::Line | ElementKind::Arrow | ElementKind::Freehand)
+}
+
+/// Absolute (world, unrotated) points of a path element.
+pub fn abs_points(e: &Element) -> Vec<Point> {
+    e.points.iter().map(|p| pt(e.transform.x + p.x, e.transform.y + p.y)).collect()
+}
+
+/// Build (transform, relative points) from absolute points; rotation is kept.
+pub fn path_from_abs(abs: &[Point], rotation: f32) -> (Transform, Vec<Point>) {
+    let mut x0 = f32::INFINITY;
+    let mut y0 = f32::INFINITY;
+    let mut x1 = f32::NEG_INFINITY;
+    let mut y1 = f32::NEG_INFINITY;
+    for p in abs {
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x);
+        y1 = y1.max(p.y);
+    }
+    if abs.is_empty() {
+        return (Transform::default(), Vec::new());
+    }
+    let rel = abs.iter().map(|p| pt(p.x - x0, p.y - y0)).collect();
+    (Transform { x: x0, y: y0, w: x1 - x0, h: y1 - y0, rotation }, rel)
+}
+
+pub fn dist_to_segment(p: Point, a: Point, b: Point) -> f32 {
+    let ab = sub(b, a);
+    let len2 = ab.x * ab.x + ab.y * ab.y;
+    if len2 <= f32::EPSILON {
+        return dist(p, a);
+    }
+    let t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2).clamp(0.0, 1.0);
+    dist(p, pt(a.x + ab.x * t, a.y + ab.y * t))
+}
+
+/// Interior hit test (shapes count as solid regardless of fill) — used for arrow binding.
+/// Selection/eraser use the store's precise outline-aware `hit_element`.
+pub fn hit_element(e: &Element, p: Point, tol: f32) -> bool {
+    let t = &e.transform;
+    let c = center(t);
+    // Into the element's unrotated frame.
+    let q = rotate_about(p, c, -t.rotation);
+    match e.kind {
+        ElementKind::Line | ElementKind::Arrow | ElementKind::Freehand => {
+            let tol = tol + e.stroke_width / 2.0;
+            let pts = abs_points(e);
+            if pts.len() == 1 {
+                return dist(q, pts[0]) <= tol;
+            }
+            pts.windows(2).any(|w| dist_to_segment(q, w[0], w[1]) <= tol)
+        }
+        ElementKind::Ellipse => {
+            let rx = t.w / 2.0 + tol;
+            let ry = t.h / 2.0 + tol;
+            if rx <= 0.0 || ry <= 0.0 {
+                return false;
+            }
+            let dx = (q.x - c.x) / rx;
+            let dy = (q.y - c.y) / ry;
+            dx * dx + dy * dy <= 1.0
+        }
+        ElementKind::Diamond => {
+            let rx = t.w / 2.0 + tol;
+            let ry = t.h / 2.0 + tol;
+            if rx <= 0.0 || ry <= 0.0 {
+                return false;
+            }
+            (q.x - c.x).abs() / rx + (q.y - c.y).abs() / ry <= 1.0
+        }
+        _ => rect_contains_point(Rect { x: t.x, y: t.y, w: t.w, h: t.h }, q, tol),
+    }
+}
+
+/// Ramer–Douglas–Peucker polyline simplification.
+pub fn simplify(points: &[Point], epsilon: f32) -> Vec<Point> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[points.len() - 1] = true;
+    let mut stack = vec![(0usize, points.len() - 1)];
+    while let Some((s, e)) = stack.pop() {
+        let mut max_d = 0.0;
+        let mut idx = s;
+        for (i, p) in points.iter().enumerate().take(e).skip(s + 1) {
+            let d = dist_to_segment(*p, points[s], points[e]);
+            if d > max_d {
+                max_d = d;
+                idx = i;
+            }
+        }
+        if max_d > epsilon {
+            keep[idx] = true;
+            stack.push((s, idx));
+            stack.push((idx, e));
+        }
+    }
+    points.iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| *p).collect()
+}
+
+/// Snap the vector `v` to the nearest multiple of `step` radians, keeping its length.
+pub fn snap_angle(v: Point, step: f32) -> Point {
+    let len = v.x.hypot(v.y);
+    if len == 0.0 {
+        return v;
+    }
+    let a = (v.y.atan2(v.x) / step).round() * step;
+    pt(a.cos() * len, a.sin() * len)
+}
+
+/// Point on the outline of a (possibly rotated) shape in direction of `toward`
+/// from the shape's center, pushed out by `gap`. Used to attach arrow endpoints.
+pub fn boundary_point(e: &Element, toward: Point, gap: f32) -> Point {
+    let t = &e.transform;
+    let c = center(t);
+    let dir_world = sub(toward, c);
+    if dir_world.x == 0.0 && dir_world.y == 0.0 {
+        return c;
+    }
+    let d = rotate(dir_world, -t.rotation);
+    let len = d.x.hypot(d.y);
+    let u = pt(d.x / len, d.y / len);
+    let a = (t.w / 2.0).max(0.01);
+    let b = (t.h / 2.0).max(0.01);
+    // Distance r along u from center to boundary.
+    let r = match e.kind {
+        ElementKind::Ellipse => 1.0 / ((u.x / a).powi(2) + (u.y / b).powi(2)).sqrt(),
+        ElementKind::Diamond => 1.0 / (u.x.abs() / a + u.y.abs() / b),
+        _ => {
+            let rx = if u.x.abs() > 1e-6 { a / u.x.abs() } else { f32::INFINITY };
+            let ry = if u.y.abs() > 1e-6 { b / u.y.abs() } else { f32::INFINITY };
+            rx.min(ry)
+        }
+    };
+    let r = r + gap;
+    add(c, rotate(pt(u.x * r, u.y * r), t.rotation))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xtt_doc::ElementId;
+
+    #[test]
+    fn simplify_straight_line() {
+        let pts: Vec<Point> = (0..20).map(|i| pt(i as f32, 0.0)).collect();
+        assert_eq!(simplify(&pts, 0.5).len(), 2);
+    }
+
+    #[test]
+    fn boundary_rect() {
+        let mut e = Element::new(ElementId::new(), ElementKind::Rectangle);
+        e.transform = Transform { x: 0.0, y: 0.0, w: 100.0, h: 50.0, rotation: 0.0 };
+        let p = boundary_point(&e, pt(500.0, 25.0), 0.0);
+        assert!((p.x - 100.0).abs() < 1e-3 && (p.y - 25.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn hit_ellipse_corner_misses() {
+        let mut e = Element::new(ElementId::new(), ElementKind::Ellipse);
+        e.transform = Transform { x: 0.0, y: 0.0, w: 100.0, h: 100.0, rotation: 0.0 };
+        assert!(hit_element(&e, pt(50.0, 50.0), 0.0));
+        assert!(!hit_element(&e, pt(2.0, 2.0), 0.0));
+    }
+}

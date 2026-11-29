@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121417" media="(prefers-color-scheme: dark)">
+<title>xtt — whiteboard</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script>
+  /* Resolve theme before first paint to avoid a flash (presentational only). */
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem('xtt:theme'); } catch (e) {}
+    if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+  })();
+</script>
+</head>
+<body data-boot="loading" data-tool="select">
+
+<!-- ============ Icon sprite (hand-drawn, 24×24, stroke = currentColor) ============ -->
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-select" viewBox="0 0 24 24"><path d="M6 3.5l12.5 7.2-5.6 1.4-2.7 5.4z"/><path d="M12.9 12.1l4.1 5.4"/></symbol>
+    <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 12.5V6a1.5 1.5 0 013 0v5"/><path d="M11 10.5V4.5a1.5 1.5 0 013 0v6"/><path d="M14 10.5V6a1.5 1.5 0 013 0v7.5c0 3.9-2.6 6.5-6.2 6.5-2.6 0-4.1-1.2-5.5-3.5L3.6 13.6a1.5 1.5 0 012.5-1.6L8 14.5"/></symbol>
+    <symbol id="i-rectangle" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="13" rx="2"/></symbol>
+    <symbol id="i-ellipse" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="7"/></symbol>
+    <symbol id="i-diamond" viewBox="0 0 24 24"><path d="M12 3.5l8.5 8.5-8.5 8.5L3.5 12z" stroke-linejoin="round"/></symbol>
+    <symbol id="i-line" viewBox="0 0 24 24"><path d="M5 19L19 5"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 19L19 5"/><path d="M10 5h9v9"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4.5 19.5l1-4.2L16 4.8a2 2 0 012.8 0l.4.4a2 2 0 010 2.8L8.7 18.5z"/><path d="M14.2 6.6l3.2 3.2"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V5h14v2"/><path d="M12 5v14"/><path d="M9 19h6"/></symbol>
+    <symbol id="i-sticky" viewBox="0 0 24 24"><path d="M5 4.5h14v9.5l-6 6H5z" stroke-linejoin="round"/><path d="M13 20v-6h6"/></symbol>
+    <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M9 19.5h11"/><path d="M4.6 15.1l9.3-9.3a2 2 0 012.8 0l3 3a2 2 0 010 2.8L12 19.5H9z"/><path d="M9.2 10.5l5.8 5.8"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 018 0v2.5"/></symbol>
+    <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 017.6-1.7"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 000 11H13"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect x="8.5" y="8.5" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9.4 4v16M14.6 4v16M4 9.4h16M4 14.6h16"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.5a2.5 2.5 0 014.9.6c0 1.7-2.5 2.2-2.5 3.9"/><path d="M12 17h.01" stroke-width="2.4"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 14.5V3.5"/><path d="M7.5 8L12 3.5 16.5 8"/><path d="M5 13v5.5A1.5 1.5 0 006.5 20h11a1.5 1.5 0 001.5-1.5V13"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 00-1.5-1.5H6A1.5 1.5 0 004.5 6v8A1.5 1.5 0 006 15.5h2.5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15"/><path d="M9.5 7V4.5h5V7"/><path d="M6.5 7l.9 12a1.5 1.5 0 001.5 1.4h6.2a1.5 1.5 0 001.5-1.4l.9-12"/><path d="M10.2 11v5.5M13.8 11v5.5"/></symbol>
+    <symbol id="i-duplicate" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M5 15.5h-.5V4.5h11V5"/><path d="M14 11.5v5M11.5 14h5"/></symbol>
+    <symbol id="i-to-front" viewBox="0 0 24 24"><path d="M5 4h14"/><path d="M12 20V8.5"/><path d="M7.5 13L12 8.5l4.5 4.5"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M12 19V6"/><path d="M7 11l5-5 5 5"/></symbol>
+    <symbol id="i-backward" viewBox="0 0 24 24"><path d="M12 5v13"/><path d="M7 13l5 5 5-5"/></symbol>
+    <symbol id="i-to-back" viewBox="0 0 24 24"><path d="M5 20h14"/><path d="M12 4v11.5"/><path d="M7.5 11L12 15.5l4.5-4.5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 019.5 4.5a8 8 0 1010 10z"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 4l9 15.5H3z" stroke-linejoin="round"/><path d="M12 10v4"/><path d="M12 17h.01" stroke-width="2.4"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 000 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.8 0-1 .8-1.6 1.8-1.6h2a4 4 0 004-4c0-3.9-3.8-6.9-8.5-6.9z"/><circle cx="7.8" cy="11.5" r="1" fill="currentColor"/><circle cx="10.5" cy="7.8" r="1" fill="currentColor"/><circle cx="15" cy="8" r="1" fill="currentColor"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M5 19l.8-3.6 9.8-9.8 2.8 2.8-9.8 9.8z"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M5 19.5h14"/></symbol>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M5 16c2-6 4-9 6-9s1 7 3 7 3-5 5-7" stroke-width="2.4"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Canvas ============ -->
+<canvas id="board" tabindex="0" role="application" aria-label="Whiteboard canvas" aria-describedby="board-hint"></canvas>
+<p id="board-hint" class="sr-only">Use the toolbar or keyboard shortcuts to draw. Press question mark for all shortcuts.</p>
+<div id="sr-status" class="sr-only" aria-live="polite"></div>
+
+<!-- Optional DOM fallback for remote cursors (renderer draws them by default). -->
+<div id="cursor-layer" aria-hidden="true"></div>
+<template id="tpl-cursor">
+  <div class="cursor" data-client-id="">
+    <svg class="cursor-arrow" viewBox="0 0 16 16" width="16" height="16"><path d="M1.5 1.5l12 5.2-5.1 1.6-1.7 5.2z"/></svg>
+    <span class="cursor-name"></span>
+  </div>
+</template>
+
+<!-- Empty-state hint (never blocks the canvas) -->
+<div id="empty-state" aria-hidden="true">
+  <svg class="empty-logo"><use href="#i-logo"/></svg>
+  <p class="empty-title"><span class="when-loading">Loading board…</span><span class="when-ready">Your board is empty</span></p>
+  <p class="empty-keys"><span class="k"><kbd>R</kbd> rectangle</span> <span class="dot">·</span> <span class="k"><kbd>T</kbd> text</span> <span class="dot">·</span> <span class="k"><kbd>S</kbd> sticky</span> <span class="dot">·</span> <span class="k"><kbd>?</kbd> shortcuts</span></p>
+  <p class="empty-sub">Share the link to draw together.</p>
+</div>
+
+<!-- Text editing overlay, positioned by Rust -->
+<textarea id="text-editor" hidden spellcheck="false" autocomplete="off" autocapitalize="sentences" wrap="soft" rows="1" aria-label="Edit text" data-kind="text"></textarea>
+
+<!-- ============ Overlay UI ============ -->
+<div id="ui">
+
+  <!-- Top-left: brand -->
+  <div class="brand island island--flat" aria-hidden="true">
+    <svg class="icon"><use href="#i-logo"/></svg><span>xtt</span>
+  </div>
+
+  <!-- Top-center: toolbar -->
+  <div class="toolbar-wrap">
+    <div id="toolbar" class="island" role="toolbar" aria-label="Tools" aria-orientation="horizontal">
+      <button type="button" class="tool" data-tool="select" data-shortcut="V" aria-pressed="true" aria-label="Select" aria-keyshortcuts="V 1" title="Select — V"><svg class="icon"><use href="#i-select"/></svg><span class="tool-key">1</span></button>
+      <button type="button" class="tool" data-tool="hand" data-shortcut="H" aria-pressed="false" aria-label="Hand (pan)" aria-keyshortcuts="H" title="Hand — H or hold Space"><svg class="icon"><use href="#i-hand"/></svg></button>
+      <span class="sep" role="separator"></span>
+      <button type="button" class="tool" data-tool="rectangle" data-shortcut="R" aria-pressed="false" aria-label="Rectangle" aria-keyshortcuts="R 2" title="Rectangle — R"><svg class="icon"><use href="#i-rectangle"/></svg><span class="tool-key">2</span></button>
+      <button type="button" class="tool" data-tool="ellipse" data-shortcut="O" aria-pressed="false" aria-label="Ellipse" aria-keyshortcuts="O 3" title="Ellipse — O"><svg class="icon"><use href="#i-ellipse"/></svg><span class="tool-key">3</span></button>
+      <button type="button" class="tool" data-tool="diamond" data-shortcut="D" aria-pressed="false" aria-label="Diamond" aria-keyshortcuts="D 4" title="Diamond — D"><svg class="icon"><use href="#i-diamond"/></svg><span class="tool-key">4</span></button>
+      <button type="button" class="tool" data-tool="line" data-shortcut="L" aria-pressed="false" aria-label="Line" aria-keyshortcuts="L 5" title="Line — L"><svg class="icon"><use href="#i-line"/></svg><span class="tool-key">5</span></button>
+      <button type="button" class="tool" data-tool="arrow" data-shortcut="A" aria-pressed="false" aria-label="Arrow" aria-keyshortcuts="A 6" title="Arrow — A"><svg class="icon"><use href="#i-arrow"/></svg><span class="tool-key">6</span></button>
+      <button type="button" class="tool" data-tool="pen" data-shortcut="P" aria-pressed="false" aria-label="Pen (freehand)" aria-keyshortcuts="P 7" title="Pen — P"><svg class="icon"><use href="#i-pen"/></svg><span class="tool-key">7</span></button>
+      <button type="button" class="tool" data-tool="text" data-shortcut="T" aria-pressed="false" aria-label="Text" aria-keyshortcuts="T 8" title="Text — T"><svg class="icon"><use href="#i-text"/></svg><span class="tool-key">8</span></button>
+      <button type="button" class="tool" data-tool="sticky" data-shortcut="S" aria-pressed="false" aria-label="Sticky note" aria-keyshortcuts="S 9" title="Sticky note — S"><svg class="icon"><use href="#i-sticky"/></svg><span class="tool-key">9</span></button>
+      <button type="button" class="tool" data-tool="eraser" data-shortcut="E" aria-pressed="false" aria-label="Eraser" aria-keyshortcuts="E 0" title="Eraser — E"><svg class="icon"><use href="#i-eraser"/></svg><span class="tool-key">0</span></button>
+      <span class="sep" role="separator"></span>
+      <button type="button" id="tool-lock" class="tool tool--lock" data-action="toggle-tool-lock" aria-pressed="false" aria-label="Keep tool active after drawing" aria-keyshortcuts="Q" title="Keep tool active — Q"><svg class="icon icon-off"><use href="#i-unlock"/></svg><svg class="icon icon-on"><use href="#i-lock"/></svg></button>
+    </div>
+  </div>
+
+  <!-- Top-right: connection, presence, share, self -->
+  <div class="topright">
+    <div id="conn-status" class="island island--pill conn" data-state="connecting" role="status" aria-live="polite">
+      <span class="conn-dot" aria-hidden="true"></span>
+      <span class="conn-label" data-when="connecting">Connecting…</span>
+      <span class="conn-label" data-when="online">Live</span>
+      <span class="conn-label" data-when="reconnecting">Reconnecting…</span>
+      <span class="conn-label" data-when="offline">Offline — changes will sync</span>
+      <span id="conn-pending" class="badge" hidden title="Unsynced changes">0</span>
+    </div>
+    <div class="island island--pill presence-island">
+      <ul id="presence" class="avatars" aria-label="People on this board"></ul>
+      <span id="peer-count" class="sr-only">0</span>
+      <button type="button" class="avatar avatar--self" id="self-avatar" data-action="edit-name" title="You — click to rename" aria-label="Your name: click to rename">
+        <span class="avatar-initials">?</span>
+      </button>
+    </div>
+    <button type="button" class="btn btn--primary share-btn" data-action="share" aria-haspopup="dialog" title="Share board">
+      <svg class="icon"><use href="#i-share"/></svg><span class="btn-label">Share</span>
+    </button>
+  </div>
+  <template id="tpl-avatar">
+    <li class="avatar-item" data-client-id=""><button type="button" class="avatar" data-slot="button" title="" aria-label=""><span class="avatar-initials" data-slot="initials"></span></button></li>
+  </template>
+
+  <!-- Left: style panel -->
+  <section id="style-panel" class="island" role="region" aria-label="Style">
+    <button type="button" id="style-panel-toggle" class="style-panel-toggle" data-action="toggle-style-panel" aria-expanded="true" aria-controls="style-panel-body">
+      <svg class="icon"><use href="#i-palette"/></svg><span>Style</span><svg class="icon chev"><use href="#i-chevron"/></svg>
+    </button>
+    <div id="style-panel-body" class="style-body">
+
+      <div class="style-group" data-group="stroke" role="group" aria-labelledby="lbl-stroke">
+        <h3 class="style-label" id="lbl-stroke"><span class="ctx-default">Stroke</span><span class="ctx-text">Text color</span></h3>
+        <div class="swatches">
+          <button type="button" class="swatch" data-style="stroke" data-value="#1e1e1eff" style="--c:#1e1e1e" aria-pressed="true" aria-label="Stroke: ink" title="Ink"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#868e96ff" style="--c:#868e96" aria-pressed="false" aria-label="Stroke: gray" title="Gray"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#e03131ff" style="--c:#e03131" aria-pressed="false" aria-label="Stroke: red" title="Red"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#f08c00ff" style="--c:#f08c00" aria-pressed="false" aria-label="Stroke: orange" title="Orange"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#2f9e44ff" style="--c:#2f9e44" aria-pressed="false" aria-label="Stroke: green" title="Green"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#1971c2ff" style="--c:#1971c2" aria-pressed="false" aria-label="Stroke: blue" title="Blue"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#6741d9ff" style="--c:#6741d9" aria-pressed="false" aria-label="Stroke: violet" title="Violet"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#c2255cff" style="--c:#c2255c" aria-pressed="false" aria-label="Stroke: pink" title="Pink"></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="fill" role="group" aria-labelledby="lbl-fill">
+        <h3 class="style-label" id="lbl-fill"><span class="ctx-default">Fill</span><span class="ctx-sticky">Note color</span></h3>
+        <div class="swatches">
+          <button type="button" class="swatch swatch--none" data-style="fill" data-sticky="false" data-value="#00000000" aria-pressed="true" aria-label="Fill: none" title="No fill"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#e9ecefff" style="--c:#e9ecef" aria-pressed="false" aria-label="Fill: gray" title="Gray"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#ffc9c9ff" style="--c:#ffc9c9" aria-pressed="false" aria-label="Fill: red" title="Red"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#ffd8a8ff" style="--c:#ffd8a8" aria-pressed="false" aria-label="Fill: orange" title="Orange"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#ffec99ff" style="--c:#ffec99" aria-pressed="false" aria-label="Fill: yellow" title="Yellow"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#b2f2bbff" style="--c:#b2f2bb" aria-pressed="false" aria-label="Fill: green" title="Green"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#a5d8ffff" style="--c:#a5d8ff" aria-pressed="false" aria-label="Fill: blue" title="Blue"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#d0bfffff" style="--c:#d0bfff" aria-pressed="false" aria-label="Fill: violet" title="Violet"></button>
+          <!-- sticky-only colours (Rust un-hides for sticky tool/selection, hides the above) -->
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#ffe066ff" style="--c:#ffe066" aria-pressed="false" aria-label="Sticky: yellow" title="Yellow" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#faa2c1ff" style="--c:#faa2c1" aria-pressed="false" aria-label="Sticky: pink" title="Pink" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#74c0fcff" style="--c:#74c0fc" aria-pressed="false" aria-label="Sticky: blue" title="Blue" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#8ce99aff" style="--c:#8ce99a" aria-pressed="false" aria-label="Sticky: green" title="Green" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#ffc078ff" style="--c:#ffc078" aria-pressed="false" aria-label="Sticky: orange" title="Orange" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#b197fcff" style="--c:#b197fc" aria-pressed="false" aria-label="Sticky: violet" title="Violet" hidden></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="width" role="group" aria-labelledby="lbl-width">
+        <h3 class="style-label" id="lbl-width">Stroke width</h3>
+        <div class="segmented">
+          <button type="button" class="seg" data-style="width" data-value="1" aria-pressed="false" aria-label="Thin" title="Thin"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16" stroke-width="1"/></svg></button>
+          <button type="button" class="seg" data-style="width" data-value="2" aria-pressed="true" aria-label="Medium" title="Medium"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16" stroke-width="2.2"/></svg></button>
+          <button type="button" class="seg" data-style="width" data-value="4" aria-pressed="false" aria-label="Bold" title="Bold"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16" stroke-width="4"/></svg></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="dash" role="group" aria-labelledby="lbl-dash">
+        <h3 class="style-label" id="lbl-dash">Stroke style</h3>
+        <div class="segmented">
+          <button type="button" class="seg" data-style="dash" data-value="solid" aria-pressed="true" aria-label="Solid" title="Solid"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/></svg></button>
+          <button type="button" class="seg" data-style="dash" data-value="dashed" aria-pressed="false" aria-label="Dashed" title="Dashed"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16" stroke-dasharray="4 3"/></svg></button>
+          <button type="button" class="seg" data-style="dash" data-value="dotted" aria-pressed="false" aria-label="Dotted" title="Dotted"><svg class="icon" viewBox="0 0 24 24"><path d="M4.5 12h15" stroke-dasharray="0.01 3.5" stroke-width="2.4"/></svg></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="font" role="group" aria-labelledby="lbl-font">
+        <h3 class="style-label" id="lbl-font">Font size</h3>
+        <div class="segmented">
+          <button type="button" class="seg seg--text" data-style="font" data-value="16" aria-pressed="false" aria-label="Small" title="Small (16)">S</button>
+          <button type="button" class="seg seg--text" data-style="font" data-value="20" aria-pressed="true" aria-label="Medium" title="Medium (20)">M</button>
+          <button type="button" class="seg seg--text" data-style="font" data-value="28" aria-pressed="false" aria-label="Large" title="Large (28)">L</button>
+          <button type="button" class="seg seg--text" data-style="font" data-value="36" aria-pressed="false" aria-label="Extra large" title="Extra large (36)">XL</button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="opacity" role="group" aria-labelledby="lbl-opacity">
+        <h3 class="style-label" id="lbl-opacity">Opacity</h3>
+        <input type="range" id="style-opacity" data-style="opacity" min="0" max="100" step="10" value="100" aria-labelledby="lbl-opacity">
+      </div>
+
+      <div class="style-group" data-group="layers" role="group" aria-labelledby="lbl-layers">
+        <h3 class="style-label" id="lbl-layers">Layers</h3>
+        <div class="segmented">
+          <button type="button" class="seg" data-action="send-to-back" aria-label="Send to back" title="Send to back — Mod+["><svg class="icon"><use href="#i-to-back"/></svg></button>
+          <button type="button" class="seg" data-action="send-backward" aria-label="Send backward" title="Send backward — ["><svg class="icon"><use href="#i-backward"/></svg></button>
+          <button type="button" class="seg" data-action="bring-forward" aria-label="Bring forward" title="Bring forward — ]"><svg class="icon"><use href="#i-forward"/></svg></button>
+          <button type="button" class="seg" data-action="bring-to-front" aria-label="Bring to front" title="Bring to front — Mod+]"><svg class="icon"><use href="#i-to-front"/></svg></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="actions" role="group" aria-labelledby="lbl-actions">
+        <h3 class="style-label" id="lbl-actions">Actions</h3>
+        <div class="segmented">
+          <button type="button" class="seg" data-action="duplicate" aria-label="Duplicate" title="Duplicate — Mod+D"><svg class="icon"><use href="#i-duplicate"/></svg></button>
+          <button type="button" class="seg seg--danger" data-action="delete" aria-label="Delete" title="Delete — Del"><svg class="icon"><use href="#i-trash"/></svg></button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Bottom-left: zoom, history, grid -->
+  <div class="bottomleft">
+    <div class="island island--row" role="group" aria-label="Zoom">
+      <button type="button" class="icon-btn" data-action="zoom-out" aria-label="Zoom out" aria-keyshortcuts="Control+-" title="Zoom out — Mod −"><svg class="icon"><use href="#i-minus"/></svg></button>
+      <button type="button" id="zoom-level" class="zoom-level" data-action="zoom-reset" aria-label="Reset zoom to 100%" title="Reset zoom — Mod 0">100%</button>
+      <button type="button" class="icon-btn" data-action="zoom-in" aria-label="Zoom in" aria-keyshortcuts="Control+=" title="Zoom in — Mod +"><svg class="icon"><use href="#i-plus"/></svg></button>
+      <button type="button" class="icon-btn hide-xs" data-action="zoom-fit" aria-label="Zoom to fit" aria-keyshortcuts="Shift+1" title="Zoom to fit — Shift 1"><svg class="icon"><use href="#i-fit"/></svg></button>
+    </div>
+    <div class="island island--row" role="group" aria-label="History">
+      <button type="button" id="btn-undo" class="icon-btn" data-action="undo" disabled aria-label="Undo" aria-keyshortcuts="Control+Z Meta+Z" title="Undo — Mod Z"><svg class="icon"><use href="#i-undo"/></svg></button>
+      <button type="button" id="btn-redo" class="icon-btn" data-action="redo" disabled aria-label="Redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z" title="Redo — Mod Shift Z"><svg class="icon"><use href="#i-redo"/></svg></button>
+    </div>
+    <div class="island island--row hide-xs">
+      <button type="button" id="btn-grid" class="icon-btn" data-action="toggle-grid" aria-pressed="false" aria-label="Show grid" aria-keyshortcuts="G" title="Grid — G"><svg class="icon"><use href="#i-grid"/></svg></button>
+    </div>
+  </div>
+
+  <!-- Bottom-right: theme + help -->
+  <div class="bottomright">
+    <div class="island island--row">
+      <button type="button" class="icon-btn hide-xs" data-action="export-png" aria-label="Export as PNG" aria-keyshortcuts="Control+Shift+E Meta+Shift+E" title="Export PNG — Mod Shift E"><svg class="icon"><use href="#i-download"/></svg></button>
+      <button type="button" class="icon-btn" data-action="toggle-theme" aria-label="Toggle dark mode" title="Toggle theme">
+        <svg class="icon show-light"><use href="#i-moon"/></svg><svg class="icon show-dark"><use href="#i-sun"/></svg>
+      </button>
+      <button type="button" class="icon-btn" data-action="help" aria-haspopup="dialog" aria-label="Keyboard shortcuts" aria-keyshortcuts="Shift+?" title="Shortcuts — ?"><svg class="icon"><use href="#i-help"/></svg></button>
+    </div>
+  </div>
+
+  <!-- Notices -->
+  <div id="notice-fallback" class="notice island" role="status" hidden>
+    <svg class="icon"><use href="#i-warning"/></svg>
+    <span>WebGPU not available — falling back to WebGL2. Everything works; large boards may be slower.</span>
+    <button type="button" class="icon-btn" data-action="dismiss-notice" aria-label="Dismiss"><svg class="icon"><use href="#i-close"/></svg></button>
+  </div>
+
+  <!-- Toasts -->
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+  <!-- Context menu skeleton (opened & positioned by Rust) -->
+  <div id="context-menu" class="menu island" role="menu" aria-label="Element actions" hidden>
+    <button type="button" role="menuitem" data-action="cut" data-requires="selection"><span>Cut</span><kbd>Mod X</kbd></button>
+    <button type="button" role="menuitem" data-action="copy" data-requires="selection"><span>Copy</span><kbd>Mod C</kbd></button>
+    <button type="button" role="menuitem" data-action="paste"><span>Paste</span><kbd>Mod V</kbd></button>
+    <button type="button" role="menuitem" data-action="duplicate" data-requires="selection"><span>Duplicate</span><kbd>Mod D</kbd></button>
+    <div class="menu-sep" role="separator"></div>
+    <button type="button" role="menuitem" data-action="bring-to-front" data-requires="selection"><span>Bring to front</span><kbd>Mod ]</kbd></button>
+    <button type="button" role="menuitem" data-action="bring-forward" data-requires="selection"><span>Bring forward</span><kbd>]</kbd></button>
+    <button type="button" role="menuitem" data-action="send-backward" data-requires="selection"><span>Send backward</span><kbd>[</kbd></button>
+    <button type="button" role="menuitem" data-action="send-to-back" data-requires="selection"><span>Send to back</span><kbd>Mod [</kbd></button>
+    <div class="menu-sep" role="separator"></div>
+    <button type="button" role="menuitem" data-action="toggle-lock" data-requires="selection"><span>Lock / unlock</span><kbd>Mod Shift L</kbd></button>
+    <button type="button" role="menuitem" data-action="zoom-selection" data-requires="selection"><span>Zoom to selection</span><kbd>Shift 2</kbd></button>
+    <button type="button" role="menuitem" data-action="export-png"><span>Export as PNG</span><kbd>Mod Shift E</kbd></button>
+    <div class="menu-sep" role="separator"></div>
+    <button type="button" role="menuitem" data-action="select-all"><span>Select all</span><kbd>Mod A</kbd></button>
+    <button type="button" role="menuitem" class="menu-danger" data-action="delete" data-requires="selection"><span>Delete</span><kbd>Del</kbd></button>
+  </div>
+</div>
+
+<!-- ============ Dialogs ============ -->
+<dialog id="help-dialog" class="dialog dialog--wide" tabindex="-1" aria-labelledby="help-title">
+  <header class="dialog-head">
+    <h2 id="help-title">Keyboard shortcuts</h2>
+    <button type="button" class="icon-btn" data-action="close-dialog" aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+  </header>
+  <div class="help-grid">
+    <section>
+      <h3>Tools</h3>
+      <dl class="keys">
+        <dt>Select</dt><dd><kbd>V</kbd> <kbd>1</kbd></dd>
+        <dt>Hand (pan)</dt><dd><kbd>H</kbd> or hold <kbd>Space</kbd></dd>
+        <dt>Rectangle</dt><dd><kbd>R</kbd> <kbd>2</kbd></dd>
+        <dt>Ellipse</dt><dd><kbd>O</kbd> <kbd>3</kbd></dd>
+        <dt>Diamond</dt><dd><kbd>D</kbd> <kbd>4</kbd></dd>
+        <dt>Line</dt><dd><kbd>L</kbd> <kbd>5</kbd></dd>
+        <dt>Arrow</dt><dd><kbd>A</kbd> <kbd>6</kbd></dd>
+        <dt>Pen</dt><dd><kbd>P</kbd> <kbd>7</kbd></dd>
+        <dt>Text</dt><dd><kbd>T</kbd> <kbd>8</kbd></dd>
+        <dt>Sticky note</dt><dd><kbd>S</kbd> <kbd>9</kbd></dd>
+        <dt>Eraser</dt><dd><kbd>E</kbd> <kbd>0</kbd></dd>
+        <dt>Keep tool active</dt><dd><kbd>Q</kbd></dd>
+      </dl>
+    </section>
+    <section>
+      <h3>Editing</h3>
+      <dl class="keys">
+        <dt>Undo</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Z</kbd></dd>
+        <dt>Redo</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dd>
+        <dt>Delete</dt><dd><kbd>Del</kbd> / <kbd>⌫</kbd></dd>
+        <dt>Duplicate</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>D</kbd></dd>
+        <dt>Copy, cut, paste</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>C</kbd> <kbd>X</kbd> <kbd>V</kbd></dd>
+        <dt>Select all</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>A</kbd></dd>
+        <dt>Nudge</dt><dd><kbd>←↑→↓</kbd> (+<kbd>Shift</kbd> ×10)</dd>
+        <dt>Back / forward</dt><dd><kbd>[</kbd> <kbd>]</kbd></dd>
+        <dt>To back / front</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>[</kbd> <kbd>]</kbd></dd>
+        <dt>Edit text</dt><dd><kbd>Enter</kbd> / double-click</dd>
+        <dt>Lock / unlock</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Shift</kbd> <kbd>L</kbd></dd>
+        <dt>Deselect</dt><dd><kbd>Esc</kbd></dd>
+      </dl>
+    </section>
+    <section>
+      <h3>View</h3>
+      <dl class="keys">
+        <dt>Zoom in / out</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>+</kbd> <kbd>−</kbd></dd>
+        <dt>Reset zoom</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>0</kbd></dd>
+        <dt>Zoom to fit</dt><dd><kbd>Shift</kbd> <kbd>1</kbd></dd>
+        <dt>Zoom to selection</dt><dd><kbd>Shift</kbd> <kbd>2</kbd></dd>
+        <dt>Zoom at pointer</dt><dd><kbd class="mod">Ctrl</kbd> + scroll / pinch</dd>
+        <dt>Pan</dt><dd>scroll / middle-drag</dd>
+        <dt>Toggle grid</dt><dd><kbd>G</kbd></dd>
+        <dt>Export PNG</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Shift</kbd> <kbd>E</kbd></dd>
+        <dt>This help</dt><dd><kbd>?</kbd></dd>
+      </dl>
+      <h3>While drawing</h3>
+      <dl class="keys">
+        <dt>Square / circle / 15°</dt><dd><kbd>Shift</kbd></dd>
+        <dt>From centre</dt><dd><kbd>Alt</kbd></dd>
+      </dl>
+    </section>
+  </div>
+</dialog>
+
+<dialog id="share-dialog" class="dialog" aria-labelledby="share-title" aria-describedby="share-desc">
+  <header class="dialog-head">
+    <h2 id="share-title">Share this board</h2>
+    <button type="button" class="icon-btn" data-action="close-dialog" aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+  </header>
+  <p id="share-desc" class="muted">Anyone with the link can view and edit. Changes sync live.</p>
+  <div class="field-row">
+    <label for="share-url" class="sr-only">Board link</label>
+    <input id="share-url" class="input" type="text" readonly value="">
+    <button type="button" id="share-copy" class="btn btn--primary" data-action="copy-link"><svg class="icon"><use href="#i-link"/></svg><span>Copy link</span></button>
+  </div>
+  <p class="muted small">You appear to others as <strong class="js-self-name">—</strong>. <button type="button" class="link-btn" data-action="edit-name">Change name</button></p>
+</dialog>
+
+<dialog id="name-dialog" class="dialog" aria-labelledby="name-title">
+  <form method="dialog" id="name-form">
+    <header class="dialog-head">
+      <h2 id="name-title">What should we call you?</h2>
+    </header>
+    <p class="muted">Your name is shown next to your cursor for people on this board.</p>
+    <label for="name-input" class="sr-only">Display name</label>
+    <input id="name-input" class="input" type="text" maxlength="32" autocomplete="nickname" required>
+    <footer class="dialog-foot">
+      <button type="button" class="btn" data-action="random-name" title="Pick a random name">Surprise me</button>
+      <button type="submit" class="btn btn--primary" value="ok">Save</button>
+    </footer>
+  </form>
+</dialog>
+
+<!-- Hard failure (shown by Rust, or by JS if the wasm fails to load) -->
+<div id="fatal" class="fatal" role="alertdialog" aria-labelledby="fatal-title" aria-describedby="fatal-msg" hidden>
+  <div class="fatal-card">
+    <svg class="icon fatal-icon"><use href="#i-warning"/></svg>
+    <h1 id="fatal-title">This browser can’t draw the board</h1>
+    <p id="fatal-msg">xtt needs WebGPU or WebGL2. Try a recent Chrome, Edge, Firefox or Safari, and make sure hardware acceleration is turned on.</p>
+    <details><summary>Technical details</summary><pre id="fatal-detail"></pre></details>
+    <button type="button" class="btn btn--primary" data-action="reload">Reload</button>
+  </div>
+</div>
+
+<!-- ============ Presentational JS (no app state; see DESIGN.md §11) ============ -->
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var root = document.documentElement;
+  var store = {
+    get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  };
+
+  /* ---- Mod key label ---- */
+  var MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl';
+  document.querySelectorAll('kbd.mod').forEach(function (k) { k.textContent = MOD; });
+  document.querySelectorAll('#context-menu kbd, [title*="Mod"]').forEach(function (e) {
+    if (e.tagName === 'KBD') e.textContent = e.textContent.replace('Mod ', MOD === '⌘' ? '⌘' : 'Ctrl+');
+    else e.title = e.title.replace(/Mod\+?\s?/g, MOD === '⌘' ? '⌘' : 'Ctrl+');
+  });
+
+  /* ---- Theme ---- */
+  var mq = matchMedia('(prefers-color-scheme: dark)');
+  function applyTheme(pref) {
+    var t = pref === 'light' || pref === 'dark' ? pref : (mq.matches ? 'dark' : 'light');
+    if (root.getAttribute('data-theme') !== t) {
+      root.setAttribute('data-theme', t);
+      window.dispatchEvent(new CustomEvent('xtt:theme', { detail: { theme: t } }));
+    }
+  }
+  function setTheme(pref) {
+    if (pref === 'system') { try { localStorage.removeItem('xtt:theme'); } catch (e) {} }
+    else store.set('xtt:theme', pref);
+    applyTheme(pref);
+  }
+  mq.addEventListener && mq.addEventListener('change', function () { applyTheme(store.get('xtt:theme')); });
+
+  /* ---- Names ---- */
+  var ADJ = ['Curious','Brave','Sunny','Mellow','Witty','Zesty','Cosmic','Gentle','Nimble','Plucky','Jolly','Quiet','Swift','Dapper','Fuzzy','Lucky','Breezy','Clever','Merry','Bold'];
+  var ANI = ['Otter','Panda','Fox','Heron','Koala','Lynx','Narwhal','Owl','Puffin','Quokka','Raccoon','Seal','Tapir','Walrus','Yak','Badger','Capybara','Dolphin','Gecko','Ibis'];
+  function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
+  function randomName() { return pick(ADJ) + ' ' + pick(ANI); }
+  function initials(n) {
+    var p = n.trim().split(/\s+/).filter(Boolean);
+    if (!p.length) return '?';
+    return (p.length > 1 ? p[0][0] + p[p.length - 1][0] : p[0].slice(0, 2)).toUpperCase();
+  }
+  var firstVisit = false;
+  var name = (store.get('xtt:name') || '').trim();
+  if (!name) { name = randomName(); store.set('xtt:name', name); firstVisit = true; }
+  function renderName() {
+    var a = $('#self-avatar');
+    $('.avatar-initials', a).textContent = initials(name);
+    a.title = name + ' (you) — click to rename';
+    a.setAttribute('aria-label', 'You are ' + name + '. Click to rename.');
+    document.querySelectorAll('.js-self-name').forEach(function (e) { e.textContent = name; });
+  }
+  function setName(n) {
+    n = (n || '').trim().slice(0, 32);
+    if (!n || n === name) return;
+    name = n; store.set('xtt:name', n); renderName();
+    window.dispatchEvent(new CustomEvent('xtt:rename', { detail: { name: n } }));
+  }
+  renderName();
+
+  /* ---- Dialogs ---- */
+  function openDialog(id) {
+    var d = document.getElementById(id);
+    if (!d || d.open) return;
+    closeDialogs(); closeContextMenu();
+    if (id === 'share-dialog') {
+      $('#share-url').value = location.origin + location.pathname;
+    }
+    if (id === 'name-dialog') { $('#name-input').value = name; }
+    d.showModal();
+    if (id === 'name-dialog' || id === 'share-dialog') {
+      var i = $('input', d); i.focus(); i.select();
+    } else { d.focus(); }
+  }
+  function closeDialogs() { document.querySelectorAll('dialog[open]').forEach(function (d) { d.close(); }); }
+  document.querySelectorAll('dialog').forEach(function (d) {
+    d.addEventListener('click', function (e) { if (e.target === d) d.close(); }); /* backdrop click */
+    d.addEventListener('close', function () { var c = $('#board'); c && c.focus({ preventScroll: true }); });
+  });
+  $('#name-form').addEventListener('submit', function () { setName($('#name-input').value); });
+
+  /* ---- Toasts ---- */
+  function toast(msg, kind, ms) {
+    var t = document.createElement('div');
+    t.className = 'toast';
+    t.setAttribute('data-kind', kind || 'info');
+    t.textContent = msg;
+    var box = $('#toasts');
+    box.appendChild(t);
+    while (box.children.length > 3) box.firstElementChild.remove();
+    setTimeout(function () { t.setAttribute('data-leaving', ''); setTimeout(function () { t.remove(); }, 250); }, ms || 2500);
+  }
+
+  /* ---- Context menu (Rust opens; JS closes) ---- */
+  function closeContextMenu() { var m = $('#context-menu'); if (m && !m.hidden) m.hidden = true; }
+  document.addEventListener('pointerdown', function (e) {
+    var m = $('#context-menu');
+    if (m && !m.hidden && !m.contains(e.target)) m.hidden = true;
+  }, true);
+
+  /* ---- Clipboard ---- */
+  function copyLink() {
+    var url = $('#share-url').value || location.href;
+    var done = function () { toast('Link copied', 'success'); };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(url).then(done, function () { fallbackCopy(); });
+    } else fallbackCopy();
+    function fallbackCopy() {
+      var i = $('#share-url'); i.focus(); i.select();
+      try { document.execCommand('copy'); done(); } catch (e) { toast('Press Ctrl+C to copy', 'info'); }
+    }
+  }
+
+  /* ---- JS-owned actions ---- */
+  var JS_ACTIONS = {
+    'help': function () { openDialog('help-dialog'); },
+    'share': function () { openDialog('share-dialog'); },
+    'edit-name': function () { openDialog('name-dialog'); },
+    'random-name': function () { var i = $('#name-input'); i.value = randomName(); i.focus(); i.select(); },
+    'close-dialog': closeDialogs,
+    'copy-link': copyLink,
+    'toggle-theme': function () { setTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); },
+    'dismiss-notice': function (b) { var n = b.closest('.notice'); if (n) n.hidden = true; },
+    'reload': function () { location.reload(); },
+    'toggle-style-panel': function (b) {
+      var open = b.getAttribute('aria-expanded') !== 'true';
+      b.setAttribute('aria-expanded', String(open));
+      $('#style-panel').toggleAttribute('data-collapsed', !open);
+    }
+  };
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-action]');
+    if (b && JS_ACTIONS[b.dataset.action]) { JS_ACTIONS[b.dataset.action](b, e); }
+    if (e.target.closest('#context-menu [role=menuitem]')) closeContextMenu();
+  });
+
+  /* ---- Keys: ? opens help, Escape closes menu. Rust owns the rest. ---- */
+  document.addEventListener('keydown', function (e) {
+    var t = e.target, typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+    if (e.key === 'Escape') closeContextMenu();
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === '?') { e.preventDefault(); openDialog('help-dialog'); }
+  });
+
+  /* ---- Context menu: arrow-key focus movement (presentational) ---- */
+  $('#context-menu').addEventListener('keydown', function (e) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    var bs = Array.prototype.slice.call(this.querySelectorAll('[role=menuitem]:not([disabled])'));
+    if (!bs.length) return;
+    var i = bs.indexOf(document.activeElement);
+    var n = e.key === 'Home' ? 0 : e.key === 'End' ? bs.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + bs.length) % bs.length;
+    bs[n].focus(); e.preventDefault(); e.stopPropagation();
+  });
+
+  /* ---- Toolbar roving focus (arrow keys move focus only) ---- */
+  $('#toolbar').addEventListener('keydown', function (e) {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+    var bs = Array.prototype.slice.call(this.querySelectorAll('button'));
+    var i = bs.indexOf(document.activeElement); if (i < 0) return;
+    var n = e.key === 'Home' ? 0 : e.key === 'End' ? bs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + bs.length) % bs.length;
+    bs[n].focus(); e.preventDefault(); e.stopPropagation();
+  });
+
+  /* ---- Mobile: style panel starts collapsed ---- */
+  if (matchMedia('(max-width: 720px)').matches) {
+    $('#style-panel').setAttribute('data-collapsed', '');
+    $('#style-panel-toggle').setAttribute('aria-expanded', 'false');
+  }
+
+  /* ---- Public helper API for Rust (DESIGN.md §DOM contract) ---- */
+  window.xtt = {
+    toast: toast,
+    openDialog: openDialog,
+    closeDialogs: closeDialogs,
+    closeContextMenu: closeContextMenu,
+    setTheme: setTheme
+  };
+
+  if (firstVisit) setTimeout(function () { if (!document.querySelector('dialog[open]')) openDialog('name-dialog'); }, 400);
+
+  /* ---- Fatal: show failure screen if the wasm can't even load ---- */
+  window.__xttFatal = function (err) {
+    document.body.setAttribute('data-boot', 'failed');
+    $('#fatal-detail').textContent = String(err && (err.stack || err.message) || err);
+    $('#fatal').hidden = false;
+  };
+})();
+</script>
+<script type="module">
+  import init from '/pkg/xtt_client.js';
+  init().catch((e) => { console.error(e); window.__xttFatal(e); });
+</script>
+</body>
+</html>

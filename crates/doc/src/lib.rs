@@ -9,7 +9,14 @@
 //!
 //! OWNER: Eng 2 (sync & doc model). Public API changes must be announced to the team.
 
+pub mod geom;
+pub mod ops;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+pub mod validate;
 pub mod zindex;
+
+pub use validate::ValidationError;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -32,6 +39,10 @@ impl Default for ElementId {
         Self::new()
     }
 }
+
+/// `kind_stamp` of a placeholder element (Sets seen, no Create yet). Below every real
+/// stamp (real lamports start at 1), so any Create wins over it.
+pub const PLACEHOLDER_STAMP: Stamp = Stamp { lamport: 0, client: u64::MAX };
 
 /// Total order used for LWW conflict resolution: higher lamport wins, ties broken by client id.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -171,6 +182,10 @@ pub struct Element {
     pub deleted: bool,
     /// Per-field winning stamp. Fields absent here have never been written.
     pub stamps: HashMap<FieldTag, Stamp>,
+    /// Stamp of the Create that decided `kind` (highest wins, so duplicate/conflicting
+    /// Creates for one id still converge).
+    #[serde(default)]
+    pub kind_stamp: Stamp,
 }
 
 impl Element {
@@ -192,6 +207,7 @@ impl Element {
             bindings: Bindings::default(),
             deleted: false,
             stamps: HashMap::new(),
+            kind_stamp: Stamp::default(),
         }
     }
 
@@ -212,6 +228,43 @@ impl Element {
             FieldTag::Bindings => Field::Bindings(self.bindings),
             FieldTag::Deleted => Field::Deleted(self.deleted),
         }
+    }
+
+    /// Every field tag, in declaration order.
+    pub const ALL_TAGS: [FieldTag; 13] = [
+        FieldTag::Transform,
+        FieldTag::Points,
+        FieldTag::Text,
+        FieldTag::StrokeColor,
+        FieldTag::FillColor,
+        FieldTag::StrokeWidth,
+        FieldTag::StrokeStyle,
+        FieldTag::Opacity,
+        FieldTag::FontSize,
+        FieldTag::Z,
+        FieldTag::Locked,
+        FieldTag::Bindings,
+        FieldTag::Deleted,
+    ];
+
+    /// All current field values (e.g. to duplicate an element).
+    pub fn fields(&self) -> Vec<Field> {
+        Self::ALL_TAGS.iter().map(|t| self.get(*t)).collect()
+    }
+
+    /// Only Sets have arrived for this id, no Create yet. Hidden (`deleted` reads true
+    /// unless an early `Deleted(false)` Set arrived), excluded from every live query.
+    pub fn is_placeholder(&self) -> bool {
+        self.kind_stamp == PLACEHOLDER_STAMP
+    }
+
+    /// Created and not deleted.
+    pub fn is_live(&self) -> bool {
+        !self.deleted && !self.is_placeholder()
+    }
+
+    pub fn is_filled(&self) -> bool {
+        self.fill_color.0[3] > 0
     }
 
     fn write(&mut self, field: Field) {
@@ -276,7 +329,7 @@ pub enum Applied {
     UnknownElement(ElementId),
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Document {
     elements: HashMap<ElementId, Element>,
     /// Highest lamport observed; local stamps are always issued above it.
@@ -290,18 +343,39 @@ impl Document {
 
     pub fn from_elements(elements: Vec<Element>) -> Self {
         let mut doc = Self::new();
-        for e in elements {
-            for s in e.stamps.values() {
-                doc.clock = doc.clock.max(s.lamport);
-            }
-            doc.elements.insert(e.id, e);
-        }
+        doc.restore(elements);
         doc
+    }
+
+    /// Full materialized state (including tombstones), sorted by id so equal
+    /// documents produce identical snapshots.
+    pub fn snapshot(&self) -> Vec<Element> {
+        let mut v: Vec<Element> = self.elements.values().cloned().collect();
+        v.sort_by_key(|e| e.id);
+        v
+    }
+
+    /// Replace the state with `elements` (e.g. a server snapshot). The lamport clock
+    /// never moves backwards, so stamps issued afterwards still beat earlier local ones.
+    pub fn restore(&mut self, elements: Vec<Element>) {
+        self.elements.clear();
+        for e in elements {
+            self.clock = self.clock.max(e.kind_stamp.lamport);
+            for s in e.stamps.values() {
+                self.clock = self.clock.max(s.lamport);
+            }
+            self.elements.insert(e.id, e);
+        }
+    }
+
+    /// Current lamport clock (highest seen).
+    pub fn clock(&self) -> u64 {
+        self.clock
     }
 
     /// Issue a fresh stamp for a local edit.
     pub fn next_stamp(&mut self, client: ClientId) -> Stamp {
-        self.clock += 1;
+        self.clock = self.clock.saturating_add(1);
         Stamp { lamport: self.clock, client }
     }
 
@@ -310,18 +384,44 @@ impl Document {
         self.clock = self.clock.max(stamp.lamport);
         match op {
             Op::Create { id, kind, fields, .. } => {
-                let el = self
-                    .elements
-                    .entry(*id)
-                    .or_insert_with(|| Element::new(*id, *kind));
                 let mut changed = false;
+                let el = self.elements.entry(*id).or_insert_with(|| {
+                    changed = true;
+                    let mut e = Element::new(*id, *kind);
+                    e.kind_stamp = stamp;
+                    e
+                });
+                if el.is_placeholder() {
+                    // First Create for an id that so far only had early Sets: it becomes
+                    // live unless a Deleted Set was among them.
+                    changed = true;
+                    if !el.stamps.contains_key(&FieldTag::Deleted) {
+                        el.deleted = false;
+                    }
+                }
+                let kind_wins = stamp > el.kind_stamp
+                    || (stamp == el.kind_stamp && (*kind as u8) > (el.kind as u8));
+                if kind_wins {
+                    el.kind_stamp = stamp;
+                    changed |= el.kind != *kind;
+                    el.kind = *kind;
+                }
                 for f in fields {
                     changed |= set_field(el, stamp, f.clone());
                 }
                 if changed { Applied::Changed(*id) } else { Applied::NoOp }
             }
             Op::Set { id, field, .. } => match self.elements.get_mut(id) {
-                None => Applied::UnknownElement(*id),
+                None => {
+                    // Set before its Create: keep it in a hidden placeholder element so it
+                    // travels in snapshots and merges when the Create arrives (commutative).
+                    let mut ph = Element::new(*id, ElementKind::Rectangle);
+                    ph.kind_stamp = PLACEHOLDER_STAMP;
+                    ph.deleted = true;
+                    set_field(&mut ph, stamp, field.clone());
+                    self.elements.insert(*id, ph);
+                    Applied::UnknownElement(*id)
+                }
                 Some(el) => {
                     if set_field(el, stamp, field.clone()) {
                         Applied::Changed(*id)
@@ -337,6 +437,11 @@ impl Document {
         self.elements.get(&id)
     }
 
+    /// Live (exists, created, not deleted) element.
+    pub fn get_live(&self, id: ElementId) -> Option<&Element> {
+        self.elements.get(&id).filter(|e| e.is_live())
+    }
+
     /// All elements including tombstones (for snapshots).
     pub fn all(&self) -> impl Iterator<Item = &Element> {
         self.elements.values()
@@ -344,8 +449,8 @@ impl Document {
 
     /// Live (non-deleted) elements in paint order: ascending (z, id).
     pub fn visible_sorted(&self) -> Vec<&Element> {
-        let mut v: Vec<&Element> = self.elements.values().filter(|e| !e.deleted).collect();
-        v.sort_by(|a, b| a.z.cmp(&b.z).then(a.id.cmp(&b.id)));
+        let mut v: Vec<&Element> = self.elements.values().filter(|e| e.is_live()).collect();
+        v.sort_by(|a, b| paint_cmp(a, b));
         v
     }
 
@@ -353,9 +458,18 @@ impl Document {
     pub fn top_z(&self) -> Option<&str> {
         self.elements
             .values()
-            .filter(|e| !e.deleted)
+            .filter(|e| e.is_live())
             .map(|e| e.z.as_str())
             .max()
+    }
+
+    /// Lowest valid z among live elements.
+    pub fn bottom_z(&self) -> Option<&str> {
+        self.elements
+            .values()
+            .filter(|e| e.is_live() && zindex::is_valid(&e.z))
+            .map(|e| e.z.as_str())
+            .min()
     }
 
     pub fn len(&self) -> usize {
@@ -367,15 +481,58 @@ impl Document {
     }
 }
 
+/// Paint order: ascending (z, id).
+pub fn paint_cmp(a: &Element, b: &Element) -> std::cmp::Ordering {
+    a.z.cmp(&b.z).then(a.id.cmp(&b.id))
+}
+
 fn set_field(el: &mut Element, stamp: Stamp, field: Field) -> bool {
     let tag = field.tag();
-    match el.stamps.get(&tag) {
-        Some(cur) if *cur >= stamp => false,
-        _ => {
-            el.stamps.insert(tag, stamp);
-            el.write(field);
-            true
+    let wins = match el.stamps.get(&tag) {
+        None => true,
+        Some(cur) if *cur < stamp => true,
+        // Same stamp but a different value can only come from a misbehaving client
+        // reusing a stamp; break the tie on the value so replicas still converge.
+        Some(cur) if *cur == stamp => tie_cmp(&field, &el.get(tag)).is_gt(),
+        Some(_) => false,
+    };
+    if wins {
+        el.stamps.insert(tag, stamp);
+        el.write(field);
+    }
+    wins
+}
+
+/// Arbitrary but deterministic total order over values of the same field tag.
+fn tie_cmp(a: &Field, b: &Field) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn f(x: f32) -> u32 {
+        x.to_bits()
+    }
+    fn t(x: &Transform) -> [u32; 5] {
+        [f(x.x), f(x.y), f(x.w), f(x.h), f(x.rotation)]
+    }
+    fn bnd(x: &Bindings) -> (Option<ElementId>, Option<ElementId>) {
+        (x.start, x.end)
+    }
+    match (a, b) {
+        (Field::Transform(x), Field::Transform(y)) => t(x).cmp(&t(y)),
+        (Field::Points(x), Field::Points(y)) => {
+            let fx = x.iter().map(|p| (f(p.x), f(p.y)));
+            let fy = y.iter().map(|p| (f(p.x), f(p.y)));
+            fx.cmp(fy)
         }
+        (Field::Text(x), Field::Text(y)) | (Field::Z(x), Field::Z(y)) => x.cmp(y),
+        (Field::StrokeColor(x), Field::StrokeColor(y)) | (Field::FillColor(x), Field::FillColor(y)) => {
+            x.0.cmp(&y.0)
+        }
+        (Field::StrokeWidth(x), Field::StrokeWidth(y))
+        | (Field::Opacity(x), Field::Opacity(y))
+        | (Field::FontSize(x), Field::FontSize(y)) => f(*x).cmp(&f(*y)),
+        (Field::StrokeStyle(x), Field::StrokeStyle(y)) => (*x as u8).cmp(&(*y as u8)),
+        (Field::Locked(x), Field::Locked(y)) | (Field::Deleted(x), Field::Deleted(y)) => x.cmp(y),
+        (Field::Bindings(x), Field::Bindings(y)) => bnd(x).cmp(&bnd(y)),
+        _ => Ordering::Equal,
     }
 }
 
@@ -405,5 +562,193 @@ mod tests {
         }
         assert_eq!(d1.get(id).unwrap().opacity, 0.2);
         assert_eq!(d1.get(id), d2.get(id));
+    }
+
+    use proptest::prelude::*;
+
+    /// Simulate 3 clients editing their own replicas, occasionally syncing, and
+    /// return every op they emitted (in emission order).
+    fn simulate(actions: &[(u8, u8, u32, u32)]) -> Vec<Op> {
+        let mut replicas: Vec<Document> = (0..3).map(|_| Document::new()).collect();
+        let mut log: Vec<Op> = Vec::new();
+        let mut seen = [0usize; 3];
+        for &(c, act, a, b) in actions {
+            let ci = (c % 3) as usize;
+            let client = ci as u64 + 1;
+            let d = &mut replicas[ci];
+            let live: Vec<ElementId> = d.visible_sorted().iter().map(|e| e.id).collect();
+            let all: Vec<ElementId> = {
+                let mut v: Vec<_> = d.all().map(|e| e.id).collect();
+                v.sort();
+                v
+            };
+            let pick = |v: &Vec<ElementId>, n: u32| v.get(n as usize % v.len().max(1)).copied();
+            let new_ops: Vec<Op> = match act % 9 {
+                0 | 1 => vec![ops::create(d, client, ElementKind::Rectangle, vec![Field::Opacity(a as f32 / 7.0)])],
+                2 => pick(&all, a).map(|id| vec![ops::set(d, client, id, Field::Text(format!("{b}")))]).unwrap_or_default(),
+                3 => pick(&all, a)
+                    .map(|id| vec![ops::set(d, client, id, Field::Transform(Transform { x: b as f32, ..Default::default() }))])
+                    .unwrap_or_default(),
+                4 => pick(&live, a).map(|id| ops::delete(d, client, &[id])).unwrap_or_default(),
+                5 => pick(&all, a).map(|id| ops::restore(d, client, &[id])).unwrap_or_default(),
+                6 => pick(&live, a)
+                    .map(|id| match b % 4 {
+                        0 => ops::bring_forward(d, client, &[id]),
+                        1 => ops::send_backward(d, client, &[id]),
+                        2 => ops::bring_to_front(d, client, &[id]),
+                        _ => ops::send_to_back(d, client, &[id]),
+                    })
+                    .unwrap_or_default(),
+                7 => pick(&live, a).map(|id| ops::duplicate(d, client, &[id], Point { x: 5.0, y: 5.0 }).1).unwrap_or_default(),
+                _ => {
+                    // sync: pull everything emitted so far
+                    for op in &log[seen[ci]..] {
+                        d.apply(op);
+                    }
+                    seen[ci] = log.len();
+                    vec![]
+                }
+            };
+            for op in &new_ops {
+                replicas[ci].apply(op);
+            }
+            log.extend(new_ops);
+        }
+        log
+    }
+
+    fn apply_all(ops: &[Op]) -> Document {
+        let mut d = Document::new();
+        for op in ops {
+            d.apply(op);
+        }
+        d
+    }
+
+    fn shuffled(ops: &[Op], keys: &[u32], dup_every: usize) -> Vec<Op> {
+        let mut v: Vec<(u32, Op)> = Vec::new();
+        for (i, op) in ops.iter().enumerate() {
+            v.push((keys.get(i % keys.len().max(1)).copied().unwrap_or(0) ^ (i as u32).wrapping_mul(2654435761), op.clone()));
+            if dup_every > 0 && i % dup_every == 0 {
+                v.push((keys.get((i + 1) % keys.len().max(1)).copied().unwrap_or(7), op.clone()));
+            }
+        }
+        v.sort_by_key(|(k, _)| *k);
+        v.into_iter().map(|(_, o)| o).collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn three_clients_converge(
+            actions in proptest::collection::vec((0u8..3, 0u8..9, any::<u32>(), any::<u32>()), 1..80),
+            keys1 in proptest::collection::vec(any::<u32>(), 1..50),
+            keys2 in proptest::collection::vec(any::<u32>(), 1..50),
+            dup in 0usize..5,
+        ) {
+            let log = simulate(&actions);
+            let base = apply_all(&log);
+            let d1 = apply_all(&shuffled(&log, &keys1, dup));
+            let d2 = apply_all(&shuffled(&log, &keys2, dup + 1));
+            let mut rev = log.clone();
+            rev.reverse();
+            let d3 = apply_all(&rev);
+            prop_assert_eq!(&base, &d1);
+            prop_assert_eq!(&base, &d2);
+            prop_assert_eq!(&base, &d3);
+            prop_assert_eq!(base.snapshot(), d1.snapshot());
+            // idempotent: re-applying everything changes nothing
+            let mut again = base.clone();
+            for op in &log {
+                prop_assert!(!matches!(again.apply(op), Applied::Changed(_)));
+            }
+            prop_assert_eq!(&again, &base);
+            // paint keys of live elements are strictly ordered when no concurrent ties occur
+            // (ties are allowed; just check order is total and deterministic)
+            let o1: Vec<_> = base.visible_sorted().iter().map(|e| e.id).collect();
+            let o2: Vec<_> = d1.visible_sorted().iter().map(|e| e.id).collect();
+            prop_assert_eq!(o1, o2);
+        }
+
+        /// Arbitrary (even adversarial: reused stamps, Set-before-Create, conflicting
+        /// Creates) op sets converge in any order.
+        #[test]
+        fn arbitrary_ops_commute(
+            ops in proptest::collection::vec(crate::testing::arb_op(), 1..40),
+            keys in proptest::collection::vec(any::<u32>(), 1..40),
+        ) {
+            // collapse ids to a small pool so ops collide
+            let pool: Vec<ElementId> = (0..4u128).map(|n| ElementId(Uuid::from_u128(n + 1))).collect();
+            let ops: Vec<Op> = ops
+                .into_iter()
+                .map(|op| match op {
+                    Op::Create { id, kind, stamp, fields } => Op::Create { id: pool[(id.0.as_u128() % 4) as usize], kind, stamp, fields },
+                    Op::Set { id, stamp, field } => Op::Set { id: pool[(id.0.as_u128() % 4) as usize], stamp, field },
+                })
+                .collect();
+            let a = apply_all(&ops);
+            let b = apply_all(&shuffled(&ops, &keys, 3));
+            let mut rev = ops.clone();
+            rev.reverse();
+            let c = apply_all(&rev);
+            prop_assert_eq!(&a, &b);
+            prop_assert_eq!(&a, &c);
+        }
+
+        #[test]
+        fn snapshot_restore_roundtrip(actions in proptest::collection::vec((0u8..3, 0u8..9, any::<u32>(), any::<u32>()), 1..40)) {
+            let log = simulate(&actions);
+            let d = apply_all(&log);
+            let mut r = Document::new();
+            r.restore(d.snapshot());
+            prop_assert_eq!(&r, &d);
+            // ops applied after restore behave the same
+            let mut d2 = d.clone();
+            let mut r2 = r.clone();
+            let op = ops::create(&mut d2, 9, ElementKind::Text, vec![]);
+            d2.apply(&op);
+            r2.apply(&op);
+            prop_assert_eq!(&d2, &r2);
+        }
+    }
+
+    #[test]
+    fn set_before_create_is_kept() {
+        let id = ElementId::new();
+        let mut d = Document::new();
+        let set = Op::Set { id, stamp: Stamp { lamport: 5, client: 2 }, field: Field::Text("hi".into()) };
+        assert_eq!(d.apply(&set), Applied::UnknownElement(id));
+        let c = Op::Create { id, kind: ElementKind::Text, stamp: Stamp { lamport: 1, client: 1 }, fields: vec![Field::Text("x".into())] };
+        assert_eq!(d.apply(&c), Applied::Changed(id));
+        assert_eq!(d.get(id).unwrap().text, "hi");
+    }
+
+    #[test]
+    fn early_set_survives_snapshot_to_late_joiner() {
+        let id = ElementId::new();
+        let mut server = Document::new();
+        let set = Op::Set { id, stamp: Stamp { lamport: 5, client: 2 }, field: Field::Text("hi".into()) };
+        server.apply(&set);
+        assert!(server.visible_sorted().is_empty() && server.get_live(id).is_none());
+        assert!(server.get(id).unwrap().deleted);
+        let mut joiner = Document::new();
+        joiner.restore(server.snapshot());
+        let c = Op::Create { id, kind: ElementKind::Text, stamp: Stamp { lamport: 1, client: 1 }, fields: vec![] };
+        assert_eq!(server.apply(&c), Applied::Changed(id));
+        assert_eq!(joiner.apply(&c), Applied::Changed(id));
+        assert_eq!(server, joiner);
+        let e = joiner.get_live(id).unwrap();
+        assert_eq!((e.text.as_str(), e.kind, e.deleted), ("hi", ElementKind::Text, false));
+    }
+
+    #[test]
+    fn restore_keeps_clock() {
+        let mut d = Document::new();
+        for _ in 0..10 {
+            d.next_stamp(1);
+        }
+        d.restore(vec![]);
+        assert_eq!(d.next_stamp(1).lamport, 11);
     }
 }

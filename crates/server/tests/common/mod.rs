@@ -1,0 +1,224 @@
+//! In-process test server + a minimal postcard WebSocket client.
+#![allow(dead_code)]
+
+use futures_util::{SinkExt, StreamExt};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use xtt_doc::{ClientId, ElementId, ElementKind, Field, Op, Stamp, Transform};
+use xtt_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
+use xtt_server::{AppState, Config};
+
+pub const TIMEOUT: Duration = Duration::from_secs(5);
+
+pub fn test_config(db: &Path) -> Config {
+    Config {
+        db_path: db.to_path_buf(),
+        web_dir: "/nonexistent".into(),
+        ..Default::default()
+    }
+}
+
+pub struct TestServer {
+    pub addr: SocketAddr,
+    pub state: AppState,
+    stop: Option<oneshot::Sender<()>>,
+    join: JoinHandle<anyhow::Result<()>>,
+}
+
+impl TestServer {
+    pub async fn start(db: &Path) -> Self {
+        Self::start_with(test_config(db)).await
+    }
+
+    pub async fn start_with(cfg: Config) -> Self {
+        let (router, state) = xtt_server::build_app(cfg).await.expect("build_app");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, rx) = oneshot::channel::<()>();
+        let join = tokio::spawn(xtt_server::serve(listener, router, state.clone(), async {
+            let _ = rx.await;
+        }));
+        Self {
+            addr,
+            state,
+            stop: Some(stop),
+            join,
+        }
+    }
+
+    /// Graceful shutdown (snapshots all boards, closes DB).
+    pub async fn stop(mut self) {
+        let _ = self.stop.take().unwrap().send(());
+        tokio::time::timeout(TIMEOUT, self.join)
+            .await
+            .expect("shutdown timed out")
+            .unwrap()
+            .unwrap();
+    }
+
+    pub fn ws_url(&self, board: &str) -> String {
+        format!("ws://{}/ws/{board}", self.addr)
+    }
+
+    pub async fn connect(&self, board: &str) -> Client {
+        Client::connect(&self.ws_url(board)).await
+    }
+
+    /// Raw HTTP/1.1 GET; returns (status, body).
+    pub async fn get(&self, path: &str) -> (u16, String) {
+        let mut s = TcpStream::connect(self.addr).await.unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status: u16 = text.split(' ').nth(1).unwrap().parse().unwrap();
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default();
+        (status, body)
+    }
+}
+
+pub struct Client {
+    ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+}
+
+impl Client {
+    pub async fn connect(url: &str) -> Self {
+        let (ws, _) = tokio_tungstenite::connect_async(url)
+            .await
+            .expect("ws connect");
+        Self { ws }
+    }
+
+    pub async fn send(&mut self, msg: &ClientMsg) {
+        let bytes = xtt_protocol::encode(msg).unwrap();
+        self.ws.send(Message::Binary(bytes.into())).await.unwrap();
+    }
+
+    pub async fn send_raw(&mut self, msg: Message) {
+        self.ws.send(msg).await.unwrap();
+    }
+
+    /// Next ServerMsg, or None if the socket closed. Panics on timeout.
+    pub async fn try_recv(&mut self) -> Option<ServerMsg> {
+        loop {
+            let next = tokio::time::timeout(TIMEOUT, self.ws.next())
+                .await
+                .expect("recv timed out");
+            match next {
+                Some(Ok(Message::Binary(b))) => return Some(xtt_protocol::decode(&b).unwrap()),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return None,
+                Some(Ok(other)) => panic!("unexpected frame {other:?}"),
+            }
+        }
+    }
+
+    pub async fn recv(&mut self) -> ServerMsg {
+        self.try_recv().await.expect("socket closed")
+    }
+
+    /// Asserts no ServerMsg arrives within `d`.
+    pub async fn expect_silence(&mut self, d: Duration) {
+        loop {
+            match tokio::time::timeout(d, self.ws.next()).await {
+                Err(_) => return,
+                Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+                Ok(Some(Ok(Message::Binary(b)))) => {
+                    panic!(
+                        "expected silence, got {:?}",
+                        xtt_protocol::decode::<ServerMsg>(&b)
+                    )
+                }
+                Ok(other) => panic!("expected silence, got {other:?}"),
+            }
+        }
+    }
+
+    /// Wait for the server to close the socket; returns the close code if any.
+    pub async fn expect_close(&mut self) -> Option<u16> {
+        loop {
+            match tokio::time::timeout(TIMEOUT, self.ws.next())
+                .await
+                .expect("close timed out")
+            {
+                Some(Ok(Message::Close(f))) => return f.map(|f| f.code.into()),
+                None | Some(Err(_)) => return None,
+                Some(Ok(_)) => continue,
+            }
+        }
+    }
+
+    pub async fn hello(
+        &mut self,
+        board: &str,
+        client_id: ClientId,
+        name: &str,
+        last_seq: Option<u64>,
+    ) -> ServerMsg {
+        self.send(&ClientMsg::Hello {
+            version: PROTOCOL_VERSION,
+            board_id: board.into(),
+            client_id,
+            name: name.into(),
+            last_seq,
+        })
+        .await;
+        let m = self.recv().await;
+        assert!(
+            matches!(m, ServerMsg::Welcome { .. }),
+            "expected Welcome, got {m:?}"
+        );
+        m
+    }
+
+    pub async fn close(mut self) {
+        let _ = self.ws.close(None).await;
+    }
+}
+
+pub async fn join(
+    srv: &TestServer,
+    board: &str,
+    client_id: ClientId,
+    name: &str,
+) -> (Client, ServerMsg) {
+    let mut c = srv.connect(board).await;
+    let w = c.hello(board, client_id, name, None).await;
+    (c, w)
+}
+
+/// A Create(Rectangle) op stamped by `client`.
+pub fn rect(client: ClientId, lamport: u64, x: f32) -> Op {
+    Op::Create {
+        id: ElementId::new(),
+        kind: ElementKind::Rectangle,
+        stamp: Stamp { lamport, client },
+        fields: vec![
+            Field::Transform(Transform {
+                x,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+                rotation: 0.0,
+            }),
+            Field::Z("a1".into()),
+        ],
+    }
+}
+
+pub fn temp_db() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("xtt-test.db");
+    (dir, path)
+}

@@ -8,3 +8,7 @@ serde.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
 xtt-doc.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+xtt-doc = { workspace = true, features = ["testing"] }

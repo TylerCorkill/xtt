@@ -3,6 +3,10 @@ name = "xtt-server"
 edition.workspace = true
 version.workspace = true
 
+[lib]
+name = "xtt_server"
+path = "src/lib.rs"
+
 [[bin]]
 name = "xtt-server"
 path = "src/main.rs"
@@ -11,9 +15,18 @@ path = "src/main.rs"
 xtt-doc.workspace = true
 xtt-protocol.workspace = true
 serde.workspace = true
+postcard.workspace = true
 uuid.workspace = true
+anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.7", features = ["fs", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tempfile = "3"
+tokio-tungstenite = "0.29"

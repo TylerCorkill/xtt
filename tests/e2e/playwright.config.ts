@@ -1,0 +1,71 @@
+// xtt browser e2e. Builds NOTHING: run `make web` (or `make web-release`) and
+// `cargo build -p xtt-server` first — or just `make e2e` from the repo root.
+//
+// Env:
+//   XTT_E2E_URL   use an already-running server (e.g. http://127.0.0.1:8085) instead of spawning one
+//   XTT_E2E_PORT  port for the spawned server (default 8086)
+//   XTT_SERVER_BIN path to the server binary (default ../../target/debug/xtt-server)
+import { defineConfig, devices } from '@playwright/test';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as fs from 'node:fs';
+
+const port = Number(process.env.XTT_E2E_PORT ?? 8086);
+const external = process.env.XTT_E2E_URL;
+const baseURL = external ?? `http://127.0.0.1:${port}`;
+const root = path.resolve(__dirname, '../..');
+const bin = process.env.XTT_SERVER_BIN ?? path.join(root, 'target/debug/xtt-server');
+const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xtt-e2e-'));
+
+export default defineConfig({
+  testDir: './specs',
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
+  fullyParallel: true,
+  workers: process.env.CI ? 2 : 4,
+  retries: process.env.CI ? 1 : 0,
+  reporter: [['list'], ['html', { open: 'never' }]],
+  use: {
+    baseURL,
+    viewport: { width: 1280, height: 800 },
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+  },
+  webServer: external
+    ? undefined
+    : {
+        command: `"${bin}"`,
+        cwd: root,
+        env: {
+          XTT_ADDR: `127.0.0.1:${port}`,
+          XTT_DB: path.join(dbDir, 'xtt.db'),
+          XTT_WEB_DIR: path.join(root, 'web'),
+          RUST_LOG: 'warn',
+        },
+        url: `${baseURL}/healthz`,
+        reuseExistingServer: !process.env.CI,
+        timeout: 30_000,
+      },
+  projects: [
+    {
+      name: 'webgpu',
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1280, height: 800 },
+        // Headed-equivalent GPU path; headless shell has no WebGPU adapter on most hosts.
+        channel: 'chromium',
+        launchOptions: { args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--ignore-gpu-blocklist'] },
+      },
+      metadata: { backend: 'webgpu' },
+    },
+    {
+      name: 'webgl2',
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1280, height: 800 },
+        launchOptions: { args: ['--disable-webgpu', '--disable-features=WebGPU'] },
+      },
+      metadata: { backend: 'webgl2' },
+    },
+  ],
+});

@@ -1,0 +1,143 @@
+//! Precise per-kind hit-testing in element-local space (rotation removed).
+
+use xtt_doc::geom::{arrowhead_pad, dist_to_ellipse, dist_to_polyline, point_in_polygon};
+use xtt_doc::{Element, ElementKind, Point};
+
+fn span(a: f32, len: f32) -> (f32, f32) {
+    if len < 0.0 { (a + len, a) } else { (a, a + len) }
+}
+
+/// Distance from `p` to the outline of the box [x0,x1]×[y0,y1] (0 on the outline).
+fn dist_to_box_outline(p: Point, x0: f32, x1: f32, y0: f32, y1: f32) -> f32 {
+    let inside = p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1;
+    if inside {
+        (p.x - x0).min(x1 - p.x).min(p.y - y0).min(y1 - p.y)
+    } else {
+        let dx = (x0 - p.x).max(0.0).max(p.x - x1);
+        let dy = (y0 - p.y).max(0.0).max(p.y - y1);
+        (dx * dx + dy * dy).sqrt()
+    }
+}
+
+/// Whether world point `p` hits `e`, with `tolerance` in world units.
+///
+/// * Rectangle / Ellipse / Diamond: filled shapes hit anywhere inside; unfilled shapes
+///   only within `tolerance + stroke_width/2` of the outline.
+/// * Line / Arrow / Freehand: distance to the polyline (arrowheads get a little extra reach).
+/// * Text / Sticky: anywhere inside the box (expanded by `tolerance`).
+pub fn hit_element(e: &Element, p: Point, tolerance: f32) -> bool {
+    if e.deleted {
+        return false;
+    }
+    let l = e.world_to_local(p);
+    let t = &e.transform;
+    let (x0, x1) = span(0.0, t.w);
+    let (y0, y1) = span(0.0, t.h);
+    let reach = tolerance.max(0.0) + e.stroke_width.max(0.0) / 2.0;
+    let in_box = |pad: f32| l.x >= x0 - pad && l.x <= x1 + pad && l.y >= y0 - pad && l.y <= y1 + pad;
+    match e.kind {
+        ElementKind::Rectangle => {
+            (e.is_filled() && in_box(0.0)) || dist_to_box_outline(l, x0, x1, y0, y1) <= reach
+        }
+        ElementKind::Ellipse => {
+            let (a, b) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
+            let q = Point { x: l.x - (x0 + a), y: l.y - (y0 + b) };
+            let inside = a > 0.0 && b > 0.0 && (q.x / a).powi(2) + (q.y / b).powi(2) <= 1.0;
+            (e.is_filled() && inside) || dist_to_ellipse(q, a, b) <= reach
+        }
+        ElementKind::Diamond => {
+            let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let poly = [
+                Point { x: mx, y: y0 },
+                Point { x: x1, y: my },
+                Point { x: mx, y: y1 },
+                Point { x: x0, y: my },
+                Point { x: mx, y: y0 },
+            ];
+            (e.is_filled() && point_in_polygon(l, &poly[..4])) || dist_to_polyline(l, &poly) <= reach
+        }
+        ElementKind::Line | ElementKind::Arrow | ElementKind::Freehand => {
+            if e.points.is_empty() {
+                return in_box(reach);
+            }
+            if dist_to_polyline(l, &e.points) <= reach {
+                return true;
+            }
+            if e.kind == ElementKind::Arrow
+                && let Some(end) = e.points.last()
+            {
+                let d = ((l.x - end.x).powi(2) + (l.y - end.y).powi(2)).sqrt();
+                return d <= tolerance + arrowhead_pad(e.stroke_width) * 0.6;
+            }
+            false
+        }
+        ElementKind::Text | ElementKind::Sticky => in_box(tolerance.max(0.0)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xtt_doc::{Color, ElementId, Transform};
+
+    fn el(kind: ElementKind, w: f32, h: f32) -> Element {
+        let mut e = Element::new(ElementId::new(), kind);
+        e.transform = Transform { x: 0.0, y: 0.0, w, h, rotation: 0.0 };
+        e.stroke_width = 2.0;
+        e
+    }
+    fn p(x: f32, y: f32) -> Point {
+        Point { x, y }
+    }
+
+    #[test]
+    fn rect_fill_vs_outline() {
+        let mut r = el(ElementKind::Rectangle, 100.0, 50.0);
+        assert!(!hit_element(&r, p(50.0, 25.0), 3.0));
+        assert!(hit_element(&r, p(1.0, 25.0), 3.0));
+        assert!(hit_element(&r, p(-3.0, 25.0), 3.0));
+        assert!(!hit_element(&r, p(-6.0, 25.0), 3.0));
+        r.fill_color = Color([255, 0, 0, 255]);
+        assert!(hit_element(&r, p(50.0, 25.0), 3.0));
+    }
+
+    #[test]
+    fn rotated_rect() {
+        let mut r = el(ElementKind::Rectangle, 100.0, 10.0);
+        r.fill_color = Color([1, 1, 1, 255]);
+        r.transform.rotation = std::f32::consts::FRAC_PI_2;
+        // centre (50,5); rotated 90° it spans x 45..55, y -45..55
+        assert!(hit_element(&r, p(50.0, -40.0), 0.0));
+        assert!(!hit_element(&r, p(90.0, 5.0), 0.0));
+    }
+
+    #[test]
+    fn ellipse_and_diamond() {
+        let mut e = el(ElementKind::Ellipse, 100.0, 50.0);
+        assert!(!hit_element(&e, p(50.0, 25.0), 2.0));
+        assert!(hit_element(&e, p(0.5, 25.0), 2.0));
+        assert!(!hit_element(&e, p(2.0, 2.0), 2.0)); // bbox corner, outside ellipse
+        e.fill_color = Color([1, 1, 1, 255]);
+        assert!(hit_element(&e, p(50.0, 25.0), 2.0));
+        let mut d = el(ElementKind::Diamond, 100.0, 100.0);
+        assert!(hit_element(&d, p(25.0, 25.0), 2.0)); // on the edge
+        assert!(!hit_element(&d, p(5.0, 5.0), 2.0));
+        assert!(!hit_element(&d, p(50.0, 50.0), 2.0));
+        d.fill_color = Color([1, 1, 1, 255]);
+        assert!(hit_element(&d, p(50.0, 50.0), 2.0));
+    }
+
+    #[test]
+    fn polyline_and_text() {
+        let mut l = el(ElementKind::Line, 100.0, 100.0);
+        l.points = vec![p(0.0, 0.0), p(100.0, 100.0)];
+        assert!(hit_element(&l, p(50.0, 52.0), 2.0));
+        assert!(!hit_element(&l, p(50.0, 60.0), 2.0));
+        let mut a = l.clone();
+        a.kind = ElementKind::Arrow;
+        assert!(hit_element(&a, p(104.0, 100.0), 1.0));
+        let t = el(ElementKind::Text, 80.0, 20.0);
+        assert!(hit_element(&t, p(40.0, 10.0), 0.0));
+        assert!(!hit_element(&t, p(85.0, 10.0), 2.0));
+    }
+}

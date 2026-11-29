@@ -1,0 +1,340 @@
+//! Select tool: click / shift-click, marquee, move, 8-handle resize, rotate, double-click edit.
+
+use super::geom::*;
+use super::*;
+
+const SNAP_STEP: f32 = std::f32::consts::PI / 12.0; // 15°
+
+impl Tools {
+    pub(crate) fn select_down(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+        let zoom = ctx.camera.zoom;
+        // Double-click → edit text / sticky, or new text on empty canvas.
+        let dbl = self
+            .last_click
+            .is_some_and(|(t, s)| p.time_ms - t <= DOUBLE_CLICK_MS && dist(s, p.screen) <= 6.0);
+        self.last_click = Some((p.time_ms, p.screen));
+        let tol = HIT_TOLERANCE_PX / zoom;
+        if dbl {
+            self.last_click = None;
+            match self.hit(ctx.store, p.world, tol) {
+                Some(id) => {
+                    let kind = ctx.store.doc.get(id).map(|e| e.kind);
+                    if matches!(kind, Some(ElementKind::Text | ElementKind::Sticky)) {
+                        self.edit_element(ctx.store, id);
+                        return;
+                    }
+                }
+                None => {
+                    self.new_text_at(p.world);
+                    return;
+                }
+            }
+        }
+
+        if let Some((handle, frame)) = self.handle_at(ctx.store, ctx.camera, p.world) {
+            let origins: Vec<Element> = self.selected_elements(ctx.store).into_iter().cloned().collect();
+            self.editor.begin();
+            if handle == Handle::Rotate {
+                let v = sub(p.world, frame.c);
+                self.state = State::Rotating { frame, start_angle: v.y.atan2(v.x), origins };
+            } else {
+                let keep_aspect = origins.iter().any(|e| e.kind == ElementKind::Text);
+                self.state = State::Resizing { handle, frame, origins, keep_aspect };
+            }
+            self.touch();
+            return;
+        }
+
+        let hit = self.hit(ctx.store, p.world, tol);
+        let mut select_on_up = None;
+        match hit {
+            Some(id) => {
+                if p.mods.shift {
+                    if let Some(i) = self.selection.iter().position(|s| *s == id) {
+                        self.selection.remove(i);
+                    } else {
+                        self.selection.push(id);
+                    }
+                } else if !self.selection.contains(&id) {
+                    self.selection = vec![id];
+                } else {
+                    // Clicking inside a multi-selection: narrow to this element on click-without-drag.
+                    select_on_up = Some(id);
+                }
+            }
+            None => {
+                // Dragging from inside the current selection's frame moves it (lets you grab
+                // an unfilled shape by its interior once selected).
+                let inside_sel = !p.mods.shift
+                    && self.selection_frame(ctx.store).is_some_and(|f| f.contains(p.world));
+                if !inside_sel {
+                    let base = if p.mods.shift { self.selection.clone() } else { Vec::new() };
+                    self.selection = base.clone();
+                    self.state = State::Marquee { start: p.world, base, touching: p.mods.alt };
+                    self.touch();
+                    return;
+                }
+            }
+        }
+        self.state = State::Pressing { start: p.world, start_screen: p.screen, hit, select_on_up };
+        self.touch();
+    }
+
+    pub(crate) fn select_drag(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+        let state = std::mem::replace(&mut self.state, State::Idle);
+        self.state = match state {
+            State::Pressing { start, start_screen, hit, select_on_up } => {
+                if dist(start_screen, p.screen) < DRAG_THRESHOLD_PX {
+                    State::Pressing { start, start_screen, hit, select_on_up }
+                } else {
+                    let origins: Vec<(ElementId, Transform)> = self
+                        .selected_elements(ctx.store)
+                        .into_iter()
+                        .filter(|e| !e.locked)
+                        .map(|e| (e.id, e.transform))
+                        .collect();
+                    if origins.is_empty() {
+                        State::Idle
+                    } else {
+                        self.editor.begin();
+                        self.unbind_detached_arrows(ctx, &origins);
+                        let st = State::Moving { start, origins };
+                        self.state = st;
+                        self.move_to(p, ctx);
+                        std::mem::replace(&mut self.state, State::Idle)
+                    }
+                }
+            }
+            st @ State::Moving { .. } => {
+                self.state = st;
+                self.move_to(p, ctx);
+                std::mem::replace(&mut self.state, State::Idle)
+            }
+            State::Marquee { start, base, touching } => {
+                let r = rect_from_points(start, p.world);
+                let mut sel = base.clone();
+                // Fully-contained by default; alt = touching (DESIGN.md §3).
+                let found = if touching || p.mods.alt {
+                    ctx.store.query_intersecting(r)
+                } else {
+                    ctx.store.query_contained(r)
+                };
+                for e in found {
+                    if !e.locked && !sel.contains(&e.id) {
+                        sel.push(e.id);
+                    }
+                }
+                if sel != self.selection {
+                    self.selection = sel;
+                    self.touch();
+                }
+                State::Marquee { start, base, touching }
+            }
+            State::Resizing { handle, frame, origins, keep_aspect } => {
+                let shift = p.mods.shift || keep_aspect;
+                resize_elements(self, ctx, handle, &frame, &origins, p.world, shift, p.mods.alt);
+                State::Resizing { handle, frame, origins, keep_aspect }
+            }
+            State::Rotating { frame, start_angle, origins } => {
+                let v = sub(p.world, frame.c);
+                let mut delta = v.y.atan2(v.x) - start_angle;
+                if p.mods.shift {
+                    let target = ((frame.rot + delta) / SNAP_STEP).round() * SNAP_STEP;
+                    delta = target - frame.rot;
+                }
+                rotate_elements(self, ctx, &frame, &origins, delta);
+                State::Rotating { frame, start_angle, origins }
+            }
+            other => other,
+        };
+    }
+
+    fn move_to(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+        let State::Moving { start, origins } = &self.state else { return };
+        let mut d = sub(p.world, *start);
+        if p.mods.shift {
+            if d.x.abs() > d.y.abs() {
+                d.y = 0.0;
+            } else {
+                d.x = 0.0;
+            }
+        }
+        let writes: Vec<(ElementId, Transform)> = origins
+            .iter()
+            .map(|(id, t)| (*id, Transform { x: t.x + d.x, y: t.y + d.y, ..*t }))
+            .collect();
+        for (id, t) in writes {
+            self.editor.set(ctx.store, id, Field::Transform(t));
+        }
+    }
+
+    /// Arrows dragged without their bound targets lose those bindings.
+    fn unbind_detached_arrows(&mut self, ctx: &mut Ctx, moving: &[(ElementId, Transform)]) {
+        let ids: Vec<ElementId> = moving.iter().map(|(id, _)| *id).collect();
+        for id in &ids {
+            let Some(e) = ctx.store.doc.get(*id) else { continue };
+            if e.kind != ElementKind::Arrow {
+                continue;
+            }
+            let mut b = e.bindings;
+            if b.start.is_some_and(|s| !ids.contains(&s)) {
+                b.start = None;
+            }
+            if b.end.is_some_and(|s| !ids.contains(&s)) {
+                b.end = None;
+            }
+            if b != e.bindings {
+                self.editor.set(ctx.store, *id, Field::Bindings(b));
+            }
+        }
+    }
+
+    pub(crate) fn select_up(&mut self, _p: PointerInfo, _ctx: &mut Ctx) {
+        let state = std::mem::replace(&mut self.state, State::Idle);
+        match state {
+            State::Pressing { select_on_up: Some(id), .. } => {
+                self.selection = vec![id];
+            }
+            State::Moving { .. } | State::Resizing { .. } | State::Rotating { .. } => {
+                self.editor.commit();
+            }
+            _ => {}
+        }
+        self.touch();
+    }
+
+    pub(crate) fn new_text_at(&mut self, world: Point) {
+        let fs = self.style.font_size;
+        self.begin_text_edit(TextEdit {
+            id: ElementId::new(),
+            kind: ElementKind::Text,
+            is_new: true,
+            origin: pt(world.x, world.y - fs * 0.625),
+            size: pt(fs * 0.6, fs * 1.25),
+            rotation: 0.0,
+            font_size: fs,
+            color: self.style.stroke_color,
+            text: String::new(),
+        });
+    }
+}
+
+/// Map from the frame's local space: q' = anchor + (q - anchor) * s.
+#[derive(Clone, Copy, Debug)]
+pub struct ScaleMap {
+    pub anchor: Point,
+    pub sx: f32,
+    pub sy: f32,
+}
+
+impl ScaleMap {
+    pub fn apply(&self, q: Point) -> Point {
+        pt(self.anchor.x + (q.x - self.anchor.x) * self.sx, self.anchor.y + (q.y - self.anchor.y) * self.sy)
+    }
+}
+
+/// Compute the local scale map for dragging `handle` of `frame` to world point `p`.
+pub fn resize_map(frame: &Frame, handle: Handle, p: Point, keep_aspect: bool, from_center: bool) -> ScaleMap {
+    let q = rotate(sub(p, frame.c), -frame.rot);
+    let (hx, hy) = handle.dir();
+    let a = frame.w / 2.0;
+    let b = frame.h / 2.0;
+    let anchor = if from_center { pt(0.0, 0.0) } else { pt(-hx * a, -hy * b) };
+    let scale = |hd: f32, qv: f32, half: f32, an: f32| -> f32 {
+        if hd == 0.0 || half < 1e-4 {
+            return 1.0;
+        }
+        let span = if from_center { hd * half } else { hd * 2.0 * half };
+        (qv - an) / span
+    };
+    let mut sx = scale(hx, q.x, a, anchor.x);
+    let mut sy = scale(hy, q.y, b, anchor.y);
+    if keep_aspect {
+        if handle.is_corner() {
+            let m = sx.abs().max(sy.abs());
+            sx = m * sx.signum();
+            sy = m * sy.signum();
+        } else if hx != 0.0 {
+            sy = sx.abs();
+        } else {
+            sx = sy.abs();
+        }
+    }
+    ScaleMap { anchor, sx, sy }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resize_elements(
+    tools: &mut Tools,
+    ctx: &mut Ctx,
+    handle: Handle,
+    frame: &Frame,
+    origins: &[Element],
+    p: Point,
+    keep_aspect: bool,
+    from_center: bool,
+) {
+    let map = resize_map(frame, handle, p, keep_aspect, from_center);
+    for e in origins {
+        let (t, pts) = resized(e, frame, &map);
+        tools.editor.set(ctx.store, e.id, Field::Transform(t));
+        if let Some(pts) = pts {
+            tools.editor.set(ctx.store, e.id, Field::Points(pts));
+        }
+        if e.kind == ElementKind::Text {
+            tools.editor.set(ctx.store, e.id, Field::FontSize((e.font_size * map.sy.abs()).max(1.0)));
+        }
+    }
+}
+
+/// New transform (and points for path elements) of `e` under `map` in `frame`'s local space.
+pub fn resized(e: &Element, frame: &Frame, map: &ScaleMap) -> (Transform, Option<Vec<Point>>) {
+    let t = e.transform;
+    let aligned = (t.rotation - frame.rot).abs() < 1e-5;
+    let to_local = |w: Point| sub(w, frame.c);
+    let to_world = |l: Point| add(frame.c, rotate(l, frame.rot));
+    if !aligned {
+        // Rotated element inside an axis-aligned group: move its center, scale its size.
+        let c = to_world(map.apply(rotate(to_local(center(&t)), -frame.rot)));
+        let w = t.w * map.sx.abs();
+        let h = t.h * map.sy.abs();
+        let pts = is_path_kind(e.kind)
+            .then(|| e.points.iter().map(|p| pt(p.x * map.sx.abs(), p.y * map.sy.abs())).collect());
+        return (Transform { x: c.x - w / 2.0, y: c.y - h / 2.0, w, h, rotation: t.rotation }, pts);
+    }
+    // Aligned: the element's unrotated geometry, relative to the frame center, *is* local space
+    // (single selection: frame == element; group: rotation is 0 for both).
+    let unrot_local = |w: Point| sub(w, frame.c);
+    if is_path_kind(e.kind) {
+        let local: Vec<Point> = abs_points(e).into_iter().map(|q| map.apply(unrot_local(q))).collect();
+        let (lt, rel) = path_from_abs(&local, t.rotation);
+        let lc = pt(lt.x + lt.w / 2.0, lt.y + lt.h / 2.0);
+        let wc = to_world(lc);
+        (Transform { x: wc.x - lt.w / 2.0, y: wc.y - lt.h / 2.0, w: lt.w, h: lt.h, rotation: t.rotation }, Some(rel))
+    } else {
+        let a = map.apply(unrot_local(pt(t.x, t.y)));
+        let b = map.apply(unrot_local(pt(t.x + t.w, t.y + t.h)));
+        let r = rect_from_points(a, b);
+        let wc = to_world(pt(r.x + r.w / 2.0, r.y + r.h / 2.0));
+        (Transform { x: wc.x - r.w / 2.0, y: wc.y - r.h / 2.0, w: r.w, h: r.h, rotation: t.rotation }, None)
+    }
+}
+
+pub(crate) fn rotate_elements(tools: &mut Tools, ctx: &mut Ctx, frame: &Frame, origins: &[Element], delta: f32) {
+    for e in origins {
+        let t = e.transform;
+        let c = rotate_about(center(&t), frame.c, delta);
+        let rotation = normalize_angle(t.rotation + delta);
+        let nt = Transform { x: c.x - t.w / 2.0, y: c.y - t.h / 2.0, rotation, ..t };
+        tools.editor.set(ctx.store, e.id, Field::Transform(nt));
+    }
+}
+
+pub fn normalize_angle(a: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let mut a = a.rem_euclid(tau);
+    if a > std::f32::consts::PI {
+        a -= tau;
+    }
+    if a.abs() < 1e-6 { 0.0 } else { a }
+}

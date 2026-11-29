@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 xtt-doc.workspace = true
 xtt-protocol.workspace = true
 serde.workspace = true
+serde_json = "1"
 uuid.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -21,4 +22,18 @@ web-sys = { version = "0.3", features = [
   "PointerEvent", "MouseEvent", "WheelEvent", "KeyboardEvent", "Event", "EventTarget",
   "WebSocket", "MessageEvent", "BinaryType", "CloseEvent", "ErrorEvent", "Performance",
   "ResizeObserver", "ResizeObserverEntry", "console", "Storage", "Blob", "Url", "HtmlAnchorElement",
+  "History", # net (Eng 2)
+  "ClipboardEvent", "DataTransfer", "CustomEvent", "HtmlTemplateElement", "DocumentFragment", "Node", "NodeList", "FocusEvent", "AddEventListenerOptions", "BlobPropertyBag", # ui/app (Eng 4)
 ] }
+# --- store/net (Eng 2) ---
+rstar = "0.12"
+# --- render (Eng 3) ---
+wgpu = { version = "30", features = ["webgl"] }
+glyphon = "0.12"
+lyon = "1"
+bytemuck = { version = "1", features = ["derive"] }
+png = "0.18"
+
+[dev-dependencies]
+proptest = "1" # store/net tests (Eng 2)
+pollster = "0.4"

@@ -1,0 +1,213 @@
+//! Pure formatting/parsing helpers for the DOM shell (unit-tested natively).
+
+use crate::net::ConnState;
+use crate::tools::Tool;
+use xtt_doc::{Color, ElementKind, Field, StrokeStyle};
+
+/// `#rrggbbaa` / `#rrggbb` → Color.
+pub fn parse_hex_color(s: &str) -> Option<Color> {
+    let h = s.strip_prefix('#')?;
+    let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+    match h.len() {
+        8 => Some(Color([byte(0)?, byte(2)?, byte(4)?, byte(6)?])),
+        6 => Some(Color([byte(0)?, byte(2)?, byte(4)?, 255])),
+        _ => None,
+    }
+}
+
+/// Color → lowercase `#rrggbbaa` (the `data-value` format of swatches).
+pub fn color_to_hex(c: Color) -> String {
+    let [r, g, b, a] = c.0;
+    format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+}
+
+pub fn css_rgba(c: [u8; 4]) -> String {
+    let [r, g, b, a] = c;
+    format!("rgba({r},{g},{b},{:.3})", a as f32 / 255.0)
+}
+
+/// Text colour on a peer colour (DESIGN.md §9.1).
+pub fn ink_for(c: [u8; 4]) -> [u8; 4] {
+    let lin = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let l = 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+    if l > 0.207 { [30, 30, 30, 255] } else { [255, 255, 255, 255] }
+}
+
+/// 1–2 letter initials for avatars.
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let first = |w: &str| w.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+    match words.as_slice() {
+        [] => "?".into(),
+        [one] => one.chars().take(2).collect::<String>().to_uppercase(),
+        [a, .., b] => format!("{}{}", first(a), first(b)),
+    }
+}
+
+pub fn zoom_label(zoom: f32) -> String {
+    format!("{}%", (zoom * 100.0).round() as i32)
+}
+
+/// "Ada · drawing rectangles" style tooltip suffix from a peer's tool name.
+pub fn tool_activity(tool: Option<&str>) -> Option<&'static str> {
+    Some(match Tool::from_name(tool?)? {
+        Tool::Select => "selecting",
+        Tool::Hand => "looking around",
+        Tool::Rectangle => "drawing rectangles",
+        Tool::Ellipse => "drawing ellipses",
+        Tool::Diamond => "drawing diamonds",
+        Tool::Line => "drawing lines",
+        Tool::Arrow => "drawing arrows",
+        Tool::Pen => "sketching",
+        Tool::Text => "writing",
+        Tool::Sticky => "adding stickies",
+        Tool::Eraser => "erasing",
+    })
+}
+
+/// `#conn-status[data-state]`.
+pub fn conn_state_attr(state: ConnState, ever_online: bool) -> &'static str {
+    match state {
+        ConnState::Online => "online",
+        ConnState::Connecting if ever_online => "reconnecting",
+        ConnState::Connecting => "connecting",
+        ConnState::Offline => "offline",
+    }
+}
+
+/// Parse a `data-style` / `data-value` pair into a style field.
+pub fn style_field(style: &str, value: &str) -> Option<Field> {
+    Some(match style {
+        "stroke" => Field::StrokeColor(parse_hex_color(value)?),
+        "fill" => Field::FillColor(parse_hex_color(value)?),
+        "width" => Field::StrokeWidth(value.parse().ok()?),
+        "dash" => Field::StrokeStyle(match value {
+            "solid" => StrokeStyle::Solid,
+            "dashed" => StrokeStyle::Dashed,
+            "dotted" => StrokeStyle::Dotted,
+            _ => return None,
+        }),
+        "font" => Field::FontSize(value.parse().ok()?),
+        "opacity" => Field::Opacity((value.parse::<f32>().ok()? / 100.0).clamp(0.0, 1.0)),
+        _ => return None,
+    })
+}
+
+pub fn dash_value(s: StrokeStyle) -> &'static str {
+    match s {
+        StrokeStyle::Solid => "solid",
+        StrokeStyle::Dashed => "dashed",
+        StrokeStyle::Dotted => "dotted",
+    }
+}
+
+/// Number formatting matching `data-value` for widths / font sizes ("2", "20").
+pub fn num_value(v: f32) -> String {
+    if (v - v.round()).abs() < 1e-3 { format!("{}", v.round() as i64) } else { format!("{v}") }
+}
+
+/// Style-panel groups relevant to these element kinds (DESIGN.md: `font` only for
+/// text/sticky; `fill` not for line/arrow/pen/text). `layers`/`actions` need a selection.
+pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static str> {
+    let mut g = Vec::new();
+    let all = |f: fn(ElementKind) -> bool| !kinds.is_empty() && kinds.iter().all(|k| f(*k));
+    let any = |f: fn(ElementKind) -> bool| kinds.iter().any(|k| f(*k));
+    let stickies_only = all(|k| k == ElementKind::Sticky);
+    if !stickies_only {
+        g.push("stroke");
+    }
+    if any(|k| matches!(k, ElementKind::Rectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky)) {
+        g.push("fill");
+    }
+    if any(|k| !matches!(k, ElementKind::Text | ElementKind::Sticky)) {
+        g.push("width");
+        g.push("dash");
+    }
+    if any(|k| matches!(k, ElementKind::Text | ElementKind::Sticky)) {
+        g.push("font");
+    }
+    g.push("opacity");
+    if has_selection {
+        g.push("layers");
+        g.push("actions");
+    }
+    g
+}
+
+/// Element kind a drawing tool creates (for the style panel before anything is selected).
+pub fn tool_kind(t: Tool) -> Option<ElementKind> {
+    Some(match t {
+        Tool::Rectangle => ElementKind::Rectangle,
+        Tool::Ellipse => ElementKind::Ellipse,
+        Tool::Diamond => ElementKind::Diamond,
+        Tool::Line => ElementKind::Line,
+        Tool::Arrow => ElementKind::Arrow,
+        Tool::Pen => ElementKind::Freehand,
+        Tool::Text => ElementKind::Text,
+        Tool::Sticky => ElementKind::Sticky,
+        _ => return None,
+    })
+}
+
+pub fn kind_label(k: ElementKind) -> &'static str {
+    match k {
+        ElementKind::Rectangle => "Rectangle",
+        ElementKind::Ellipse => "Ellipse",
+        ElementKind::Diamond => "Diamond",
+        ElementKind::Line => "Line",
+        ElementKind::Arrow => "Arrow",
+        ElementKind::Freehand => "Drawing",
+        ElementKind::Text => "Text",
+        ElementKind::Sticky => "Sticky note",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_roundtrip() {
+        let c = parse_hex_color("#e03131ff").unwrap();
+        assert_eq!(c, Color([224, 49, 49, 255]));
+        assert_eq!(color_to_hex(c), "#e03131ff");
+        assert_eq!(parse_hex_color("#00000000"), Some(Color::TRANSPARENT));
+        assert_eq!(parse_hex_color("nope"), None);
+    }
+
+    #[test]
+    fn ink_matches_palette() {
+        assert_eq!(ink_for([224, 49, 49, 255]), [255, 255, 255, 255]);
+        assert_eq!(ink_for([250, 176, 5, 255]), [30, 30, 30, 255]);
+        assert_eq!(ink_for([77, 171, 247, 255]), [30, 30, 30, 255]);
+        assert_eq!(ink_for([141, 90, 43, 255]), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn initials_and_zoom() {
+        assert_eq!(initials("Curious Otter"), "CO");
+        assert_eq!(initials("ada"), "AD");
+        assert_eq!(initials("  "), "?");
+        assert_eq!(zoom_label(1.0), "100%");
+        assert_eq!(zoom_label(0.333), "33%");
+    }
+
+    #[test]
+    fn style_fields_parse() {
+        assert_eq!(style_field("width", "4"), Some(Field::StrokeWidth(4.0)));
+        assert_eq!(style_field("opacity", "50"), Some(Field::Opacity(0.5)));
+        assert_eq!(style_field("dash", "dotted"), Some(Field::StrokeStyle(StrokeStyle::Dotted)));
+        assert_eq!(num_value(2.0), "2");
+    }
+
+    #[test]
+    fn groups() {
+        let g = style_groups(&[ElementKind::Text], false);
+        assert!(g.contains(&"font") && !g.contains(&"fill") && !g.contains(&"width"));
+        let g = style_groups(&[ElementKind::Rectangle], true);
+        assert!(g.contains(&"fill") && g.contains(&"layers") && !g.contains(&"font"));
+    }
+}

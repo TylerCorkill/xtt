@@ -1,0 +1,17 @@
+{
+  "name": "xtt-e2e",
+  "private": true,
+  "description": "QA-owned browser e2e for xtt (Playwright). Run via `make e2e` from repo root.",
+  "scripts": {
+    "test": "playwright test",
+    "test:webgpu": "playwright test --project=webgpu",
+    "test:webgl2": "playwright test --project=webgl2",
+    "install-browsers": "playwright install chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.0",
+    "pngjs": "^7.0.0",
+    "@types/pngjs": "^6.0.5",
+    "@types/node": "^22.0.0"
+  }
+}
