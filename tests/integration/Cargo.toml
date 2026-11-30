@@ -2,6 +2,7 @@
 name = "xtt-integration-tests"
 description = "QA-owned black-box tests: spawn the real xtt-server binary and talk WS/HTTP to it."
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 publish = false
 
