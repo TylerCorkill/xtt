@@ -1,11 +1,14 @@
 # syntax=docker/dockerfile:1
 
 # ---- build: release wasm client + server binary ----
-FROM rust:1.100.1-bookworm AS build
+# Docker Hub images lag point releases, so don't pin the exact patch here:
+# rustup installs the toolchain (and wasm32 target) from rust-toolchain.toml.
+FROM rust:1.100-bookworm AS build
 WORKDIR /src
 
+COPY rust-toolchain.toml .
 # wasm-pack fetches matching wasm-bindgen / wasm-opt itself during the build.
-RUN rustup target add wasm32-unknown-unknown \
+RUN rustup toolchain install \
  && cargo install wasm-pack --version 0.15.1 --locked
 
 COPY . .
