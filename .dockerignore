@@ -1,0 +1,8 @@
+target
+web/pkg
+*.db
+*.db-*
+.git
+.idea
+.claude
+tests/e2e
