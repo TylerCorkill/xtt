@@ -1,5 +1,6 @@
 //! Runtime configuration (env vars with sensible defaults).
 
+use crate::host::PublicOrigin;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -30,6 +31,9 @@ pub struct Config {
     pub rate_per_sec: f64,
     /// Token bucket: burst size.
     pub rate_burst: f64,
+    /// `XTT_PUBLIC_ORIGIN` (e.g. `https://xtt.me`, default unset): when set, other hosts are
+    /// redirected or refused and WebSocket `Origin` must match. See `host.rs`.
+    pub public_origin: Option<PublicOrigin>,
 }
 
 impl Default for Config {
@@ -47,6 +51,7 @@ impl Default for Config {
             peer_queue: 256,
             rate_per_sec: 60.0,
             rate_burst: 120.0,
+            public_origin: None,
         }
     }
 }
@@ -76,6 +81,13 @@ impl Config {
         }
         if let Some(v) = env_num("XTT_CONN_IDLE_SECS")? {
             c.conn_idle_timeout = Duration::from_secs(v.max(1));
+        }
+        if let Ok(v) = std::env::var("XTT_PUBLIC_ORIGIN")
+            && !v.trim().is_empty()
+        {
+            c.public_origin = Some(
+                PublicOrigin::parse(&v).map_err(|e| anyhow::anyhow!("XTT_PUBLIC_ORIGIN={e}"))?,
+            );
         }
         Ok(c)
     }

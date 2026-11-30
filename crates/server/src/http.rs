@@ -7,6 +7,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use tokio::sync::oneshot;
@@ -22,6 +23,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/boards/{id}/export", get(export))
         .route_service("/b/{id}", index.clone())
         .fallback_service(ServeDir::new(&web_dir).fallback(index))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::host::enforce,
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

@@ -17,6 +17,8 @@ primary_region = "iad"
   XTT_DB = "/data/xtt.db"
   XTT_WEB_DIR = "/app/web"
   RUST_LOG = "info"
+  # Redirect/refuse <app>.fly.dev and other hosts; WS Origin must match.
+  XTT_PUBLIC_ORIGIN = "https://xtt.me"
 
 [mounts]
   source = "xtt_data"

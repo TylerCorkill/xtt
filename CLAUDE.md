@@ -23,6 +23,7 @@ make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu 
   - `XTT_ADDR` (default `127.0.0.1:8080`)
   - `XTT_DB` (default `./xtt.db`)
   - `XTT_WEB_DIR` (default `web`)
+  - `XTT_PUBLIC_ORIGIN` (default unset; e.g. `https://xtt.me`). When set, `host.rs` redirects/refuses other hosts and checks WebSocket `Origin`; `/healthz` is exempt.
   - Tuning knobs are in `crates/server/src/config.rs`.
 - In a git worktree, another checkout's server may already hold port 8080. Run with `XTT_ADDR=127.0.0.1:8081 cargo run -p xtt-server`. Each server serves its own checkout's `web/`.
 - `app.rs`, `ui/dom.rs` and `render/web.rs` compile only for wasm32. Native `cargo test`/`clippy` don't check them, so run the wasm clippy (part of `make lint`) after touching them.
