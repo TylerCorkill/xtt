@@ -1,0 +1,50 @@
+# Fly.io config. Set `app` and `primary_region`, then:
+#   fly apps create <name>
+#   fly volumes create xtt_data --size 1 --region <region>
+#   fly deploy
+#
+# Keep exactly ONE machine: each board lives in a single in-process actor backed
+# by SQLite on the volume, so a second machine would split boards.
+
+app = "xtt"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  XTT_ADDR = "0.0.0.0:8080"
+  XTT_DB = "/data/xtt.db"
+  XTT_WEB_DIR = "/app/web"
+  RUST_LOG = "info"
+
+[mounts]
+  source = "xtt_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true          # WebGPU needs a secure context; client switches to wss:// on https
+  auto_stop_machines = "off"  # stopping would drop live WebSocket sessions
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 500
+    hard_limit = 1000
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[deploy]
+  # Volume-backed single machine: replace in place rather than rolling a second one.
+  strategy = "immediate"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
