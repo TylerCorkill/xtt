@@ -1,50 +1,46 @@
-# Fly.io config. Set `app` and `primary_region`, then:
-#   fly apps create <name>
-#   fly volumes create xtt_data --size 1 --region <region>
-#   fly deploy
+# fly.toml app configuration file generated for xtt on 2026-11-30T16:38:01Z
 #
-# Keep exactly ONE machine: each board lives in a single in-process actor backed
-# by SQLite on the volume, so a second machine would split boards.
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
 
-app = "xtt"
-primary_region = "iad"
+app = 'xtt'
+primary_region = 'sjc'
 
 [build]
-  dockerfile = "Dockerfile"
+  dockerfile = 'Dockerfile'
+
+[deploy]
+  strategy = 'immediate'
 
 [env]
-  XTT_ADDR = "0.0.0.0:8080"
-  XTT_DB = "/data/xtt.db"
-  XTT_WEB_DIR = "/app/web"
-  RUST_LOG = "info"
+  RUST_LOG = 'info'
+  XTT_ADDR = '0.0.0.0:8080'
+  XTT_DB = '/data/xtt.db'
+  XTT_WEB_DIR = '/app/web'
 
-[mounts]
-  source = "xtt_data"
-  destination = "/data"
+[[mounts]]
+  source = 'xtt_data'
+  destination = '/data'
 
 [http_service]
   internal_port = 8080
-  force_https = true          # WebGPU needs a secure context; client switches to wss:// on https
-  auto_stop_machines = "off"  # stopping would drop live WebSocket sessions
+  force_https = true
+  auto_stop_machines = 'off'
   auto_start_machines = true
   min_machines_running = 1
 
   [http_service.concurrency]
-    type = "connections"
-    soft_limit = 500
+    type = 'connections'
     hard_limit = 1000
+    soft_limit = 500
 
   [[http_service.checks]]
-    method = "GET"
-    path = "/healthz"
-    interval = "30s"
-    timeout = "5s"
-    grace_period = "10s"
-
-[deploy]
-  # Volume-backed single machine: replace in place rather than rolling a second one.
-  strategy = "immediate"
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '10s'
+    method = 'GET'
+    path = '/healthz'
 
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "512mb"
+  size = 'shared-cpu-1x'
+  memory = '512mb'
