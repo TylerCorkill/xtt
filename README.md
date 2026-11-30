@@ -8,7 +8,7 @@ server and a Rust→WebAssembly client that renders with **WebGPU** (wgpu, WebGL
 make dev            # build the wasm client into web/pkg, start the server on http://127.0.0.1:8080
 ```
 Open the URL, then share the `/b/<id>` link (or open it in a second window) to collaborate.
-Env: `XTT_ADDR` (listen addr), `XTT_DB` (SQLite path, default `./xtt.db`), `XTT_WEB_DIR` (default `web`).
+Env: `XTT_ADDR` (listen addr), `XTT_DB` (SQLite path, default `./xtt.db`), `XTT_WEB_DIR` (default `web`), `XTT_PUBLIC_ORIGIN` (e.g. `https://xtt.me`; when set, other hosts such as `*.fly.dev` are redirected to it or refused, and WebSocket `Origin` must match).
 
 ## Features
 Infinite canvas (pan/zoom/fit, grid) · select, hand, rectangle, ellipse, diamond, line, arrow (binds to

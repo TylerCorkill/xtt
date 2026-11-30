@@ -17,6 +17,7 @@
 
 pub mod board;
 pub mod config;
+pub mod host;
 pub mod http;
 pub mod ratelimit;
 pub mod registry;
