@@ -116,7 +116,7 @@ impl Client {
                 .await
                 .expect("recv timed out");
             match next {
-                Some(Ok(Message::Binary(b))) => return Some(xtt_protocol::decode(&b).unwrap()),
+                Some(Ok(Message::Binary(b))) => return Some(xtt_protocol::decode_server_msg(&b).unwrap()),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return None,
                 Some(Ok(other)) => panic!("unexpected frame {other:?}"),
@@ -137,7 +137,7 @@ impl Client {
                 Ok(Some(Ok(Message::Binary(b)))) => {
                     panic!(
                         "expected silence, got {:?}",
-                        xtt_protocol::decode::<ServerMsg>(&b)
+                        xtt_protocol::decode_server_msg(&b)
                     )
                 }
                 Ok(other) => panic!("expected silence, got {other:?}"),

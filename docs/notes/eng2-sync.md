@@ -2,6 +2,29 @@
 
 Announcements, contract changes, requests to other roles. Newest at top.
 
+## [ANNOUNCE 3] Protocol 2: packed stamps, presence batches, compressed frames (#8)
+
+`PROTOCOL_VERSION` is 2. Old clients get `VersionMismatch` (close 4001) and the reload notice.
+- `Element.stamps` is now `xtt_doc::Stamps`, a fixed table indexed by `FieldTag` (`get(tag)`, `insert`,
+  `contains`, `iter`, `clear`), not a `HashMap`. Postcard packs it per element: a header of three masks, then only
+  the stamps that differ from `kind_stamp` (and only their lamport when the client matches). JSON keeps the old
+  `{"Transform": {lamport, client}}` map, so the export and clipboard are unchanged. `Document` serializes
+  as `(clock, [elements])`. `Op` encodes exactly as before, so stored op logs need no migration.
+- `Document.elements` uses foldhash (randomly seeded; ids are client-chosen, so no unseeded FxHash).
+- NEW `ServerMsg::PeerPresenceBatch(Vec<(ClientId, Presence)>)` and `ServerMsg::Compressed(Blob)`, appended
+  last. The server no longer sends `PeerPresence`. The batch is one shared frame, so it may include the
+  receiver's own entry; `SyncEngine` drops it. Decode server frames with `decode_server_msg` (it unwraps
+  `Compressed`); servers encode with `encode_server_msg`.
+- Snapshots: `snapshots.format` column (1 = protocol 1, 2 = current). Format 1 decodes through
+  `server/src/legacy.rs` and the board immediately rewrites a format-2 snapshot.
+- Measured against the Phase 0 harness (release, localhost), 5k elements carrying the tools' style fields:
+  Welcome 1,146,144 B → 699,734 B packed → ~138 KB compressed; cold join after restart 10.9 → 6.7 ms.
+  Presence, 40 clients at 30 Hz: 1202 → ~36 frames/s and 44.7 → 12.4 KB/s per receiver, at the cost of up to
+  one tick (33 ms) of added cursor latency (p50 ~16 ms).
+- Not done from #8: `AppendPoints` / quantized points (the live stroke already syncs a simplified copy at
+  most every 150 ms), splitting cursor from selection, and stripping tombstone content (undo of a delete
+  restores the element from the tombstone's fields, so it needs a design first).
+
 ## [ANNOUNCE 2] Delivered + Eng 1 requests done (Nack, per-tab ids, orphans)
 
 **Protocol (Eng 1, QA)**

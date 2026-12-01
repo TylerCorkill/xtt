@@ -11,8 +11,10 @@
 //!   off, since they would run inside whichever commit crossed the threshold).
 //!
 //! Rows hold postcard bytes exactly as they go on the wire (an encoded `Vec<Op>` per batch,
-//! an encoded `Document` per snapshot); `load` returns them undecoded.
+//! an encoded `Document` per snapshot, tagged with its storage `format`); `load` returns them
+//! undecoded.
 
+use crate::legacy::SNAPSHOT_FORMAT;
 use anyhow::Context;
 use axum::body::Bytes;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
@@ -35,9 +37,13 @@ const SCHEMA: &[&str] = &[
         board_id TEXT NOT NULL,
         seq INTEGER NOT NULL,
         bytes BLOB NOT NULL,
+        format INTEGER NOT NULL DEFAULT 1,
         PRIMARY KEY (board_id, seq)
     )",
 ];
+
+/// Databases created before snapshot formats existed lack the column; their rows are format 1.
+const ADD_FORMAT: &str = "ALTER TABLE snapshots ADD COLUMN format INTEGER NOT NULL DEFAULT 1";
 
 /// Queued op appends (commands) before `append` waits.
 const OP_QUEUE: usize = 4096;
@@ -58,6 +64,8 @@ pub struct Loaded {
     /// Every retained op batch in ascending seq order, as an encoded `Vec<Op>` (may include
     /// batches ≤ snapshot seq, kept for delta sync).
     pub ops: Vec<(u64, Bytes)>,
+    /// Storage format of `snapshot` (see `legacy.rs`); meaningless without one.
+    pub snapshot_format: i64,
 }
 
 enum OpCmd {
@@ -112,6 +120,18 @@ impl Store {
                 .execute(&pool)
                 .await
                 .context("create schema")?;
+        }
+        let has_format: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('snapshots') WHERE name = 'format'",
+        )
+        .fetch_one(&pool)
+        .await
+        .context("inspect schema")?;
+        if has_format == 0 {
+            sqlx::query(ADD_FORMAT)
+                .execute(&pool)
+                .await
+                .context("add snapshots.format")?;
         }
         let (ops_tx, ops_rx) = mpsc::channel(OP_QUEUE);
         let (snap_tx, snap_rx) = mpsc::channel(SNAP_QUEUE);
@@ -175,15 +195,17 @@ impl Store {
     /// Read a board's latest snapshot and retained ops, undecoded.
     pub async fn load(&self, board: &str) -> anyhow::Result<Loaded> {
         let snap = sqlx::query(
-            "SELECT seq, bytes FROM snapshots WHERE board_id = ? ORDER BY seq DESC LIMIT 1",
+            "SELECT seq, bytes, format FROM snapshots WHERE board_id = ? ORDER BY seq DESC LIMIT 1",
         )
         .bind(board)
         .fetch_optional(&self.pool)
         .await?;
+        let mut snapshot_format = SNAPSHOT_FORMAT;
         let snapshot = match snap {
             Some(row) => {
                 let seq: i64 = row.try_get("seq")?;
                 let bytes: Vec<u8> = row.try_get("bytes")?;
+                snapshot_format = row.try_get("format")?;
                 Some((seq as u64, Bytes::from(bytes)))
             }
             None => None,
@@ -198,7 +220,11 @@ impl Store {
             let bytes: Vec<u8> = row.try_get("bytes")?;
             ops.push((seq as u64, Bytes::from(bytes)));
         }
-        Ok(Loaded { snapshot, ops })
+        Ok(Loaded {
+            snapshot,
+            ops,
+            snapshot_format,
+        })
     }
 
     /// Flush and stop the background tasks, checkpoint, then close the pool.
@@ -309,11 +335,12 @@ async fn snapshot_writer(pool: SqlitePool, mut rx: mpsc::Receiver<SnapCmd>) {
                 let wrote = with_retry("sqlite snapshot write", || async {
                     let mut tx = pool.begin().await?;
                     sqlx::query(
-                        "INSERT OR REPLACE INTO snapshots (board_id, seq, bytes) VALUES (?, ?, ?)",
+                        "INSERT OR REPLACE INTO snapshots (board_id, seq, bytes, format) VALUES (?, ?, ?, ?)",
                     )
                     .bind(&*board)
                     .bind(seq as i64)
                     .bind(bytes.as_slice())
+                    .bind(SNAPSHOT_FORMAT)
                     .execute(&mut *tx)
                     .await?;
                     sqlx::query("DELETE FROM snapshots WHERE board_id = ? AND seq < ?")
@@ -353,5 +380,58 @@ async fn checkpointer(pool: SqlitePool) {
         {
             tracing::warn!(error = %e, "WAL checkpoint failed");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::legacy::{decode_snapshot, encode_v1, sample_doc};
+
+    /// A database written by a protocol-1 server (no `format` column, format-1 snapshot)
+    /// opens, loads the same document, and flags the snapshot for rewriting.
+    #[tokio::test]
+    async fn opens_a_protocol_1_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let doc = sample_doc();
+        {
+            let opts = SqliteConnectOptions::new().filename(&path).create_if_missing(true);
+            let pool = SqlitePoolOptions::new().connect_with(opts).await.unwrap();
+            for stmt in [
+                "CREATE TABLE ops (board_id TEXT NOT NULL, seq INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (board_id, seq))",
+                "CREATE TABLE snapshots (board_id TEXT NOT NULL, seq INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (board_id, seq))",
+            ] {
+                sqlx::query(stmt).execute(&pool).await.unwrap();
+            }
+            sqlx::query("INSERT INTO snapshots (board_id, seq, bytes) VALUES ('b', 5, ?)")
+                .bind(encode_v1(&doc))
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+        }
+        let store = Store::open(&path).await.unwrap();
+        let loaded = store.load("b").await.unwrap();
+        assert_eq!(loaded.snapshot_format, 1);
+        let (seq, bytes) = loaded.snapshot.unwrap();
+        let got = decode_snapshot(loaded.snapshot_format, &bytes).unwrap();
+        assert_eq!((seq, &got), (5, &doc));
+
+        // Rewritten at the same seq in the current format (from a blocking thread, as the
+        // board actor does).
+        let s2 = store.clone();
+        let bytes = postcard::to_allocvec(&got).unwrap();
+        tokio::task::spawn_blocking(move || s2.snapshot_blocking("b".into(), 5, bytes, None))
+            .await
+            .unwrap();
+        store.flush().await;
+        let loaded = store.load("b").await.unwrap();
+        assert_eq!(loaded.snapshot_format, SNAPSHOT_FORMAT);
+        let (seq, bytes) = loaded.snapshot.unwrap();
+        assert_eq!((seq, decode_snapshot(SNAPSHOT_FORMAT, &bytes).unwrap()), (5, doc));
+        store.close().await;
+        // Reopening an already-migrated schema is fine.
+        Store::open(&path).await.unwrap().close().await;
     }
 }

@@ -220,7 +220,7 @@ impl Editor {
                 let Some(el) = store.doc.get(ch.id).filter(|e| !e.is_placeholder()) else { continue };
                 let tag = ch.before.tag();
                 // Never clobber a newer write by someone else.
-                if let Some(cur) = el.stamps.get(&tag)
+                if let Some(cur) = el.stamps.get(tag)
                     && cur.client != self.client
                     && *cur > ch.stamp
                 {

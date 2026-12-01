@@ -73,6 +73,9 @@ HTTP 400 before the upgrade.
   `crates/server/src/board.rs`. Each joiner gets the lowest index no connected peer is using, which is join
   order while nobody leaves. A client that reconnects keeps its color if that slot is still free.
 - Snapshots persist the full `Document`, orphans included. Welcome snapshots send only `Vec<Element>`.
+  The `snapshots.format` column versions the encoding (see `legacy.rs`).
+- **Presence fan-out** is coalesced per board: updates mark the peer dirty, and at most once per
+  `presence_tick` (`XTT_PRESENCE_TICK_MS`, 33 ms) one shared `PeerPresenceBatch` goes to every peer.
 
 ### Requests to Eng 2 (protocol/doc)
 1. **Add a batch id to rejections.** Either `ServerMsg::Nack { batch_id, code, message }` or an

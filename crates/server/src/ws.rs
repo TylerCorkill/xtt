@@ -22,7 +22,7 @@ use tokio::time::Instant;
 use tracing::Instrument;
 use xtt_doc::ClientId;
 use xtt_protocol::{
-    ClientMsg, ErrorCode, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerMsg, decode, encode,
+    ClientMsg, ErrorCode, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerMsg, decode, encode_server_msg,
 };
 
 pub const CLOSE_POLICY: u16 = 1008;
@@ -60,7 +60,7 @@ async fn send_frame(socket: &mut WebSocket, msg: Message) -> bool {
 }
 
 async fn send(socket: &mut WebSocket, msg: &ServerMsg) -> bool {
-    match encode(msg) {
+    match encode_server_msg(msg) {
         Ok(b) => send_frame(socket, Message::Binary(Bytes::from(b))).await,
         Err(_) => false,
     }
@@ -407,7 +407,7 @@ const MAX_BATCH_FRAMES: usize = 64;
 const MAX_BATCH_BYTES: usize = 1 << 20;
 
 async fn reply(ctrl: &mpsc::Sender<Ctrl>, msg: &ServerMsg) {
-    if let Ok(b) = encode(msg) {
+    if let Ok(b) = encode_server_msg(msg) {
         let _ = ctrl.send(Ctrl::Frame(Bytes::from(b))).await;
     }
 }

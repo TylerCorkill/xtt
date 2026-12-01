@@ -45,6 +45,9 @@ pub struct Config {
     pub rate_per_sec: f64,
     /// Token bucket: burst size.
     pub rate_burst: f64,
+    /// Presence is fanned out in one batch per board per tick (`XTT_PRESENCE_TICK_MS`).
+    /// Matches the client's ~30 Hz presence throttle.
+    pub presence_tick: Duration,
     /// `XTT_PUBLIC_ORIGIN` (e.g. `https://xtt.me`, default unset): when set, other hosts are
     /// redirected or refused and WebSocket `Origin` must match. See `host.rs`.
     pub public_origin: Option<PublicOrigin>,
@@ -70,6 +73,7 @@ impl Default for Config {
             peer_queue_frames: 4096,
             rate_per_sec: 60.0,
             rate_burst: 120.0,
+            presence_tick: Duration::from_millis(33),
             public_origin: None,
         }
     }
@@ -100,6 +104,9 @@ impl Config {
         }
         if let Some(v) = env_num("XTT_BOARD_IDLE_SECS")? {
             c.board_idle_evict = Duration::from_secs(v);
+        }
+        if let Some(v) = env_num("XTT_PRESENCE_TICK_MS")? {
+            c.presence_tick = Duration::from_millis(v.max(1));
         }
         if let Some(v) = env_num("XTT_CONN_IDLE_SECS")? {
             c.conn_idle_timeout = Duration::from_secs(v.max(1));

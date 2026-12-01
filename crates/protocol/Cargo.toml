@@ -9,6 +9,8 @@ serde.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
 xtt-doc.workspace = true
+# Block format only (no frame/xxhash); the safe codecs build for wasm32 as is.
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 
 [dev-dependencies]
 proptest = "1.12"

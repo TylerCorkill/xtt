@@ -19,6 +19,7 @@ pub mod board;
 pub mod config;
 pub mod host;
 pub mod http;
+pub mod legacy;
 pub mod ratelimit;
 pub mod registry;
 pub mod store;

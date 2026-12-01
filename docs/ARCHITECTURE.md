@@ -38,6 +38,7 @@ native server, wasm32 client rendering with WebGPU (via `wgpu`, WebGL2 fallback)
 * **Undo** is per user: each local action records inverse `Field` values; undo emits *new* Set ops
   with fresh stamps (never rewinds others' work).
 * **Presence** (cursor, selection, viewport, tool) is ephemeral, ~30 Hz throttled, not persisted.
+  The server coalesces it: at most one shared `PeerPresenceBatch` frame per board per tick (33 ms).
 * Z-order: fractional index strings (`xtt_doc::zindex::between`); ties broken by element id.
 
 ## Protocol
@@ -47,9 +48,12 @@ C→S Hello{version, board_id, client_id, name, last_seq}
 S→C Welcome{client_id, color, seq, sync: Snapshot|Delta, peers}
 S→others PeerJoined
 C→S Ops{batch_id, ops}      S→C Ack{batch_id, seq}     S→others RemoteOps{from, seq, ops}
-C→S Presence(..)            S→others PeerPresence
+C→S Presence(..)            S→all PeerPresenceBatch[(client_id, presence)] (per tick)
 ```
 Limits: frame ≤ 1 MiB, per-connection rate limit, protocol version mismatch → `Error` + close.
+Server frames ≥ 1 KiB go out lz4-compressed (`ServerMsg::Compressed`) when that saves ≥ 1/8;
+`decode_server_msg` unwraps them. Snapshots pack each element's stamps (`xtt-doc` `stamps.rs`):
+a stamp equal to the element's `kind_stamp` costs one bit. Protocol history: `PROTOCOL_VERSION` docs.
 
 ## Server
 * `BoardRegistry`: `board_id → mpsc::Sender<BoardCmd>`; spawns a `BoardActor` on first join,
@@ -59,6 +63,8 @@ Limits: frame ≤ 1 MiB, per-connection rate limit, protocol version mismatch �
   (it reconnects and resyncs) so one slow client can't stall a board.
 * Persistence: SQLite `ops(board_id, seq, bytes)` appended per batch; snapshot every N ops / on
   idle eviction, then older ops are truncated beyond a retention window used for deltas.
+  `snapshots.format` says how a snapshot is encoded (`server/src/legacy.rs`); a board loaded from
+  an older format rewrites its snapshot in the current one straight away.
 * Scaling path (not built): boards are independent → shard by `board_id` behind a sticky
   load balancer; swap SQLite for Postgres; presence could move to Redis pub/sub.
 

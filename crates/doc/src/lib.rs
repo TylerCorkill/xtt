@@ -11,17 +11,23 @@
 
 pub mod geom;
 pub mod ops;
+mod stamps;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod validate;
 pub mod zindex;
 
+pub use stamps::{FIELD_COUNT, Stamps};
 pub use validate::ValidationError;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Keyed by element id. foldhash rather than std's SipHash: much faster on 16-byte keys, and
+/// still randomly seeded per process, since ids are client-chosen (hash flooding).
+type ElementMap = HashMap<ElementId, Arc<Element>, foldhash::fast::RandomState>;
 
 /// Randomly chosen per browser session (persisted in sessionStorage); 0 is reserved for the server.
 pub type ClientId = u64;
@@ -126,6 +132,7 @@ pub enum Field {
     Deleted(bool),
 }
 
+/// Discriminants index [`Stamps`] and its packed masks: append new tags, never reorder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum FieldTag {
     Transform,
@@ -163,8 +170,8 @@ impl Field {
     }
 }
 
-/// Materialized element state (what the renderer and tools read).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Materialized element state (what the renderer and tools read). Serde: see `stamps.rs`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Element {
     pub id: ElementId,
     pub kind: ElementKind,
@@ -182,10 +189,9 @@ pub struct Element {
     pub bindings: Bindings,
     pub deleted: bool,
     /// Per-field winning stamp. Fields absent here have never been written.
-    pub stamps: HashMap<FieldTag, Stamp>,
+    pub stamps: Stamps,
     /// Stamp of the Create that decided `kind` (highest wins, so duplicate/conflicting
     /// Creates for one id still converge).
-    #[serde(default)]
     pub kind_stamp: Stamp,
 }
 
@@ -207,7 +213,7 @@ impl Element {
             locked: false,
             bindings: Bindings::default(),
             deleted: false,
-            stamps: HashMap::new(),
+            stamps: Stamps::default(),
             kind_stamp: Stamp::default(),
         }
     }
@@ -232,7 +238,7 @@ impl Element {
     }
 
     /// Every field tag, in declaration order.
-    pub const ALL_TAGS: [FieldTag; 13] = [
+    pub const ALL_TAGS: [FieldTag; FIELD_COUNT] = [
         FieldTag::Transform,
         FieldTag::Points,
         FieldTag::Text,
@@ -330,13 +336,14 @@ pub enum Applied {
     UnknownElement(ElementId),
 }
 
+/// Serde: see `stamps.rs`.
+///
 /// Elements are held behind `Arc` so cloning a `Document` is cheap (one refcount bump per
 /// element): the server snapshots a clone off its actor thread. Mutation goes through
 /// `Arc::make_mut`, which copies an element only while such a clone still shares it.
-/// Serialized exactly like a plain `HashMap<ElementId, Element>` (serde `rc`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
-    elements: HashMap<ElementId, Arc<Element>>,
+    elements: ElementMap,
     /// Highest lamport observed; local stamps are always issued above it.
     clock: u64,
 }
@@ -347,7 +354,12 @@ impl Document {
     }
 
     pub fn from_elements(elements: Vec<Element>) -> Self {
-        let mut doc = Self::new();
+        Self::from_parts(elements, 0)
+    }
+
+    /// Elements plus a saved lamport clock (the clock is at least the highest stamp).
+    pub fn from_parts(elements: Vec<Element>, clock: u64) -> Self {
+        let mut doc = Self { elements: ElementMap::with_capacity_and_hasher(elements.len(), Default::default()), clock };
         doc.restore(elements);
         doc
     }
@@ -373,7 +385,7 @@ impl Document {
         self.elements.reserve(elements.len());
         for e in elements {
             self.clock = self.clock.max(e.kind_stamp.lamport);
-            for s in e.stamps.values() {
+            for (_, s) in e.stamps.iter() {
                 self.clock = self.clock.max(s.lamport);
             }
             self.elements.insert(e.id, Arc::new(e));
@@ -427,7 +439,7 @@ impl Document {
             // live unless a Deleted Set was among them.
             changed = true;
             let el = Arc::make_mut(el);
-            if !el.stamps.contains_key(&FieldTag::Deleted) {
+            if !el.stamps.contains(FieldTag::Deleted) {
                 el.deleted = false;
             }
         }
@@ -547,7 +559,7 @@ impl FieldArg for Field {
 /// value (or the element, while a cheap clone of the document still shares it).
 fn set_field<F: FieldArg>(el: &mut Arc<Element>, stamp: Stamp, field: F) -> bool {
     let tag = field.field().tag();
-    let wins = match el.stamps.get(&tag) {
+    let wins = match el.stamps.get(tag) {
         None => true,
         Some(cur) if *cur < stamp => true,
         // Same stamp but a different value can only come from a misbehaving client
