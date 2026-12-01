@@ -179,10 +179,7 @@ pub async fn render_demo(canvas_id: String, count: u32) -> Result<String, JsValu
         let scene = Scene { camera: &s.camera, elements: &refs, overlay: &s.overlay, background: s.overlay.theme.background() };
         s.renderer.render(&scene);
         let st = s.renderer.stats();
-        let json = format!(
-            "{{\"backend\":\"{}\",\"cpu_ms\":{:.3},\"avg_cpu_ms\":{:.3},\"build_ms\":{:.3},\"frames\":{},\"elements\":{},\"draw_calls\":{},\"layers\":{},\"shapes\":{},\"path_tris\":{},\"texts\":{},\"retess\":{},\"reshaped\":{},\"ts\":{:.1}}}",
-            s.renderer.backend_name(), st.cpu_ms, st.avg_cpu_ms, st.build_ms, st.frames, st.elements, st.draw_calls, st.layers, st.shape_instances, st.path_triangles, st.text_items, st.retessellated, st.reshaped_text, ts
-        );
+        let json = st.to_json(s.renderer.backend_name(), ts, "");
         if let Some(w) = web_sys::window() {
             let _ = js_sys::Reflect::set(&w, &"__xtt_render_stats".into(), &json.into());
             if (s.animate || st.frames < 3)

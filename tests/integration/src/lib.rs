@@ -31,7 +31,12 @@ pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
+/// True when this test binary is an optimized build (`cargo test --release`). The server under
+/// test is then built with the same profile, so perf numbers measure an optimized server.
+pub const RELEASE: bool = !cfg!(debug_assertions);
+
 /// Builds the server once per test binary (cheap if already built) and returns its path.
+/// Uses the release profile when the tests themselves are release ([`RELEASE`]).
 pub fn server_bin() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
@@ -39,8 +44,12 @@ pub fn server_bin() -> PathBuf {
             return PathBuf::from(p);
         }
         let root = workspace_root();
+        let mut args = vec!["build", "-q", "-p", "xtt-server"];
+        if RELEASE {
+            args.push("--release");
+        }
         let status = std::process::Command::new(env!("CARGO"))
-            .args(["build", "-q", "-p", "xtt-server"])
+            .args(&args)
             .current_dir(&root)
             .status()
             .expect("cargo build -p xtt-server");
@@ -48,7 +57,7 @@ pub fn server_bin() -> PathBuf {
         let target = std::env::var("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| root.join("target"));
-        target.join("debug").join("xtt-server")
+        target.join(if RELEASE { "release" } else { "debug" }).join("xtt-server")
     })
     .clone()
 }
@@ -764,6 +773,81 @@ pub fn random_batch(c: &mut Client, rng: &mut Rng) -> Vec<Op> {
         ops.push(c.set(id, field));
     }
     ops
+}
+
+/// Element mix for [`seed_board`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedMix {
+    /// Rectangles, ellipses, diamonds, freehand strokes, text and stickies in rotation.
+    Mixed,
+    /// Text and stickies only, with longer strings (text-shaping heavy).
+    Text,
+}
+
+impl SeedMix {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "mixed" => Some(Self::Mixed),
+            "text" => Some(Self::Text),
+            _ => None,
+        }
+    }
+}
+
+/// Seed `n` elements over the protocol in 200-op batches, each acked before the next.
+///
+/// Layout (the e2e perf spec relies on it): cell `i` sits at world
+/// `((i % cols) * 130, (i / cols) * 90)` with `cols = ceil(sqrt(n))`, size 100×60. With
+/// [`SeedMix::Mixed`] the kind cycles rectangle, ellipse, diamond, freehand, text, sticky.
+pub async fn seed_board(c: &mut Client, n: usize, mix: SeedMix, verbose: bool) {
+    let kinds: &[ElementKind] = match mix {
+        SeedMix::Mixed => &[
+            ElementKind::Rectangle,
+            ElementKind::Ellipse,
+            ElementKind::Diamond,
+            ElementKind::Freehand,
+            ElementKind::Text,
+            ElementKind::Sticky,
+        ],
+        SeedMix::Text => &[ElementKind::Text, ElementKind::Sticky],
+    };
+    let cols = (n as f32).sqrt().ceil() as usize;
+    // Spread z keys with n_between: plain top-inserts hit the z-length cap after ~1.5k (BUG-4).
+    let zs = xtt_doc::zindex::n_between(c.doc.top_z(), None, n);
+    let mut batch = Vec::new();
+    for i in 0..n {
+        let (x, y) = ((i % cols) as f32 * 130.0, (i / cols) as f32 * 90.0);
+        let kind = kinds[i % kinds.len()];
+        let (_, mut op) = c.create(kind, x, y);
+        if let Op::Create { fields, .. } = &mut op {
+            fields.retain(|f| !matches!(f, Field::Z(_)));
+            fields.push(Field::Z(zs[i].clone()));
+            match kind {
+                ElementKind::Freehand => fields.push(Field::Points(
+                    (0..40).map(|k| Point { x: k as f32 * 2.5, y: (k as f32 * 0.4).sin() * 25.0 + 30.0 }).collect(),
+                )),
+                ElementKind::Text | ElementKind::Sticky => fields.push(Field::Text(match mix {
+                    SeedMix::Mixed => format!("item {i}"),
+                    SeedMix::Text => format!("item {i}: the quick brown fox jumps over the lazy dog"),
+                })),
+                _ => {}
+            }
+        }
+        c.doc.apply(&op);
+        batch.push(op);
+        if batch.len() == 200 {
+            let t = Instant::now();
+            c.send_ops(std::mem::take(&mut batch));
+            c.pump_until("seed ack", Duration::from_secs(60), |c| c.pending.is_empty()).await;
+            if verbose {
+                eprintln!("batch ending at {:5} acked in {:?}", i + 1, t.elapsed());
+            }
+        }
+    }
+    if !batch.is_empty() {
+        c.send_ops(batch);
+    }
+    c.pump_until("seed ack", Duration::from_secs(60), |c| c.pending.is_empty()).await;
 }
 
 pub fn percentile(sorted: &[Duration], p: f64) -> Duration {

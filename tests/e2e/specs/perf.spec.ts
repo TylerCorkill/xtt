@@ -1,57 +1,239 @@
-// Perf probe: 5k elements, pan for ~3 s, report rAF frame-time percentiles.
+// Perf probes: seed a board, run one interaction, report rAF frame-time percentiles plus
+// renderer stats (build_ms, re-tessellation and re-shape counts) from `window.__xtt_render_stats`,
+// which the app publishes when `localStorage['xtt:stats']` is set.
+//
 // Seeds through the Rust helper `target/debug/xtt-seed` (cargo build -p xtt-integration-tests).
-import { test, expect, openBoard } from './fixtures';
+// Seed layout (see `seed_board` in tests/integration/src/lib.rs): cell i at world
+// ((i % cols) * 130, (i / cols) * 90), 100×60, cols = ceil(sqrt(n)); kinds cycle
+// rectangle, ellipse, diamond, freehand, text, sticky ("mixed") or text, sticky ("text").
+//
+// Each probe prints one line `[project] <probe> frame p50=… p95=… …`. Only the pan probe has a
+// (soft) budget; the others record baselines for the perf pass.
+import { test, expect, openBoard, selectTool } from './fixtures';
+import type { Page, TestInfo } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const seedBin = process.env.XTT_SEED_BIN ?? path.resolve(__dirname, '../../../target/debug/xtt-seed');
 
-test('5k elements: pan frame times', async ({ alice, board, baseURL }, info) => {
+type Stats = {
+  backend: string;
+  build_ms: number;
+  frames: number;
+  elements: number;
+  total_build_ms: number;
+  total_cpu_ms: number;
+  total_retess: number;
+  total_reshaped: number;
+  camera: { x: number; y: number; zoom: number };
+  store_elements: number;
+  selected: number;
+};
+
+async function stats(page: Page): Promise<Stats> {
+  const s = await page.evaluate(() => (window as any).__xtt_render_stats as string | undefined);
+  expect(s, 'window.__xtt_render_stats (is the xtt:stats flag honoured?)').toBeTruthy();
+  return JSON.parse(s!);
+}
+
+/** Wait for a few animation frames so pending input is drained and rendered. */
+async function settle(page: Page, frames = 5) {
+  await page.evaluate((n) => new Promise<void>((done) => {
+    let i = 0;
+    const tick = () => (++i >= n ? done() : requestAnimationFrame(tick));
+    requestAnimationFrame(tick);
+  }), frames);
+}
+
+async function waitFor(page: Page, what: string, pred: (s: Stats) => boolean, timeout = 60_000) {
+  await expect.poll(async () => pred(await stats(page)), { message: what, timeout }).toBe(true);
+}
+
+/** Seed `n` elements, open the board with stats on, zoom to fit. Skips on software GPUs. */
+async function setup(page: Page, board: string, baseURL: string, info: TestInfo, n: number, mix: 'mixed' | 'text' = 'mixed') {
   test.skip(!fs.existsSync(seedBin), `seed helper not built (${seedBin}); cargo build -p xtt-integration-tests`);
-  test.setTimeout(120_000);
-  const ws = baseURL!.replace(/^http/, 'ws') + `/ws/${board}`;
-  execFileSync(seedBin, [ws, board, '5000'], { stdio: 'inherit' });
-  await openBoard(alice, board);
+  const ws = baseURL.replace(/^http/, 'ws') + `/ws/${board}`;
+  execFileSync(seedBin, [ws, board, String(n), mix], { stdio: 'inherit' });
+  await page.addInitScript(() => { try { localStorage.setItem('xtt:stats', '1'); } catch {} });
+  await openBoard(page, board);
   // Frame budgets are meaningless on a software rasterizer (headless Chromium's WebGL2 = SwiftShader).
-  const gpu = await alice.evaluate(() => {
+  const gpu = await page.evaluate(() => {
     const gl = document.createElement('canvas').getContext('webgl2');
     const ext = gl?.getExtension('WEBGL_debug_renderer_info');
     return String((ext && gl!.getParameter(ext.UNMASKED_RENDERER_WEBGL)) ?? gl?.getParameter(gl.RENDERER) ?? '');
   });
   test.skip(info.project.name === 'webgl2' && /swiftshader|llvmpipe|software/i.test(gpu), `software GPU (${gpu})`);
-  await alice.locator('[data-action="zoom-fit"]').click().catch(() => {});
-  const frames: number[] = await alice.evaluate(async () => {
-    const out: number[] = [];
+  await waitFor(page, `store holds ${n} elements`, (s) => s.store_elements >= n);
+  await page.locator('[data-action="zoom-fit"]').click();
+  await settle(page);
+}
+
+const cols = (n: number) => Math.ceil(Math.sqrt(n));
+/** World-space centre of seeded cell `i`. */
+const cellCenter = (i: number, n: number) => ({ x: (i % cols(n)) * 130 + 50, y: Math.floor(i / cols(n)) * 90 + 30 });
+
+/** World → page coordinates using the camera from the stats and the canvas offset. */
+async function toPage(page: Page, w: { x: number; y: number }) {
+  const { camera } = await stats(page);
+  const r = await page.locator('#board').boundingBox();
+  return { x: r!.x + (w.x - camera.x) * camera.zoom, y: r!.y + (w.y - camera.y) * camera.zoom };
+}
+
+/** Fails if a pointer at (x, y) would land on DOM chrome instead of the canvas. */
+async function expectCanvasAt(page: Page, x: number, y: number) {
+  const id = await page.evaluate(([px, py]) => document.elementFromPoint(px, py)?.id ?? '', [x, y]);
+  expect(id, `canvas should be under (${x.toFixed(0)}, ${y.toFixed(0)})`).toBe('board');
+}
+
+const pct = (a: number[], p: number) => {
+  if (!a.length) return NaN;
+  const s = [...a].sort((x, y) => x - y);
+  return s[Math.min(s.length - 1, Math.round((s.length - 1) * p))];
+};
+
+type ProbeResult = { frameP50: number; frameP95: number; report: string };
+
+/**
+ * Run `action` while sampling every rAF: frame deltas, and `build_ms` of each newly rendered
+ * frame. Totals (renders, re-tessellations, re-shapes, build ms) are diffed over the action.
+ */
+async function probe(page: Page, info: TestInfo, label: string, action: () => Promise<void>): Promise<ProbeResult> {
+  const before = await stats(page);
+  await page.evaluate(() => {
+    const p = { frames: [] as number[], builds: [] as number[], done: false };
+    (window as any).__probe = p;
     let last = performance.now();
-    let t0 = last;
-    await new Promise<void>((done) => {
-      const tick = (t: number) => {
-        out.push(t - last);
-        last = t;
-        if (t - t0 < 3000) requestAnimationFrame(tick); else done();
-      };
-      requestAnimationFrame(tick);
-    });
-    return out;
-  }).then(async (f) => f);
-  // Pan concurrently in a second pass so the renderer is actually dirty every frame.
-  const panFrames = await Promise.all([
-    alice.evaluate(async () => {
-      const out: number[] = []; let last = performance.now(); const t0 = last;
-      await new Promise<void>((done) => { const tick = (t: number) => { out.push(t - last); last = t; if (t - t0 < 3000) requestAnimationFrame(tick); else done(); }; requestAnimationFrame(tick); });
-      return out;
-    }),
-    (async () => {
+    let seen = -1;
+    const tick = (t: number) => {
+      p.frames.push(t - last);
+      last = t;
+      const raw = (window as any).__xtt_render_stats as string | undefined;
+      if (raw) {
+        const s = JSON.parse(raw);
+        if (s.frames !== seen) {
+          if (seen >= 0) p.builds.push(s.build_ms);
+          seen = s.frames;
+        }
+      }
+      if (!p.done) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  const t0 = Date.now();
+  await action();
+  const wall = Date.now() - t0;
+  await settle(page, 3);
+  const { frames, builds } = await page.evaluate(() => {
+    const p = (window as any).__probe;
+    p.done = true;
+    return { frames: p.frames.slice(1) as number[], builds: p.builds as number[] };
+  });
+  const after = await stats(page);
+  const renders = after.frames - before.frames;
+  const f = (x: number) => (Number.isFinite(x) ? x.toFixed(1) : '-');
+  const report =
+    `frame p50=${f(pct(frames, 0.5))}ms p95=${f(pct(frames, 0.95))}ms max=${f(pct(frames, 1))}ms frames=${frames.length} wall=${wall}ms; ` +
+    `build p50=${f(pct(builds, 0.5))}ms p95=${f(pct(builds, 0.95))}ms avg=${f((after.total_build_ms - before.total_build_ms) / Math.max(1, renders))}ms; ` +
+    `renders=${renders} retess=${after.total_retess - before.total_retess} reshaped=${after.total_reshaped - before.total_reshaped} ` +
+    `visible=${after.elements} backend=${after.backend}`;
+  console.log(`[${info.project.name}] ${label} ${report}`);
+  info.annotations.push({ type: 'perf', description: `${label}: ${report}` });
+  return { frameP50: pct(frames, 0.5), frameP95: pct(frames, 0.95), report };
+}
+
+test.describe('perf', () => {
+  test.setTimeout(180_000);
+
+  test('5k elements: pan frame times', async ({ alice, board, baseURL }, info) => {
+    await setup(alice, board, baseURL!, info, 5000);
+    const idle = await probe(alice, info, '5k idle', () => alice.waitForTimeout(1000));
+    const pan = await probe(alice, info, '5k pan', async () => {
       await alice.mouse.move(640, 400);
-      for (let i = 0; i < 90; i++) await alice.mouse.wheel(i % 2 ? 15 : -15, 10);
-    })(),
-  ]).then(([f]) => f);
-  const pct = (a: number[], p: number) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.round((s.length - 1) * p))]; };
-  const report = `idle p50=${pct(frames, 0.5).toFixed(1)}ms; pan p50=${pct(panFrames, 0.5).toFixed(1)}ms p95=${pct(panFrames, 0.95).toFixed(1)}ms frames=${panFrames.length}`;
-  console.log(`[${info.project.name}] 5k ${report}`);
-  info.annotations.push({ type: 'perf', description: report });
-  // Target 60 fps on WebGPU (p95 < 16.7ms + jitter), 30 fps on WebGL2. Headless timing is noisy → soft.
-  const budget = info.project.name === 'webgpu' ? 20 : 34;
-  expect.soft(pct(panFrames, 0.95), `p95 pan frame time (budget ${budget}ms)`).toBeLessThan(budget);
+      // Sweep right/down and back so the content stays in view (and dirty) the whole time.
+      for (let i = 0; i < 90; i++) await alice.mouse.wheel(i < 45 ? 6 : -6, i < 45 ? 4 : -4);
+    });
+    info.annotations.push({ type: 'perf', description: `idle p50=${idle.frameP50.toFixed(1)}ms` });
+    // Target 60 fps on WebGPU (p95 < 16.7ms + jitter), 30 fps on WebGL2. Headless timing is noisy → soft.
+    const budget = info.project.name === 'webgpu' ? 20 : 34;
+    expect.soft(pan.frameP95, `p95 pan frame time (budget ${budget}ms)`).toBeLessThan(budget);
+  });
+
+  test('5k elements: freehand stroke of ~3k points', async ({ alice, board, baseURL }, info) => {
+    await setup(alice, board, baseURL!, info, 5000);
+    await selectTool(alice, 'pen');
+    const r = (await alice.locator('#board').boundingBox())!;
+    const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+    // Lissajous path, ~4 px between samples so no point is dropped as a duplicate.
+    const at = (i: number) => ({ x: cx + 300 * Math.sin(i * 0.01), y: cy + 200 * Math.sin(i * 0.013) });
+    for (const p of [at(0), { x: cx - 300, y: cy - 200 }, { x: cx + 300, y: cy + 200 }]) await expectCanvasAt(alice, p.x, p.y);
+    await probe(alice, info, 'freehand 3k pts', async () => {
+      await alice.mouse.move(at(0).x, at(0).y);
+      await alice.mouse.down();
+      for (let i = 1; i <= 3000; i++) await alice.mouse.move(at(i).x, at(i).y);
+      await alice.mouse.up();
+    });
+    await waitFor(alice, 'stroke committed', (s) => s.store_elements === 5001);
+  });
+
+  test('1k selection: drag', async ({ alice, board, baseURL }, info) => {
+    const n = 1000;
+    await setup(alice, board, baseURL!, info, n);
+    await selectTool(alice, 'select');
+    await alice.keyboard.press('ControlOrMeta+a');
+    await waitFor(alice, `all ${n} selected`, (s) => s.selected === n);
+    // Grab the sticky (always filled, so hit anywhere inside) nearest the middle of the grid.
+    const mid = Math.floor(cols(n) / 2) * cols(n) + Math.floor(cols(n) / 2);
+    let i = mid;
+    while (i % 6 !== 5) i++;
+    const start = await toPage(alice, cellCenter(i, n));
+    await expectCanvasAt(alice, start.x, start.y);
+    await probe(alice, info, 'drag 1k selection', async () => {
+      await alice.mouse.move(start.x, start.y);
+      await alice.mouse.down();
+      for (let k = 1; k <= 120; k++) await alice.mouse.move(start.x + k * 2, start.y + k);
+      await alice.mouse.up();
+    });
+    const s = await stats(alice);
+    expect(s.selected, 'selection kept after drag').toBe(n);
+  });
+
+  test('5k elements: marquee select', async ({ alice, board, baseURL }, info) => {
+    const n = 5000;
+    await setup(alice, board, baseURL!, info, n);
+    await alice.locator('[data-action="zoom-out"]').click();
+    await settle(alice);
+    await selectTool(alice, 'select');
+    const rows = Math.ceil(n / cols(n));
+    // Start bottom-right, clear of the content by more than the hit-test tolerance (screen px,
+    // so large in world units at 10 % zoom); otherwise the press grabs an element and moves it.
+    const m = 200;
+    const a = await toPage(alice, { x: (cols(n) - 1) * 130 + 100 + m, y: (rows - 1) * 90 + 60 + m });
+    const b = await toPage(alice, { x: -m, y: -m });
+    await expectCanvasAt(alice, a.x, a.y);
+    await probe(alice, info, 'marquee 5k', async () => {
+      await alice.mouse.move(a.x, a.y);
+      await alice.mouse.down();
+      const steps = 120;
+      for (let k = 1; k <= steps; k++) await alice.mouse.move(a.x + ((b.x - a.x) * k) / steps, a.y + ((b.y - a.y) * k) / steps);
+      await alice.mouse.up();
+    });
+    await waitFor(alice, `marquee selected all ${n}`, (s) => s.selected === n, 10_000);
+  });
+
+  test('5k text elements: zoom', async ({ alice, board, baseURL }, info) => {
+    await setup(alice, board, baseURL!, info, 5000, 'text');
+    const r = (await alice.locator('#board').boundingBox())!;
+    const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+    await expectCanvasAt(alice, cx, cy);
+    await alice.mouse.move(cx, cy);
+    await probe(alice, info, 'zoom text 5k', async () => {
+      await alice.keyboard.down('Control');
+      // In towards readable text and back out again: each step is ×1.105 (tools::wheel
+      // zooms by exp(-dy * 0.01)), so 40 steps go from the ~10 % fit to ~550 % and back.
+      for (let i = 0; i < 40; i++) await alice.mouse.wheel(0, -10);
+      for (let i = 0; i < 40; i++) await alice.mouse.wheel(0, 10);
+      await alice.keyboard.up('Control');
+    });
+  });
 });

@@ -16,6 +16,7 @@ Announcements, contract changes, requests to other roles. Newest at top.
   eraser preview, undo/redo, zoom buttons/ctrl+wheel/fit, context menu, grid, tool lock, dark theme, export
   download, second client sees shapes live + remote cursor + avatar label.
 - Debug: `localStorage['xtt:debug']=1` logs queued app events to the console.
+- Stats: `localStorage['xtt:stats']=1` (or `xtt:debug`) publishes renderer stats, camera, store size and selection size as `window.__xtt_render_stats` (JSON string) after each rendered frame. The e2e perf probes read it.
 - **Eng 3 request**: Text elements wrap at `transform.w`; DOM vs glyphon metrics differ so I pad measured width ×1.15.
   Consider not wrapping `Text` (only explicit newlines) so this slack can go.
 

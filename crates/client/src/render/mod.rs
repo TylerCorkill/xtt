@@ -99,6 +99,40 @@ pub struct RenderStats {
     pub retessellated: u32,
     /// Text buffers re-shaped this frame.
     pub reshaped_text: u32,
+    /// Running totals since the renderer was created, so a probe that samples less often than
+    /// once per rendered frame can still diff them over an interval.
+    pub total_build_ms: f64,
+    pub total_cpu_ms: f64,
+    pub total_retessellated: u64,
+    pub total_reshaped_text: u64,
+}
+
+impl RenderStats {
+    /// JSON object published as `window.__xtt_render_stats` (debug only; read by e2e perf probes).
+    /// `extra` is appended verbatim as more `"key":value` members (without a leading comma).
+    pub fn to_json(&self, backend: &str, ts: f64, extra: &str) -> String {
+        let s = self;
+        format!(
+            "{{\"backend\":\"{backend}\",\"cpu_ms\":{:.3},\"avg_cpu_ms\":{:.3},\"build_ms\":{:.3},\"frames\":{},\"elements\":{},\"draw_calls\":{},\"layers\":{},\"shapes\":{},\"path_tris\":{},\"texts\":{},\"retess\":{},\"reshaped\":{},\"total_build_ms\":{:.3},\"total_cpu_ms\":{:.3},\"total_retess\":{},\"total_reshaped\":{},\"ts\":{ts:.1}{}{extra}}}",
+            s.cpu_ms,
+            s.avg_cpu_ms,
+            s.build_ms,
+            s.frames,
+            s.elements,
+            s.draw_calls,
+            s.layers,
+            s.shape_instances,
+            s.path_triangles,
+            s.text_items,
+            s.retessellated,
+            s.reshaped_text,
+            s.total_build_ms,
+            s.total_cpu_ms,
+            s.total_retessellated,
+            s.total_reshaped_text,
+            if extra.is_empty() { "" } else { "," },
+        )
+    }
 }
 
 /// Future returned by PNG export. It owns everything it needs (does not borrow the renderer).
@@ -220,5 +254,19 @@ mod tests {
         let r = content_bounds(&[&a, &b], 5.0).unwrap();
         assert!(r.x < -5.0 && r.x + r.w > 115.0);
         assert!(content_bounds(&[], 1.0).is_none());
+    }
+
+    #[test]
+    fn stats_json_parses() {
+        let s = RenderStats { build_ms: 1.5, frames: 3, total_retessellated: 7, total_reshaped_text: 2, ..Default::default() };
+        let plain: serde_json::Value = serde_json::from_str(&s.to_json("webgpu", 12.0, "")).unwrap();
+        assert_eq!(plain["backend"], "webgpu");
+        assert_eq!(plain["frames"], 3);
+        assert_eq!(plain["total_retess"], 7);
+        let extra: serde_json::Value =
+            serde_json::from_str(&s.to_json("webgl2", 0.0, "\"camera\":{\"x\":1,\"y\":2,\"zoom\":0.5},\"selected\":4")).unwrap();
+        assert_eq!(extra["camera"]["zoom"], 0.5);
+        assert_eq!(extra["selected"], 4);
+        assert_eq!(extra["total_reshaped"], 2);
     }
 }
