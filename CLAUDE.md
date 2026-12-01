@@ -24,7 +24,12 @@ make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu 
   - `XTT_DB` (default `./xtt.db`)
   - `XTT_WEB_DIR` (default `web`)
   - `XTT_PUBLIC_ORIGIN` (default unset; e.g. `https://xtt.me`). When set, `host.rs` redirects/refuses other hosts and checks WebSocket `Origin`; `/healthz` is exempt.
+  - `XTT_SECRET_KEY` (base64, 32 bytes; default unset). Encrypts the OAuth state cookie and TOTP secrets. Required once any sign-in method is on.
+  - `XTT_AUTH_BASE_URL` (default: `XTT_PUBLIC_ORIGIN`). Where OAuth redirect URIs point.
+  - `XTT_DEV_LOGIN=1` (default off). Enables `POST /auth/dev {name}` for tests/e2e. Startup refuses it when the public origin is https.
+  - `XTT_ALLOW_SIGNUP` (default `1`). `0` disables account creation: unknown identities are refused (403 `signup_disabled`), existing users still sign in. On Fly, set it in `fly.toml` `[env]` or with `fly secrets set XTT_ALLOW_SIGNUP=0` (either restarts the machine).
   - Tuning knobs are in `crates/server/src/config.rs`.
+- Accounts live in `crates/server/src/accounts/` (`db.rs` queries the pool directly, `session.rs` has the `xtt_session` cookie and `MaybeUser`/`RequireUser` extractors, `routes.rs` the `/api/me`, `/api/auth/config`, `/auth/*` routes). Non-GET `/api/*` and `/auth/*` requests need a matching `Origin` (`host::csrf_ok`).
 - In a git worktree, another checkout's server may already hold port 8080. Run with `XTT_ADDR=127.0.0.1:8081 cargo run -p xtt-server`. Each server serves its own checkout's `web/`.
 - `app.rs`, `ui/dom.rs` and `render/web.rs` compile only for wasm32. Native `cargo test`/`clippy` don't check them, so run the wasm clippy (part of `make lint`) after touching them.
 

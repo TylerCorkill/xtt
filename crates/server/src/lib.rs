@@ -15,6 +15,7 @@
 //! # Ok(()) }
 //! ```
 
+pub mod accounts;
 pub mod board;
 pub mod config;
 pub mod host;
@@ -83,6 +84,7 @@ impl AppState {
 
 /// Open the DB and build the router + shared state.
 pub async fn build_app(config: Config) -> anyhow::Result<(Router, AppState)> {
+    config.validate()?;
     let config = Arc::new(config);
     let store = Store::open(&config.db_path).await?;
     let registry = Registry::new(config.clone(), store.clone());
