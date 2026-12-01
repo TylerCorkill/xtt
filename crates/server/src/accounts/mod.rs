@@ -8,10 +8,15 @@
 //! * `session` — the `xtt_session` cookie, sliding expiry, and the `MaybeUser` /
 //!   `RequireUser` extractors.
 //! * `routes` — `/api/me`, `/api/auth/config`, `/auth/logout`, `/auth/dev`.
+//! * `oauth` — `/auth/{provider}/start|callback` and unlinking; `providers` — the GitHub,
+//!   Google and Apple halves of it; `crypto` — sealing with `XTT_SECRET_KEY`.
 //!
 //! `XTT_ALLOW_SIGNUP=0` closes account creation: a sign-in whose identity isn't already
 //! linked to a user is refused, while existing users keep signing in.
 
+pub mod crypto;
 pub mod db;
+pub mod oauth;
+pub mod providers;
 pub mod routes;
 pub mod session;

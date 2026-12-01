@@ -91,6 +91,108 @@ pub async fn sign_in_identity(
     Ok(SignIn::Created(id))
 }
 
+/// Outcome of linking an identity to a signed-in user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Linked,
+    /// Already linked to this same user; nothing changed.
+    AlreadyYours,
+    /// The identity belongs to another user.
+    OwnedByOther,
+    /// The user already has a different identity at this provider.
+    ProviderTaken,
+}
+
+/// Attach `(provider, subject)` to `user_id`. Never moves an identity between users.
+pub async fn link_identity(
+    pool: &SqlitePool,
+    user_id: i64,
+    provider: &str,
+    subject: &str,
+    email: Option<&str>,
+) -> sqlx::Result<Link> {
+    match identity_user(pool, provider, subject).await? {
+        Some(owner) if owner == user_id => return Ok(Link::AlreadyYours),
+        Some(_) => return Ok(Link::OwnedByOther),
+        None => {}
+    }
+    let taken = sqlx::query("SELECT 1 FROM identities WHERE user_id = ? AND provider = ?")
+        .bind(user_id)
+        .bind(provider)
+        .fetch_optional(pool)
+        .await?
+        .is_some();
+    if taken {
+        return Ok(Link::ProviderTaken);
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO identities (provider, subject, user_id, email) VALUES (?, ?, ?, ?)
+         ON CONFLICT (provider, subject) DO NOTHING",
+    )
+    .bind(provider)
+    .bind(subject)
+    .bind(user_id)
+    .bind(email)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if inserted == 1 {
+        return Ok(Link::Linked);
+    }
+    // Lost a race with another sign-in of the same identity.
+    Ok(match identity_user(pool, provider, subject).await? {
+        Some(owner) if owner == user_id => Link::AlreadyYours,
+        _ => Link::OwnedByOther,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unlink {
+    Removed,
+    NotLinked,
+    /// Refused: it's the user's only identity, and removing it would lock them out.
+    LastIdentity,
+}
+
+/// Remove the user's identity at `provider`, unless it's their last one.
+pub async fn unlink_identity(
+    pool: &SqlitePool,
+    user_id: i64,
+    provider: &str,
+) -> sqlx::Result<Unlink> {
+    // One statement, so two concurrent unlinks can't remove both of the last two.
+    let removed = sqlx::query(
+        "DELETE FROM identities WHERE user_id = ? AND provider = ?
+         AND (SELECT COUNT(*) FROM identities WHERE user_id = ?) > 1",
+    )
+    .bind(user_id)
+    .bind(provider)
+    .bind(user_id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if removed > 0 {
+        return Ok(Unlink::Removed);
+    }
+    let linked = sqlx::query("SELECT 1 FROM identities WHERE user_id = ? AND provider = ?")
+        .bind(user_id)
+        .bind(provider)
+        .fetch_optional(pool)
+        .await?
+        .is_some();
+    Ok(if linked {
+        Unlink::LastIdentity
+    } else {
+        Unlink::NotLinked
+    })
+}
+
+/// Whether signing in as this user needs a TOTP code after the first factor.
+// TODO(#23): read the user's TOTP enrollment once it exists.
+pub async fn totp_enabled(_pool: &SqlitePool, _user_id: i64) -> sqlx::Result<bool> {
+    Ok(false)
+}
+
 pub async fn identities(pool: &SqlitePool, user_id: i64) -> sqlx::Result<Vec<Identity>> {
     let rows = sqlx::query(
         "SELECT provider, email FROM identities WHERE user_id = ? ORDER BY provider, subject",
@@ -237,6 +339,74 @@ mod tests {
             .unwrap();
         assert_eq!(n, 1);
         assert_eq!(identities(pool, id).await.unwrap()[0].provider, "dev");
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn link_and_unlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).await.unwrap();
+        let pool = store.pool();
+        let SignIn::Created(ann) = sign_in_identity(pool, "dev", "ann", "Ann", None, true, 1)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let SignIn::Created(bob) = sign_in_identity(pool, "google", "g-bob", "Bob", None, true, 1)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+
+        // Can't unlink the only identity.
+        assert_eq!(
+            unlink_identity(pool, ann, "dev").await.unwrap(),
+            Unlink::LastIdentity
+        );
+        assert_eq!(
+            link_identity(pool, ann, "google", "g-bob", None)
+                .await
+                .unwrap(),
+            Link::OwnedByOther
+        );
+        assert_eq!(
+            link_identity(pool, ann, "google", "g-ann", Some("a@x"))
+                .await
+                .unwrap(),
+            Link::Linked
+        );
+        assert_eq!(
+            link_identity(pool, ann, "google", "g-ann", None)
+                .await
+                .unwrap(),
+            Link::AlreadyYours
+        );
+        assert_eq!(
+            link_identity(pool, ann, "google", "g-ann-2", None)
+                .await
+                .unwrap(),
+            Link::ProviderTaken
+        );
+        assert_eq!(
+            identity_user(pool, "google", "g-bob").await.unwrap(),
+            Some(bob)
+        );
+
+        assert_eq!(
+            unlink_identity(pool, ann, "github").await.unwrap(),
+            Unlink::NotLinked
+        );
+        assert_eq!(
+            unlink_identity(pool, ann, "dev").await.unwrap(),
+            Unlink::Removed
+        );
+        assert_eq!(
+            unlink_identity(pool, ann, "google").await.unwrap(),
+            Unlink::LastIdentity
+        );
+        assert_eq!(identities(pool, ann).await.unwrap().len(), 1);
         store.close().await;
     }
 

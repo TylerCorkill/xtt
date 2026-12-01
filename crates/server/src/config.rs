@@ -62,6 +62,92 @@ pub struct Config {
     /// `XTT_ALLOW_SIGNUP` (default on): whether signing in with an identity the server hasn't
     /// seen creates a new account. When off, existing accounts can still sign in.
     pub allow_signup: bool,
+    /// `XTT_GITHUB_CLIENT_ID` / `XTT_GITHUB_CLIENT_SECRET`: sign in with GitHub.
+    pub github: Option<GithubConfig>,
+    /// `XTT_GOOGLE_CLIENT_ID` / `XTT_GOOGLE_CLIENT_SECRET`: sign in with Google.
+    pub google: Option<OidcConfig>,
+    /// `XTT_APPLE_CLIENT_ID` / `_TEAM_ID` / `_KEY_ID` / `_KEY_PATH`: sign in with Apple.
+    pub apple: Option<AppleConfig>,
+}
+
+/// A string kept out of `Debug` output (client secrets, private keys).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// A GitHub OAuth app. The URLs default to github.com and are overridable for tests.
+#[derive(Clone, Debug)]
+pub struct GithubConfig {
+    pub client_id: String,
+    pub client_secret: Secret,
+    pub auth_url: String,
+    pub token_url: String,
+    /// REST API base (`/user`, `/user/emails`).
+    pub api_url: String,
+}
+
+impl GithubConfig {
+    pub fn new(client_id: String, client_secret: String) -> Self {
+        Self {
+            client_id,
+            client_secret: Secret(client_secret),
+            auth_url: "https://github.com/login/oauth/authorize".into(),
+            token_url: "https://github.com/login/oauth/access_token".into(),
+            api_url: "https://api.github.com".into(),
+        }
+    }
+}
+
+/// An OpenID Connect client: Google, or Apple's endpoints (whose secret is built per
+/// request; see `AppleConfig`). The URLs are overridable so tests can point at a mock.
+#[derive(Clone, Debug)]
+pub struct OidcConfig {
+    pub client_id: String,
+    pub client_secret: Secret,
+    pub issuer: String,
+    pub auth_url: String,
+    pub token_url: String,
+    pub jwks_url: String,
+}
+
+impl OidcConfig {
+    pub fn google(client_id: String, client_secret: String) -> Self {
+        Self {
+            client_id,
+            client_secret: Secret(client_secret),
+            issuer: "https://accounts.google.com".into(),
+            auth_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+            token_url: "https://oauth2.googleapis.com/token".into(),
+            jwks_url: "https://www.googleapis.com/oauth2/v3/certs".into(),
+        }
+    }
+
+    /// Apple's endpoints; `client_secret` is unused (it's a JWT signed per request).
+    pub fn apple(client_id: String) -> Self {
+        Self {
+            client_id,
+            client_secret: Secret::default(),
+            issuer: "https://appleid.apple.com".into(),
+            auth_url: "https://appleid.apple.com/auth/authorize".into(),
+            token_url: "https://appleid.apple.com/auth/token".into(),
+            jwks_url: "https://appleid.apple.com/auth/keys".into(),
+        }
+    }
+}
+
+/// Sign in with Apple. `oidc.client_id` is the Services ID; the client secret is an ES256
+/// JWT signed per request with the `.p8` key (`key_pem`, read from `XTT_APPLE_KEY_PATH`).
+#[derive(Clone, Debug)]
+pub struct AppleConfig {
+    pub oidc: OidcConfig,
+    pub team_id: String,
+    pub key_id: String,
+    pub key_pem: Secret,
 }
 
 impl Default for Config {
@@ -90,6 +176,9 @@ impl Default for Config {
             auth_base_url: None,
             dev_login: false,
             allow_signup: true,
+            github: None,
+            google: None,
+            apple: None,
         }
     }
 }
@@ -148,22 +237,59 @@ impl Config {
         if let Some(v) = env_bool("XTT_ALLOW_SIGNUP")? {
             c.allow_signup = v;
         }
+        if let Some([id, secret]) = env_group(["XTT_GITHUB_CLIENT_ID", "XTT_GITHUB_CLIENT_SECRET"])?
+        {
+            c.github = Some(GithubConfig::new(id, secret));
+        }
+        if let Some([id, secret]) = env_group(["XTT_GOOGLE_CLIENT_ID", "XTT_GOOGLE_CLIENT_SECRET"])?
+        {
+            c.google = Some(OidcConfig::google(id, secret));
+        }
+        if let Some([id, team_id, key_id, key_path]) = env_group([
+            "XTT_APPLE_CLIENT_ID",
+            "XTT_APPLE_TEAM_ID",
+            "XTT_APPLE_KEY_ID",
+            "XTT_APPLE_KEY_PATH",
+        ])? {
+            let key_pem = std::fs::read_to_string(&key_path)
+                .map_err(|e| anyhow::anyhow!("XTT_APPLE_KEY_PATH={key_path}: {e}"))?;
+            c.apple = Some(AppleConfig {
+                oidc: OidcConfig::apple(id),
+                team_id,
+                key_id,
+                key_pem: Secret(key_pem),
+            });
+        }
         c.validate()?;
         Ok(c)
     }
 
     /// Refuse combinations that are unsafe to run with. `build_app` calls this too.
     pub fn validate(&self) -> anyhow::Result<()> {
-        if self.dev_login {
-            if self
+        if self.dev_login
+            && self
                 .public_origin
                 .as_ref()
                 .is_some_and(PublicOrigin::is_https)
-            {
-                anyhow::bail!("XTT_DEV_LOGIN is refused when XTT_PUBLIC_ORIGIN is https");
-            }
-            if self.secret_key.is_none() {
-                anyhow::bail!("XTT_SECRET_KEY is required when a sign-in method is enabled");
+        {
+            anyhow::bail!("XTT_DEV_LOGIN is refused when XTT_PUBLIC_ORIGIN is https");
+        }
+        let any_provider = self.github.is_some() || self.google.is_some() || self.apple.is_some();
+        if (self.dev_login || any_provider) && self.secret_key.is_none() {
+            anyhow::bail!("XTT_SECRET_KEY is required when a sign-in method is enabled");
+        }
+        if any_provider && self.auth_base_url().is_none() {
+            anyhow::bail!(
+                "XTT_AUTH_BASE_URL (or XTT_PUBLIC_ORIGIN) is required when an SSO provider is enabled"
+            );
+        }
+        if let Some(apple) = &self.apple {
+            crate::accounts::providers::apple_signing_key(apple)
+                .map_err(|e| anyhow::anyhow!("XTT_APPLE_KEY_PATH: not an EC private key: {e}"))?;
+            if !self.auth_base_url().is_some_and(PublicOrigin::is_https) {
+                tracing::warn!(
+                    "Sign in with Apple needs an https XTT_AUTH_BASE_URL on a real domain"
+                );
             }
         }
         Ok(())
@@ -177,6 +303,15 @@ impl Config {
     /// Sign-in methods that are on, by provider name (as stored in `identities.provider`).
     pub fn enabled_providers(&self) -> Vec<&'static str> {
         let mut v = Vec::new();
+        if self.github.is_some() {
+            v.push("github");
+        }
+        if self.google.is_some() {
+            v.push("google");
+        }
+        if self.apple.is_some() {
+            v.push("apple");
+        }
         if self.dev_login {
             v.push("dev");
         }
@@ -215,6 +350,31 @@ fn env_num(key: &str) -> anyhow::Result<Option<u64>> {
 
 fn env_nonempty(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// All of `keys` (each non-empty), or none of them. A partial set is a startup error, so a
+/// typo doesn't silently leave a provider off.
+fn env_group<const N: usize>(keys: [&str; N]) -> anyhow::Result<Option<[String; N]>> {
+    group(keys, keys.map(env_nonempty))
+}
+
+fn group<const N: usize>(
+    keys: [&str; N],
+    vals: [Option<String>; N],
+) -> anyhow::Result<Option<[String; N]>> {
+    if vals.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    if let Some(i) = vals.iter().position(Option::is_none) {
+        let set: Vec<&str> = keys
+            .iter()
+            .zip(&vals)
+            .filter(|(_, v)| v.is_some())
+            .map(|(k, _)| *k)
+            .collect();
+        anyhow::bail!("{} is required when {} is set", keys[i], set.join(", "));
+    }
+    Ok(Some(vals.map(Option::unwrap_or_default)))
 }
 
 fn env_bool(key: &str) -> anyhow::Result<Option<bool>> {
@@ -256,6 +416,41 @@ mod tests {
         assert!(c.validate().is_ok());
         c.public_origin = Some(PublicOrigin::parse("https://xtt.me").unwrap());
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn providers_need_a_key_and_a_base_url() {
+        let mut c = Config {
+            google: Some(OidcConfig::google("id".into(), "secret".into())),
+            ..Default::default()
+        };
+        assert!(c.validate().is_err());
+        c.secret_key = Some([0; 32]);
+        assert!(c.validate().is_err());
+        c.auth_base_url = Some(PublicOrigin::parse("http://127.0.0.1:8080").unwrap());
+        assert!(c.validate().is_ok());
+        assert_eq!(c.enabled_providers(), ["google"]);
+        c.github = Some(GithubConfig::new("id".into(), "secret".into()));
+        c.dev_login = true;
+        assert_eq!(c.enabled_providers(), ["github", "google", "dev"]);
+    }
+
+    #[test]
+    fn provider_vars_are_all_or_nothing() {
+        let k = ["A", "B"];
+        assert!(group(k, [None, None]).unwrap().is_none());
+        assert_eq!(
+            group(k, [Some("a".into()), Some("b".into())]).unwrap(),
+            Some(["a".to_string(), "b".to_string()])
+        );
+        let e = group(k, [Some("a".into()), None]).unwrap_err().to_string();
+        assert_eq!(e, "B is required when A is set");
+    }
+
+    #[test]
+    fn secrets_are_redacted_in_debug() {
+        let g = GithubConfig::new("id".into(), "hunter2".into());
+        assert!(!format!("{g:?}").contains("hunter2"));
     }
 
     #[test]
