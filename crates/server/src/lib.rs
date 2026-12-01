@@ -16,6 +16,7 @@
 //! ```
 
 pub mod accounts;
+pub mod acl;
 pub mod board;
 pub mod config;
 pub mod host;

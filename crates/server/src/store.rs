@@ -14,6 +14,7 @@
 //! an encoded `Document` per snapshot, tagged with its storage `format`); `load` returns them
 //! undecoded.
 
+use crate::acl::{Acl, UserId, Visibility};
 use crate::legacy::SNAPSHOT_FORMAT;
 use anyhow::Context;
 use axum::body::Bytes;
@@ -64,6 +65,21 @@ const SCHEMA: &[&str] = &[
         last_seen INTEGER NOT NULL
     )",
     "CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)",
+    // Board ownership (see `acl.rs`). No row: unowned and public.
+    "CREATE TABLE IF NOT EXISTS boards (
+        board_id TEXT PRIMARY KEY,
+        owner_id INTEGER NOT NULL REFERENCES users(id),
+        visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'public')),
+        created_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS boards_owner ON boards(owner_id)",
+    "CREATE TABLE IF NOT EXISTS board_members (
+        board_id TEXT NOT NULL REFERENCES boards(board_id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY (board_id, user_id)
+    )",
+    "CREATE INDEX IF NOT EXISTS board_members_user ON board_members(user_id)",
 ];
 
 /// Databases created before snapshot formats existed lack the column; their rows are format 1.
@@ -90,6 +106,8 @@ pub struct Loaded {
     pub ops: Vec<(u64, Bytes)>,
     /// Storage format of `snapshot` (see `legacy.rs`); meaningless without one.
     pub snapshot_format: i64,
+    /// Owner, visibility and members; None for an unowned (public) board.
+    pub acl: Option<Acl>,
 }
 
 enum OpCmd {
@@ -100,6 +118,14 @@ enum OpCmd {
         durable: Arc<watch::Sender<u64>>,
         /// Byte budget held until the row is committed.
         _permit: OwnedSemaphorePermit,
+    },
+    /// Record `owner` as the board's owner (private) unless it already has one. `done`
+    /// gets whether this claim was recorded.
+    ClaimBoard {
+        board: Arc<str>,
+        owner: UserId,
+        created_at: i64,
+        done: oneshot::Sender<bool>,
     },
     Flush(oneshot::Sender<()>),
 }
@@ -222,8 +248,47 @@ impl Store {
         }
     }
 
-    /// Read a board's latest snapshot and retained ops, undecoded.
+    /// Queue a claim of `board` for `owner` on the op writer. The receiver resolves to
+    /// true once the `boards` row is committed, false if it wasn't written (failure, or
+    /// the board already had an owner).
+    pub async fn claim_board(&self, board: Arc<str>, owner: UserId, created_at: i64) -> oneshot::Receiver<bool> {
+        let (done, rx) = oneshot::channel();
+        let cmd = OpCmd::ClaimBoard {
+            board,
+            owner,
+            created_at,
+            done,
+        };
+        if self.ops_tx.send(cmd).await.is_err() {
+            tracing::error!("store writer gone; claim dropped");
+        }
+        rx
+    }
+
+    /// A board's ACL (None: unowned).
+    pub async fn board_acl(&self, board: &str) -> sqlx::Result<Option<Acl>> {
+        let Some(row) = sqlx::query("SELECT owner_id, visibility FROM boards WHERE board_id = ?")
+            .bind(board)
+            .fetch_optional(&self.pool)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let members: Vec<i64> = sqlx::query_scalar("SELECT user_id FROM board_members WHERE board_id = ?")
+            .bind(board)
+            .fetch_all(&self.pool)
+            .await?;
+        let visibility: String = row.try_get(1)?;
+        Ok(Some(Acl {
+            owner: row.try_get(0)?,
+            visibility: Visibility::parse(&visibility),
+            members: members.into_iter().collect(),
+        }))
+    }
+
+    /// Read a board's ACL, latest snapshot and retained ops (undecoded).
     pub async fn load(&self, board: &str) -> anyhow::Result<Loaded> {
+        let acl = self.board_acl(board).await?;
         let snap = sqlx::query(
             "SELECT seq, bytes, format FROM snapshots WHERE board_id = ? ORDER BY seq DESC LIMIT 1",
         )
@@ -254,6 +319,7 @@ impl Store {
             snapshot,
             ops,
             snapshot_format,
+            acl,
         })
     }
 
@@ -298,9 +364,16 @@ async fn op_writer(pool: SqlitePool, mut rx: mpsc::Receiver<OpCmd>) {
     while rx.recv_many(&mut buf, MAX_GROUP).await > 0 {
         let mut flushes = Vec::new();
         let mut writes = Vec::new();
+        let mut claims = Vec::new();
         for cmd in buf.drain(..) {
             match cmd {
                 OpCmd::Flush(tx) => flushes.push(tx),
+                OpCmd::ClaimBoard {
+                    board,
+                    owner,
+                    created_at,
+                    done,
+                } => claims.push((board, owner, created_at, done)),
                 OpCmd::Append {
                     board,
                     seq,
@@ -329,10 +402,43 @@ async fn op_writer(pool: SqlitePool, mut rx: mpsc::Receiver<OpCmd>) {
                 });
             }
         }
+        // A claim happens at seq 0, before the board has any ops, so it needn't be ordered
+        // against the appends in this group.
+        for (board, owner, created_at, done) in claims {
+            let _ = done.send(claim(&pool, &board, owner, created_at).await);
+        }
         for f in flushes {
             let _ = f.send(());
         }
     }
+}
+
+/// `INSERT OR IGNORE` the board's owner row, retrying a busy DB. True if it was inserted.
+async fn claim(pool: &SqlitePool, board: &str, owner: UserId, created_at: i64) -> bool {
+    for attempt in 0..3 {
+        let r = sqlx::query(
+            "INSERT OR IGNORE INTO boards (board_id, owner_id, visibility, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(board)
+        .bind(owner)
+        .bind(Visibility::Private.as_str())
+        .bind(created_at)
+        .execute(pool)
+        .await;
+        match r {
+            Ok(r) if r.rows_affected() == 1 => return true,
+            Ok(_) => {
+                tracing::error!(board_id = board, "claim ignored: board already has an owner");
+                return false;
+            }
+            Err(e) if attempt < 2 => {
+                tracing::warn!(error = %e, attempt, "sqlite board claim failed; retrying");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) => tracing::error!(error = %e, "sqlite board claim failed"),
+        }
+    }
+    false
 }
 
 type AppendRow = (Arc<str>, u64, Bytes, Arc<watch::Sender<u64>>, OwnedSemaphorePermit);

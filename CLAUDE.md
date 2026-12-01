@@ -30,6 +30,7 @@ make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu 
   - `XTT_ALLOW_SIGNUP` (default `1`). `0` disables account creation: unknown identities are refused (403 `signup_disabled`), existing users still sign in. On Fly, set it in `fly.toml` `[env]` or with `fly secrets set XTT_ALLOW_SIGNUP=0` (either restarts the machine).
   - Tuning knobs are in `crates/server/src/config.rs`.
 - Accounts live in `crates/server/src/accounts/` (`db.rs` queries the pool directly, `session.rs` has the `xtt_session` cookie and `MaybeUser`/`RequireUser` extractors, `routes.rs` the `/api/me`, `/api/auth/config`, `/auth/*` routes). Non-GET `/api/*` and `/auth/*` requests need a matching `Origin` (`host::csrf_ok`).
+- Board access: `acl.rs` has the pure `decide` (unowned boards are public; a signed-in user joining an empty, unoccupied board claims it as private). The board actor holds the ACL (`boards`/`board_members` tables) and decides every join and export; refused sockets close with 4401 (sign in) or 4403 (forbidden), which the client treats as terminal and shows `#access-gate`.
 - In a git worktree, another checkout's server may already hold port 8080. Run with `XTT_ADDR=127.0.0.1:8081 cargo run -p xtt-server`. Each server serves its own checkout's `web/`.
 - `app.rs`, `ui/dom.rs` and `render/web.rs` compile only for wasm32. Native `cargo test`/`clippy` don't check them, so run the wasm clippy (part of `make lint`) after touching them.
 

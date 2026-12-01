@@ -11,6 +11,8 @@
 //!  * 1 — initial.
 //!  * 2 — `Element` stamps are packed (see `xtt_doc` `stamps.rs`), presence is fanned out
 //!    in [`ServerMsg::PeerPresenceBatch`] ticks, and large server frames are compressed.
+//!  * 3 — board access control: [`ErrorCode::SignInRequired`] / [`ErrorCode::Forbidden`]
+//!    before a close with 4401 / 4403. Identity comes from the session cookie, not Hello.
 //!
 //! OWNER: Eng 2. Changes here must be announced to Eng 1 (server) and QA.
 
@@ -19,7 +21,7 @@ use serde::{Deserialize, Serialize};
 pub mod frame;
 pub use xtt_doc::{ClientId, Element, ElementId, Op};
 
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 /// Server rejects client frames larger than this.
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 /// Client accepts server frames up to this size (a `Welcome` snapshot of a big board
@@ -89,6 +91,10 @@ pub enum ErrorCode {
     RateLimited,
     TooLarge,
     Internal,
+    /// The board is private: sign in first (the socket then closes with 4401).
+    SignInRequired,
+    /// Signed in, but not a member of this private board (close 4403).
+    Forbidden,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -290,6 +296,8 @@ mod tests {
             Just(ErrorCode::RateLimited),
             Just(ErrorCode::TooLarge),
             Just(ErrorCode::Internal),
+            Just(ErrorCode::SignInRequired),
+            Just(ErrorCode::Forbidden),
         ]
     }
 

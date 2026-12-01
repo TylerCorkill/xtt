@@ -42,7 +42,18 @@ pub enum NetEvent {
     PeerRenamed { client_id: ClientId, name: String },
     /// Lost an established connection (reconnect is automatic). Peers should be cleared.
     Disconnected,
+    /// The server refused access to the board (close 4401 / 4403). Terminal: no reconnect.
+    Denied(Denied),
     Error(String),
+}
+
+/// Why the server refused access to a private board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denied {
+    /// Not signed in (close 4401).
+    SignInRequired,
+    /// Signed in, but not a member (close 4403).
+    Forbidden,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +132,12 @@ impl Net {
 
     /// Server rejected our protocol version (close 4001): show the reload notice.
     pub fn needs_reload(&self) -> bool {
-        self.engine.is_stopped()
+        self.engine.is_stopped() && self.engine.denied().is_none()
+    }
+
+    /// Server refused access to the board (close 4401 / 4403): show the access gate.
+    pub fn denied(&self) -> Option<Denied> {
+        self.engine.denied()
     }
 
     pub fn engine(&self) -> &SyncEngine {
