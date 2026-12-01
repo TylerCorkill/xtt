@@ -16,7 +16,8 @@ pub fn router(config: &Config) -> Router<AppState> {
     let mut r = Router::new()
         .route("/api/me", get(me))
         .route("/api/auth/config", get(auth_config))
-        .route("/auth/logout", post(logout));
+        .route("/auth/logout", post(logout))
+        .merge(super::oauth::router());
     if config.dev_login {
         r = r.route("/auth/dev", post(dev_login));
     }

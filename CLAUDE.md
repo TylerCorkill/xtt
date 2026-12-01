@@ -28,8 +28,14 @@ make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu 
   - `XTT_AUTH_BASE_URL` (default: `XTT_PUBLIC_ORIGIN`). Where OAuth redirect URIs point.
   - `XTT_DEV_LOGIN=1` (default off). Enables `POST /auth/dev {name}` for tests/e2e. Startup refuses it when the public origin is https.
   - `XTT_ALLOW_SIGNUP` (default `1`). `0` disables account creation: unknown identities are refused (403 `signup_disabled`), existing users still sign in. On Fly, set it in `fly.toml` `[env]` or with `fly secrets set XTT_ALLOW_SIGNUP=0` (either restarts the machine).
+  - SSO providers, each on only when all its vars are set (a partial set fails startup); they need `XTT_SECRET_KEY` and an auth base URL:
+    - `XTT_GITHUB_CLIENT_ID`, `XTT_GITHUB_CLIENT_SECRET`
+    - `XTT_GOOGLE_CLIENT_ID`, `XTT_GOOGLE_CLIENT_SECRET`
+    - `XTT_APPLE_CLIENT_ID` (Services ID), `XTT_APPLE_TEAM_ID`, `XTT_APPLE_KEY_ID`, `XTT_APPLE_KEY_PATH` (the `.p8`). Apple needs https on a real domain, so test it through a tunnel or on staging.
+    - Redirect URIs to register: `<XTT_AUTH_BASE_URL>/auth/{github,google,apple}/callback`.
   - Tuning knobs are in `crates/server/src/config.rs`.
-- Accounts live in `crates/server/src/accounts/` (`db.rs` queries the pool directly, `session.rs` has the `xtt_session` cookie and `MaybeUser`/`RequireUser` extractors, `routes.rs` the `/api/me`, `/api/auth/config`, `/auth/*` routes). Non-GET `/api/*` and `/auth/*` requests need a matching `Origin` (`host::csrf_ok`).
+- Accounts live in `crates/server/src/accounts/` (`db.rs` queries the pool directly, `session.rs` has the `xtt_session` cookie and `MaybeUser`/`RequireUser` extractors, `routes.rs` the `/api/me`, `/api/auth/config`, `/auth/*` routes). Non-GET `/api/*` and `/auth/*` requests need a matching `Origin` (`host::csrf_ok`), except `/auth/{provider}/callback`, which Apple POSTs cross-site and which `state` protects.
+- SSO: `oauth.rs` runs the flow (`/auth/{provider}/start?next=&intent=login|link`, the callback, `DELETE /api/me/identities/{provider}`), keeping state, nonce, PKCE verifier, `next` and intent in the sealed `xtt_oauth` cookie (`crypto.rs`, AES-GCM under `XTT_SECRET_KEY`). `providers.rs` has the GitHub (`oauth2`), Google and Apple (`openidconnect`) halves. `tests/oauth.rs` runs it against a mock OIDC provider whose endpoint URLs are set in `Config`.
 - In a git worktree, another checkout's server may already hold port 8080. Run with `XTT_ADDR=127.0.0.1:8081 cargo run -p xtt-server`. Each server serves its own checkout's `web/`.
 - `app.rs`, `ui/dom.rs` and `render/web.rs` compile only for wasm32. Native `cargo test`/`clippy` don't check them, so run the wasm clippy (part of `make lint`) after touching them.
 

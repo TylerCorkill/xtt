@@ -125,6 +125,9 @@ pub fn csrf_ok(
     if safe || !(path.starts_with("/api/") || path.starts_with("/auth/")) {
         return true;
     }
+    if is_oauth_callback(path) {
+        return true;
+    }
     let Some(origin) = origin else {
         return false;
     };
@@ -135,6 +138,15 @@ pub fn csrf_ok(
             _ => false,
         },
     }
+}
+
+/// `/auth/{provider}/callback`: Sign in with Apple POSTs here from appleid.apple.com
+/// (`response_mode=form_post`), so it can't carry our Origin. The flow's sealed cookie and
+/// `state` check protect it instead (see `accounts::oauth`).
+fn is_oauth_callback(path: &str) -> bool {
+    path.strip_prefix("/auth/")
+        .and_then(|r| r.strip_suffix("/callback"))
+        .is_some_and(|p| !p.is_empty() && !p.contains('/'))
 }
 
 pub async fn enforce(State(state): State<AppState>, req: Request, next: Next) -> Response {
@@ -276,6 +288,22 @@ mod tests {
             None,
             "/api/me"
         ));
+    }
+
+    #[test]
+    fn oauth_callback_post_skips_the_origin_check() {
+        let p = xtt();
+        let post = |origin, path| csrf_ok(Some(&p), &Method::POST, Some("xtt.me"), origin, path);
+        assert!(post(
+            Some("https://appleid.apple.com"),
+            "/auth/apple/callback"
+        ));
+        assert!(post(None, "/auth/apple/callback"));
+        // Only that exact shape.
+        assert!(!post(Some("https://appleid.apple.com"), "/auth/logout"));
+        assert!(!post(None, "/auth//callback"));
+        assert!(!post(None, "/auth/a/b/callback"));
+        assert!(!post(None, "/api/apple/callback"));
     }
 
     #[test]

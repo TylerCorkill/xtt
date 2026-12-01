@@ -19,7 +19,7 @@ serde.workspace = true
 postcard.workspace = true
 uuid.workspace = true
 anyhow = "1.0.105"
-axum = { version = "0.8.9", features = ["ws"] }
+axum = { version = "0.8.9", features = ["form", "ws"] }
 serde_json = "1.0.154"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1.54", features = ["full"] }
@@ -31,6 +31,11 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 base64 = "0.22"
 getrandom = "0.3"
 sha2 = "0.11"
+openidconnect = { version = "4.1", features = ["accept-string-booleans"] }
+oauth2 = "5"
+jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "rust_crypto"] }
+aes-gcm = "0.10"
+url = "2"
 
 [dev-dependencies]
 tempfile = "3.27"
