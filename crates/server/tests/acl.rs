@@ -238,3 +238,47 @@ async fn export_respects_the_acl() {
     assert_eq!(owner_row(&srv, "open").await, None);
     srv.stop().await;
 }
+
+#[tokio::test]
+async fn unowned_boards_switched_off() {
+    let (_d, db) = temp_db();
+    // An unowned board with data, made while unowned boards were allowed.
+    let srv = TestServer::start_with(config(&db)).await;
+    let (mut anon, _) = join_as(&srv, "old", None, 1).await;
+    anon.send(&ClientMsg::Ops {
+        batch_id: 1,
+        ops: vec![rect(1, 1, 0.0)],
+    })
+    .await;
+    assert!(matches!(anon.recv().await, ServerMsg::Ack { .. }));
+    anon.close().await;
+    srv.stop().await;
+
+    let srv = TestServer::start_with(Config {
+        allow_unowned_boards: false,
+        ..config(&db)
+    })
+    .await;
+    let alice = login(&srv, "alice").await;
+
+    // Anonymous visitors can't create a board, or open the old unowned one.
+    assert_eq!(refused(&srv, "fresh", None, 2).await, SIGN_IN);
+    assert_eq!(refused(&srv, "old", None, 3).await, SIGN_IN);
+    // A signed-in user can't open the old unowned board either, or claim it.
+    assert_eq!(refused(&srv, "old", Some(&alice), 4).await, FORBIDDEN);
+    assert_eq!(owner_row(&srv, "old").await, None);
+
+    // Export and board info follow the same rule.
+    assert_eq!(http(&srv, "GET", "/api/boards/old/export", None, None).await.0, 401);
+    assert_eq!(http(&srv, "GET", "/api/boards/old/export", Some(&alice), None).await.0, 403);
+    assert_eq!(http(&srv, "GET", "/api/boards/old", None, None).await.0, 401);
+
+    // A signed-in user still creates boards: a new one is claimed, private.
+    let (a, _) = join_as(&srv, "fresh", Some(&alice), 5).await;
+    assert_eq!(
+        owner_row(&srv, "fresh").await,
+        Some((user_id(&srv, "alice").await, "private".into()))
+    );
+    a.close().await;
+    srv.stop().await;
+}

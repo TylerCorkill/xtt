@@ -29,6 +29,7 @@ make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu 
   - `XTT_AUTH_BASE_URL` (default: `XTT_PUBLIC_ORIGIN`). Where OAuth redirect URIs point.
   - `XTT_DEV_LOGIN=1` (default off). Enables `POST /auth/dev {name}` for tests/e2e. Startup refuses it when the public origin is https.
   - `XTT_ALLOW_SIGNUP` (default `1`). `0` disables account creation: unknown identities are refused (403 `signup_disabled`), existing users still sign in. On Fly, set it in `fly.toml` `[env]` or with `fly secrets set XTT_ALLOW_SIGNUP=0` (either restarts the machine).
+  - `XTT_ALLOW_UNOWNED_BOARDS` (default `1`). `0` turns off boards without an owner: anonymous visitors can't create or open any board (close 4401, sign in), a signed-in user's new board is still claimed as private, and existing unowned boards with data are refused to everyone (4401 anonymous, 4403 signed in), export and `GET /api/boards/{id}` included. Owned public boards stay open to anyone.
   - SSO providers, each on only when all its vars are set (a partial set fails startup); they need `XTT_SECRET_KEY` and an auth base URL:
     - `XTT_GITHUB_CLIENT_ID`, `XTT_GITHUB_CLIENT_SECRET`
     - `XTT_GOOGLE_CLIENT_ID`, `XTT_GOOGLE_CLIENT_SECRET`

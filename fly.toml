@@ -25,7 +25,7 @@ primary_region = "iad"
   XTT_ALLOW_SIGNUP = "0"
   # "0" turns off boards without an owner: anonymous visitors must sign in, a signed-in
   # user's new board is claimed (private), and old unowned boards are refused. Flip it the
-  # same way: `fly secrets set XTT_ALLOW_UNOWNED_BOARDS=0`.
+  # same way: `fly secrets set XTT_ALLOW_UNOWNED_BOARDS=1`.
   XTT_ALLOW_UNOWNED_BOARDS = "0"
   # Sign-in secrets: set with `fly secrets set` (each restarts the machine), never here.
   # XTT_SECRET_KEY is needed once any provider is on. Keep it stable: changing it signs

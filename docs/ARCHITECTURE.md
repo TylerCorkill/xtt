@@ -103,7 +103,9 @@ section in `web/account.js`.
   public, forever. The **claim rule**: a signed-in user who joins a board id with no data
   (seq 0) and no other peers claims it, and it starts private. A private board admits its
   owner and members; a public one admits everyone. The actor runs `acl::decide` for every
-  join and export, so a claim can't race another joiner.
+  join and export, so a claim can't race another joiner. `XTT_ALLOW_UNOWNED_BOARDS=0` turns
+  unowned boards off: anonymous joins need sign-in, signed-in users can still claim an empty
+  board, and an unowned board with data is refused to everyone.
 * **Management** (`accounts/boards.rs`): the owner changes visibility, makes invite links
   (`/i/{token}`, 7 days, stored as sha256, redeemed by POST only so link previews can't use
   them), removes members and deletes the board. Each write sends the actor

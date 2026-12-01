@@ -175,12 +175,16 @@ async fn board_info(
         Err(e) => return internal(e),
     };
     let Some(acl) = acl else {
+        // Unowned boards off: answer only someone who could claim it (signed in).
+        if !state.config().allow_unowned_boards && user.is_none() {
+            return denied(Denied::SignInRequired);
+        }
         return Json(json!({
             "id": id, "owned": false, "role": "none", "visibility": Visibility::Public.as_str(), "owner": null,
         }))
         .into_response();
     };
-    if let Err(d) = acl::decide(Some(&acl), user, 0, false).as_read() {
+    if let Err(d) = acl::decide(Some(&acl), user, 0, false, true).as_read() {
         return denied(d);
     }
     let owner_name = match display_name(&state, acl.owner).await {

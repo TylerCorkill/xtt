@@ -400,7 +400,7 @@ pub struct BoardActor {
     snap: SnapshotState,
     peers: HashMap<u64, PeerState>,
     colors: HashMap<ClientId, usize>,
-    /// None: unowned and public.
+    /// None: unowned (public, unless `Config::allow_unowned_boards` is off).
     acl: Option<Acl>,
     /// A claim of this board whose `boards` row isn't committed yet.
     claim: Option<PendingClaim>,
@@ -669,7 +669,13 @@ impl BoardActor {
             .iter()
             // Never `Claim` here: the board has peers.
             .filter_map(|(c, p)| {
-                acl::decide(self.acl.as_ref(), p.user, self.seq, false)
+                acl::decide(
+                    self.acl.as_ref(),
+                    p.user,
+                    self.seq,
+                    false,
+                    self.cfg.allow_unowned_boards,
+                )
                     .as_read()
                     .err()
                     .map(|d| (*c, d))
@@ -773,7 +779,13 @@ impl BoardActor {
     /// Access for `user` now. Joiners waiting on a claim count as peers.
     fn decide(&self, user: Option<UserId>) -> Decision {
         let peers_empty = self.peers.is_empty() && self.claim.is_none();
-        acl::decide(self.acl.as_ref(), user, self.seq, peers_empty)
+        acl::decide(
+            self.acl.as_ref(),
+            user,
+            self.seq,
+            peers_empty,
+            self.cfg.allow_unowned_boards,
+        )
     }
 
     async fn join(&mut self, j: JoinReq) {

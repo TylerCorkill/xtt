@@ -110,7 +110,13 @@ async fn export(
     let res = match from_actor(&state, &id, user).await {
         Some(r) => r,
         None => match board::load(state.store(), &id, 0, 0).await {
-            Ok(m) => acl::decide(m.acl.as_ref(), user, m.seq, true)
+            Ok(m) => acl::decide(
+                m.acl.as_ref(),
+                user,
+                m.seq,
+                true,
+                state.config().allow_unowned_boards,
+            )
                 .as_read()
                 .map(|()| ExportData {
                     seq: m.seq,
