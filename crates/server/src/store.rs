@@ -37,6 +37,30 @@ const SCHEMA: &[&str] = &[
         bytes BLOB NOT NULL,
         PRIMARY KEY (board_id, seq)
     )",
+    // Accounts (see `accounts/db.rs`). Times are unix seconds.
+    "CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        email TEXT NULL,
+        created_at INTEGER NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS identities (
+        provider TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        email TEXT NULL,
+        PRIMARY KEY (provider, subject)
+    )",
+    "CREATE INDEX IF NOT EXISTS identities_user ON identities(user_id)",
+    "CREATE TABLE IF NOT EXISTS sessions (
+        token_hash BLOB PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        mfa_pending INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)",
 ];
 
 /// Queued op appends (commands) before `append` waits.
@@ -100,6 +124,7 @@ impl Store {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(Duration::from_secs(5))
+            .foreign_keys(true)
             // Checkpoints run on the background checkpointer, not inside op commits.
             .pragma("wal_autocheckpoint", "0");
         let pool = SqlitePoolOptions::new()
@@ -127,6 +152,11 @@ impl Store {
             snap_tx,
             tasks: Arc::new(tokio::sync::Mutex::new(tasks)),
         })
+    }
+
+    /// The connection pool, for queries that don't go through the writer tasks (accounts).
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
     }
 
     /// Queue an op batch. Waits only while the writer is over its queue budget.

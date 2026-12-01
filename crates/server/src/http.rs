@@ -21,6 +21,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/ws/{board_id}", get(crate::ws::upgrade))
         .route("/api/boards/{id}/export", get(export))
+        .merge(crate::accounts::routes::router(state.config()))
         .route_service("/b/{id}", index.clone())
         .fallback_service(ServeDir::new(&web_dir).fallback(index))
         .layer(middleware::from_fn_with_state(

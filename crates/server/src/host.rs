@@ -3,8 +3,11 @@
 //! Hosting platforms give every app a default hostname (e.g. `<app>.fly.dev`) that
 //! resolves to the same IPs as the custom domain, so it can't be turned off in DNS.
 //! When a public origin is configured, requests for any other host are redirected
-//! (pages) or refused (`/ws/*`, `/api/*`), and WebSocket upgrades must carry a
+//! (pages) or refused (`/ws/*`, `/api/*`, `/auth/*`), and WebSocket upgrades must carry a
 //! matching `Origin` so other sites can't open sockets to boards.
+//!
+//! Independently of that, state-changing `/api/*` and `/auth/*` requests must carry a
+//! same-site `Origin` (CSRF; see [`csrf_ok`]).
 
 use crate::AppState;
 use axum::extract::{Request, State};
@@ -45,11 +48,15 @@ impl PublicOrigin {
         format!("{scheme}://{}", self.authority)
     }
 
+    pub fn is_https(&self) -> bool {
+        self.https
+    }
+
     fn host_matches(&self, host: &str) -> bool {
         strip_default_port(host.trim(), self.https).eq_ignore_ascii_case(&self.authority)
     }
 
-    fn origin_matches(&self, origin: &str) -> bool {
+    pub fn origin_matches(&self, origin: &str) -> bool {
         match Self::parse(origin) {
             Ok(o) => o == *self,
             Err(_) => false,
@@ -84,7 +91,8 @@ pub fn check(
     if path == "/healthz" {
         return Verdict::Allow;
     }
-    let is_app_endpoint = path.starts_with("/ws/") || path.starts_with("/api/");
+    let is_app_endpoint =
+        path.starts_with("/ws/") || path.starts_with("/api/") || path.starts_with("/auth/");
 
     if !host.is_some_and(|h| public.host_matches(h)) {
         return if !is_app_endpoint && (method == Method::GET || method == Method::HEAD) {
@@ -102,10 +110,35 @@ pub fn check(
     Verdict::Allow
 }
 
-pub async fn enforce(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let Some(public) = state.config().public_origin.as_ref() else {
-        return next.run(req).await;
+/// CSRF guard: a state-changing request (anything but GET/HEAD/OPTIONS) to `/api/*` or
+/// `/auth/*` must carry an `Origin` naming this site — the public origin when one is set,
+/// otherwise the request's own `Host`. Browsers always send `Origin` on cross-site and
+/// same-site POSTs, so a missing one is refused too.
+pub fn csrf_ok(
+    public: Option<&PublicOrigin>,
+    method: &Method,
+    host: Option<&str>,
+    origin: Option<&str>,
+    path: &str,
+) -> bool {
+    let safe = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+    if safe || !(path.starts_with("/api/") || path.starts_with("/auth/")) {
+        return true;
+    }
+    let Some(origin) = origin else {
+        return false;
     };
+    match public {
+        Some(p) => p.origin_matches(origin),
+        None => match (PublicOrigin::parse(origin), host) {
+            (Ok(o), Some(h)) => o.host_matches(h),
+            _ => false,
+        },
+    }
+}
+
+pub async fn enforce(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let public = state.config().public_origin.as_ref();
     let headers = req.headers();
     let host = headers
         .get(header::HOST)
@@ -118,17 +151,28 @@ pub async fn enforce(State(state): State<AppState>, req: Request, next: Next) ->
         .map(|p| p.as_str())
         .unwrap_or("/");
 
-    match check(public, req.method(), host, origin, pq) {
-        Verdict::Allow => next.run(req).await,
-        Verdict::Redirect(to) => match HeaderValue::try_from(to) {
-            Ok(loc) => (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, loc)]).into_response(),
-            Err(_) => StatusCode::BAD_REQUEST.into_response(),
-        },
-        Verdict::Reject(code) => {
-            tracing::debug!(?host, ?origin, path = pq, %code, "rejected by host check");
-            code.into_response()
+    if let Some(public) = public {
+        match check(public, req.method(), host, origin, pq) {
+            Verdict::Allow => {}
+            Verdict::Redirect(to) => {
+                return match HeaderValue::try_from(to) {
+                    Ok(loc) => {
+                        (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, loc)]).into_response()
+                    }
+                    Err(_) => StatusCode::BAD_REQUEST.into_response(),
+                };
+            }
+            Verdict::Reject(code) => {
+                tracing::debug!(?host, ?origin, path = pq, %code, "rejected by host check");
+                return code.into_response();
+            }
         }
     }
+    if !csrf_ok(public, req.method(), host, origin, req.uri().path()) {
+        tracing::debug!(?host, ?origin, path = pq, "rejected by CSRF check");
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
 }
 
 #[cfg(test)]
@@ -197,6 +241,52 @@ mod tests {
             check(&xtt(), &Method::POST, Some("xtt.fly.dev"), None, "/"),
             misdirected
         );
+        assert_eq!(get(Some("xtt.fly.dev"), None, "/auth/github"), misdirected);
+        assert_eq!(
+            check(
+                &xtt(),
+                &Method::POST,
+                Some("xtt.fly.dev"),
+                None,
+                "/auth/logout"
+            ),
+            misdirected
+        );
+    }
+
+    #[test]
+    fn csrf_requires_matching_origin_on_writes_with_public_origin() {
+        let p = xtt();
+        let post = |origin, path| csrf_ok(Some(&p), &Method::POST, Some("xtt.me"), origin, path);
+        assert!(post(Some("https://xtt.me"), "/auth/logout"));
+        assert!(post(Some("https://XTT.me:443"), "/api/me"));
+        assert!(!post(Some("https://evil.example"), "/auth/logout"));
+        assert!(!post(Some("http://xtt.me"), "/auth/logout"));
+        assert!(!post(Some("null"), "/api/me"));
+        assert!(!post(None, "/auth/dev"));
+        // Only /api and /auth are guarded, and only for unsafe methods.
+        assert!(post(None, "/b/abc"));
+        for m in [Method::GET, Method::HEAD, Method::OPTIONS] {
+            assert!(csrf_ok(Some(&p), &m, Some("xtt.me"), None, "/api/me"));
+        }
+        assert!(!csrf_ok(
+            Some(&p),
+            &Method::DELETE,
+            Some("xtt.me"),
+            None,
+            "/api/me"
+        ));
+    }
+
+    #[test]
+    fn csrf_compares_origin_to_host_without_public_origin() {
+        let post = |host, origin| csrf_ok(None, &Method::POST, host, origin, "/auth/logout");
+        assert!(post(Some("127.0.0.1:8081"), Some("http://127.0.0.1:8081")));
+        assert!(post(Some("localhost"), Some("http://localhost:80")));
+        assert!(!post(Some("127.0.0.1:8081"), Some("http://127.0.0.1:8080")));
+        assert!(!post(Some("127.0.0.1:8081"), Some("https://evil.example")));
+        assert!(!post(Some("127.0.0.1:8081"), None));
+        assert!(!post(None, Some("http://127.0.0.1:8081")));
     }
 
     #[test]
