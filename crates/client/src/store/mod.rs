@@ -114,23 +114,40 @@ impl Store {
     }
 
     pub fn apply(&mut self, op: &Op) -> Applied {
+        let z_may_change = z_may_change(op);
         let r = self.doc.apply(op);
+        self.applied(r, z_may_change);
+        r
+    }
+
+    /// [`Self::apply`] for an op we own (e.g. from the network): no field clones.
+    pub fn apply_owned(&mut self, op: Op) -> Applied {
+        let z_may_change = z_may_change(&op);
+        let r = self.doc.apply_owned(op);
+        self.applied(r, z_may_change);
+        r
+    }
+
+    fn applied(&mut self, r: Applied, z_may_change: bool) {
         if let Applied::Changed(id) = r {
             self.version += 1;
             self.reindex(id);
             self.reindex_arrow(id);
             self.elem_versions.insert(id, self.version);
-            let z_may_change = matches!(op, Op::Create { .. } | Op::Set { field: Field::Z(_), .. });
             if z_may_change && let Some(e) = self.doc.get(id) {
                 self.ranks.get_mut().moved(e);
             }
         }
-        r
     }
 
     /// Apply ops in order; returns how many changed something.
     pub fn apply_all(&mut self, ops: &[Op]) -> usize {
         ops.iter().filter(|op| matches!(self.apply(op), Applied::Changed(_))).count()
+    }
+
+    /// [`Self::apply_all`] for owned ops (remote batches).
+    pub fn apply_all_owned(&mut self, ops: Vec<Op>) -> usize {
+        ops.into_iter().map(|op| self.apply_owned(op)).filter(|r| matches!(r, Applied::Changed(_))).count()
     }
 
     /// Replace the whole document (server snapshot). Re-apply pending local ops afterwards
@@ -335,6 +352,11 @@ impl crate::render::SceneSource for Store {
     fn content_version(&self) -> Option<u64> {
         Some(self.version)
     }
+}
+
+/// A Create or a Z Set can move an element in paint order.
+fn z_may_change(op: &Op) -> bool {
+    matches!(op, Op::Create { .. } | Op::Set { field: Field::Z(_), .. })
 }
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ without wasm-opt is 7,719,142 B raw / 2,206,610 B gzip, so wasm-opt saves ~39% r
 
 **Run:** `XTT_ADDR=127.0.0.1:8081 XTT_DB=/tmp/xtt.db cargo run -p xtt-server`
 Env: `XTT_ADDR`, `XTT_WEB_DIR` (default `web`), `XTT_DB` (default `./xtt.db`),
-`XTT_SNAPSHOT_EVERY` (500 batches), `XTT_RETAIN_OPS` (1000 batches kept for delta),
+`XTT_SNAPSHOT_EVERY` (20000 batches; snapshots also fire when the op log reaches half the last snapshot's size), `XTT_SNAPSHOT_SECS` (30, minimum gap between snapshots), `XTT_RETAIN_OPS` (1000 batches kept for delta, 32 MiB in memory),
 `XTT_BOARD_IDLE_SECS` (60), `XTT_CONN_IDLE_SECS` (60), `RUST_LOG`.
 
 **Routes:** `GET /ws/{board_id}`, `GET /api/boards/{id}/export` returns
@@ -63,7 +63,7 @@ HTTP 400 before the upgrade.
   dropped silently. Ops, Rename and Ping are **throttled, not dropped**: the server stops reading
   the socket until a token is free and sends an informational `Error{RateLimited}` at most every 5 s.
   The connection stays open. Batch drawing ops at ≤ 30 Hz.
-- **Slow consumers**: each peer has an outbound queue of 256 frames. When it is full the server closes the peer with **1013**,
+- **Slow consumers**: each peer has an outbound queue of 16 MiB (and at most 4096 frames). When it is full the server closes the peer with **1013**,
   and the client should reconnect with `last_seq`. A socket write stuck for over 10 s also closes the connection.
 - **Liveness**: the server sends a WS ping every 20 s. If nothing arrives for 60 s (a browser's auto-pong counts),
   the server closes with **4000**. The client sends the first frame (Hello) within 10 s.

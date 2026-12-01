@@ -1,7 +1,7 @@
 //! HTTP routes: static client, health, board export, WS upgrade.
 
 use crate::AppState;
-use crate::board::{BoardCmd, ExportData, materialize};
+use crate::board::{self, BoardCmd, ExportData};
 use crate::validate::valid_board_id;
 use axum::Json;
 use axum::Router;
@@ -39,9 +39,8 @@ async fn export(Path(id): Path<String>, State(state): State<AppState>) -> Respon
     }
     let data = match from_actor(&state, &id).await {
         Some(d) => d,
-        None => match state.store().load(&id).await {
-            Ok(loaded) => {
-                let m = materialize(loaded, 0);
+        None => match board::load(state.store(), &id, 0, 0).await {
+            Ok(m) => {
                 ExportData {
                     seq: m.seq,
                     elements: m.doc.visible_sorted().into_iter().cloned().collect(),

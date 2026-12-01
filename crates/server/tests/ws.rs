@@ -184,6 +184,7 @@ async fn delta_falls_back_to_snapshot_outside_retention() {
     let mut cfg = test_config(&db);
     cfg.retain_ops = 2;
     cfg.snapshot_every = 2;
+    cfg.snapshot_min_interval = Duration::ZERO;
     let srv = TestServer::start_with(cfg).await;
     let (mut a, _) = join(&srv, "b", 1, "A").await;
     for i in 1..=5u64 {
@@ -224,6 +225,7 @@ async fn state_persists_across_graceful_restart() {
     let (_d, db) = temp_db();
     let mut cfg = test_config(&db);
     cfg.snapshot_every = 2; // exercise snapshot + replay
+    cfg.snapshot_min_interval = Duration::ZERO;
     let srv = TestServer::start_with(cfg.clone()).await;
     let (mut a, _) = join(&srv, "persist", 1, "A").await;
     let id = ElementId::new();
@@ -631,7 +633,7 @@ async fn shutdown_closes_connections_with_restart_code() {
 async fn slow_consumer_is_dropped_without_stalling_others() {
     let (_d, db) = temp_db();
     let mut cfg = test_config(&db);
-    cfg.peer_queue = 8;
+    cfg.peer_queue_bytes = 8 * 20_000; // ~8 of the 19 KB frames below
     cfg.rate_per_sec = 1e6;
     cfg.rate_burst = 1e6;
     let srv = TestServer::start_with(cfg).await;

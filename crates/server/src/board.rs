@@ -5,19 +5,26 @@
 //! queued for the store. Its `Ack` (to the sender) and `RemoteOps` (to everyone else) are
 //! released only once the store reports the batch committed, so a seq that any client has
 //! observed is never reused after a crash.
+//!
+//! Encode once: each batch's ops are serialized a single time. Those bytes are the store
+//! row, the in-memory log entry and the body of the `RemoteOps` frame, and a `Sync::Delta`
+//! reply is built by concatenating log entries (see `xtt_protocol::frame`).
 
 use crate::config::Config;
 use crate::registry::Registry;
-use crate::store::{Loaded, Store, WriteCmd};
+use crate::store::{Loaded, Store};
+use anyhow::Context;
 use axum::body::Bytes;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::Instrument;
 use xtt_doc::{Applied, ClientId, Document, Element, Op};
-use xtt_protocol::{Peer, Presence, ServerMsg, Sync};
+use xtt_protocol::{Peer, Presence, ServerMsg, frame};
 
 /// (color, ink) — designer peer palette (docs/DESIGN.md §9.1). Assigned in join order:
 /// each joiner gets the lowest index not used by a connected peer (stable across a
@@ -40,9 +47,63 @@ pub const PEER_PALETTE: [([u8; 4], [u8; 4]); 12] = [
 
 /// Pre-encoded `ServerMsg` frame, cheap to clone for fan-out.
 pub type Outbound = Bytes;
-pub type PeerTx = mpsc::Sender<Outbound>;
 
 pub const INBOX_CAPACITY: usize = 1024;
+
+/// Sending half of a peer's outbound queue. The queue is bounded in frames and in bytes;
+/// a send that would exceed either fails, and the actor then drops the peer. A frame into
+/// an empty queue is always accepted, so one large Welcome fits.
+pub struct PeerTx {
+    tx: mpsc::Sender<Outbound>,
+    queued: Arc<AtomicUsize>,
+    max_bytes: usize,
+}
+
+/// Receiving half of a peer's outbound queue (owned by the connection's writer).
+pub struct PeerRx {
+    rx: mpsc::Receiver<Outbound>,
+    queued: Arc<AtomicUsize>,
+}
+
+pub fn peer_channel(max_frames: usize, max_bytes: usize) -> (PeerTx, PeerRx) {
+    let (tx, rx) = mpsc::channel(max_frames.max(1));
+    let queued = Arc::new(AtomicUsize::new(0));
+    (
+        PeerTx {
+            tx,
+            queued: queued.clone(),
+            max_bytes,
+        },
+        PeerRx { rx, queued },
+    )
+}
+
+impl PeerTx {
+    /// Queue a frame; false if the queue is over budget or closed.
+    pub fn try_send(&self, frame: Outbound) -> bool {
+        let n = frame.len();
+        let before = self.queued.fetch_add(n, Ordering::AcqRel);
+        if (before > 0 && before + n > self.max_bytes) || self.tx.try_send(frame).is_err() {
+            self.queued.fetch_sub(n, Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+}
+
+impl PeerRx {
+    pub async fn recv(&mut self) -> Option<Outbound> {
+        let f = self.rx.recv().await?;
+        self.queued.fetch_sub(f.len(), Ordering::AcqRel);
+        Some(f)
+    }
+
+    pub fn try_recv(&mut self) -> Option<Outbound> {
+        let f = self.rx.try_recv().ok()?;
+        self.queued.fetch_sub(f.len(), Ordering::AcqRel);
+        Some(f)
+    }
+}
 
 pub enum BoardCmd {
     Join {
@@ -115,57 +176,131 @@ struct Pending {
     remote: Option<Outbound>,
 }
 
+/// In-memory delta window: every batch in `(base, seq]`, as encoded `Vec<Op>` bytes.
+#[derive(Default)]
+pub struct OpLog {
+    entries: VecDeque<(u64, Bytes)>,
+    /// Sum of the entries' byte lengths.
+    bytes: usize,
+    base: u64,
+}
+
+impl OpLog {
+    fn push(&mut self, seq: u64, ops: Bytes) {
+        match self.entries.back() {
+            Some((last, _)) if seq == last + 1 => {}
+            _ => {
+                if !self.entries.is_empty() {
+                    tracing::warn!(at = seq, "gap in op log; delta window starts here");
+                }
+                self.entries.clear();
+                self.bytes = 0;
+                self.base = seq.saturating_sub(1);
+            }
+        }
+        self.bytes += ops.len();
+        self.entries.push_back((seq, ops));
+    }
+
+    /// Drop the oldest entries until within both budgets.
+    fn trim(&mut self, max_batches: u64, max_bytes: usize) {
+        while self.entries.len() as u64 > max_batches || self.bytes > max_bytes {
+            let Some((s, b)) = self.entries.pop_front() else { break };
+            self.bytes -= b.len();
+            self.base = s;
+        }
+    }
+
+    /// Empty log ending at `seq` (no delta possible from before it).
+    fn reset(&mut self, seq: u64) {
+        self.entries.clear();
+        self.bytes = 0;
+        self.base = seq;
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
+    /// Encoded `Sync::Delta` of every batch after `last_seq`, if the log covers it.
+    fn delta_since(&self, last_seq: u64, seq: u64) -> Option<Vec<u8>> {
+        if last_seq < self.base || last_seq > seq {
+            return None;
+        }
+        let from = self.entries.partition_point(|(s, _)| *s <= last_seq);
+        Some(frame::sync_delta(self.entries.range(from..).map(|(s, b)| (*s, &b[..]))))
+    }
+}
+
 /// Board state rebuilt from disk.
 pub struct Materialized {
     pub doc: Document,
     pub seq: u64,
     pub snapshot_seq: u64,
-    pub log: VecDeque<(u64, Arc<Vec<Op>>)>,
-    /// The log holds every batch in `(log_base, seq]`.
-    pub log_base: u64,
+    /// Encoded size of the snapshot loaded (0 if none).
+    pub snapshot_bytes: usize,
+    /// Op bytes replayed on top of the snapshot.
+    pub replayed_bytes: usize,
+    pub log: OpLog,
 }
 
-/// Latest snapshot + replay of later ops; keeps the contiguous tail of ops as the delta log.
-pub fn materialize(loaded: Loaded, retain: u64) -> Materialized {
-    let (snapshot_seq, mut doc) = loaded.snapshot.unwrap_or_default();
+/// Latest snapshot + replay of later ops; keeps the contiguous tail of ops as the delta
+/// log (within `retain_batches` and `retain_bytes`). Only batches after the snapshot are
+/// decoded. CPU-bound: run it off the async workers ([`load`]).
+pub fn materialize(loaded: Loaded, retain_batches: u64, retain_bytes: usize) -> anyhow::Result<Materialized> {
+    let (snapshot_seq, snapshot_bytes, mut doc) = match &loaded.snapshot {
+        Some((s, b)) => {
+            let doc: Document = postcard::from_bytes(b).context("decode snapshot")?;
+            (*s, b.len(), doc)
+        }
+        None => (0, 0, Document::new()),
+    };
     let mut seq = snapshot_seq;
-    let mut log: VecDeque<(u64, Arc<Vec<Op>>)> = VecDeque::new();
-    let mut log_base = snapshot_seq;
-    for (s, ops) in loaded.ops {
+    let mut replayed_bytes = 0;
+    let mut log = OpLog {
+        base: snapshot_seq,
+        ..Default::default()
+    };
+    for (s, bytes) in loaded.ops {
         if s > snapshot_seq {
-            for op in &ops {
-                doc.apply(op);
+            // Snapshots/op batches can exceed the wire frame limit: decode without it.
+            let ops: Vec<Op> = postcard::from_bytes(&bytes).with_context(|| format!("decode ops seq {s}"))?;
+            for op in ops {
+                doc.apply_owned(op);
             }
+            replayed_bytes += bytes.len();
         }
         seq = seq.max(s);
-        match log.back() {
-            Some((last, _)) if s == last + 1 => {}
-            _ => {
-                if !log.is_empty() {
-                    tracing::warn!(at = s, "gap in op log; delta window starts here");
-                }
-                log.clear();
-                log_base = s.saturating_sub(1);
-            }
-        }
-        log.push_back((s, Arc::new(ops)));
+        log.push(s, bytes);
     }
-    if log.back().is_none_or(|(last, _)| *last < seq) {
-        log.clear();
-        log_base = seq;
+    if log.entries.back().is_none_or(|(last, _)| *last < seq) {
+        log.reset(seq);
     }
-    while log.len() as u64 > retain {
-        if let Some((s, _)) = log.pop_front() {
-            log_base = s;
-        }
-    }
-    Materialized {
+    log.trim(retain_batches, retain_bytes);
+    Ok(Materialized {
         doc,
         seq,
         snapshot_seq,
+        snapshot_bytes,
+        replayed_bytes,
         log,
-        log_base,
-    }
+    })
+}
+
+/// Read a board from the store and materialize it on a blocking thread.
+pub async fn load(store: &Store, id: &str, retain_batches: u64, retain_bytes: usize) -> anyhow::Result<Materialized> {
+    let loaded = store.load(id).await?;
+    tokio::task::spawn_blocking(move || materialize(loaded, retain_batches, retain_bytes))
+        .await
+        .context("materialize task")?
 }
 
 pub struct BoardActor {
@@ -176,9 +311,11 @@ pub struct BoardActor {
     registry: Registry,
     doc: Document,
     seq: u64,
-    snapshot_seq: u64,
-    log: VecDeque<(u64, Arc<Vec<Op>>)>,
-    log_base: u64,
+    log: OpLog,
+    /// Encoded `Sync::Snapshot` section as of `.0` (a seq); reused by every join until
+    /// the next batch is applied.
+    welcome_snapshot: Option<(u64, Bytes)>,
+    snap: SnapshotState,
     peers: HashMap<u64, PeerState>,
     colors: HashMap<ClientId, usize>,
     pending: VecDeque<Pending>,
@@ -186,6 +323,19 @@ pub struct BoardActor {
     durable_rx: watch::Receiver<u64>,
     durable_seq: u64,
     idle_since: Option<Instant>,
+}
+
+/// Snapshot policy bookkeeping (see `Config::snapshot_*`).
+struct SnapshotState {
+    /// Seq covered by the last snapshot taken (possibly still being written).
+    seq: u64,
+    at: Instant,
+    /// Encoded size of the last snapshot, filled in by the encoding task.
+    last_bytes: Arc<AtomicUsize>,
+    /// Op bytes logged since the last snapshot.
+    logged_bytes: usize,
+    /// Encoding/queueing of the last snapshot, off the actor.
+    task: Option<JoinHandle<()>>,
 }
 
 /// Spawn the actor task; returns its inbox. Loading happens inside the task, so commands
@@ -201,28 +351,36 @@ pub fn spawn(
     let span = tracing::info_span!("board", board_id = %id);
     tokio::spawn(
         async move {
-            let loaded = match store.load(&id).await {
-                Ok(l) => l,
+            let m = match load(&store, &id, cfg.retain_ops, cfg.retain_bytes).await {
+                Ok(m) => m,
                 Err(e) => {
                     tracing::error!(error = %e, "failed to load board");
                     registry.remove(&id, generation);
                     return; // dropping rx fails queued Joins → callers retry / give up
                 }
             };
-            let m = materialize(loaded, cfg.retain_ops);
             tracing::info!(seq = m.seq, elements = m.doc.len(), "board loaded");
             let (durable_tx, durable_rx) = watch::channel(m.seq);
             let actor = BoardActor {
                 id,
                 generation,
-                cfg,
                 store,
                 registry,
                 doc: m.doc,
                 seq: m.seq,
-                snapshot_seq: m.snapshot_seq,
                 log: m.log,
-                log_base: m.log_base,
+                welcome_snapshot: None,
+                snap: SnapshotState {
+                    seq: m.snapshot_seq,
+                    // Eligible right away if the replay was already long.
+                    at: Instant::now()
+                        .checked_sub(cfg.snapshot_min_interval)
+                        .unwrap_or_else(Instant::now),
+                    last_bytes: Arc::new(AtomicUsize::new(m.snapshot_bytes)),
+                    logged_bytes: m.replayed_bytes,
+                    task: None,
+                },
+                cfg,
                 peers: HashMap::new(),
                 colors: HashMap::new(),
                 pending: VecDeque::new(),
@@ -257,7 +415,7 @@ impl BoardActor {
                         let _ = reply.send(());
                         return;
                     }
-                    Some(cmd) => self.handle(cmd),
+                    Some(cmd) => self.handle(cmd).await,
                     None => break,
                 },
                 Ok(()) = self.durable_rx.changed() => {
@@ -270,6 +428,7 @@ impl BoardActor {
                         self.close(&mut rx).await;
                         return;
                     }
+                    self.maybe_snapshot();
                 }
             }
         }
@@ -279,8 +438,11 @@ impl BoardActor {
     /// Snapshot if dirty, wait for the store, deregister, and drop anything still queued
     /// (queued Joins see their reply dropped and retry against a fresh actor).
     async fn close(&mut self, rx: &mut mpsc::Receiver<BoardCmd>) {
-        if self.seq > self.snapshot_seq {
+        if self.seq > self.snap.seq {
             self.snapshot();
+        }
+        if let Some(t) = self.snap.task.take() {
+            let _ = t.await;
         }
         self.store.flush().await;
         self.durable_seq = *self.durable_rx.borrow_and_update();
@@ -295,7 +457,7 @@ impl BoardActor {
         self.peers.clear(); // closes every peer's outbound channel
     }
 
-    fn handle(&mut self, cmd: BoardCmd) {
+    async fn handle(&mut self, cmd: BoardCmd) {
         match cmd {
             BoardCmd::Join {
                 conn_id,
@@ -310,7 +472,7 @@ impl BoardActor {
                 conn_id,
                 batch_id,
                 ops,
-            } => self.ops(conn_id, batch_id, ops),
+            } => self.ops(conn_id, batch_id, ops).await,
             BoardCmd::Presence { conn_id, presence } => {
                 let Some(p) = self.peers.get_mut(&conn_id) else {
                     return;
@@ -361,6 +523,19 @@ impl BoardActor {
         PEER_PALETTE[idx].0
     }
 
+    /// Encoded `Sync::Snapshot` of the current document, serialized from borrowed
+    /// elements and cached until the document next changes.
+    fn snapshot_section(&mut self) -> Bytes {
+        if let Some((s, b)) = &self.welcome_snapshot
+            && *s == self.seq
+        {
+            return b.clone();
+        }
+        let b = Bytes::from(frame::sync_snapshot(&self.doc.snapshot_refs()));
+        self.welcome_snapshot = Some((self.seq, b.clone()));
+        b
+    }
+
     fn join(
         &mut self,
         conn_id: u64,
@@ -382,31 +557,15 @@ impl BoardActor {
             self.drop_peers(dups, "replaced by new connection");
         }
         let color = self.pick_color(client_id);
-        let sync = match last_seq {
-            Some(ls) if ls >= self.log_base && ls <= self.seq => {
-                let from = self.log.partition_point(|(s, _)| *s <= ls);
-                Sync::Delta(
-                    self.log
-                        .range(from..)
-                        .map(|(s, ops)| (*s, (**ops).clone()))
-                        .collect(),
-                )
-            }
-            _ => Sync::Snapshot(self.doc.snapshot()),
+        let delta = last_seq.and_then(|ls| self.log.delta_since(ls, self.seq));
+        let kind = if delta.is_some() { "delta" } else { "snapshot" };
+        let sync = match delta {
+            Some(d) => Bytes::from(d),
+            None => self.snapshot_section(),
         };
-        let kind = if matches!(sync, Sync::Delta(_)) {
-            "delta"
-        } else {
-            "snapshot"
-        };
-        let welcome = encode(&ServerMsg::Welcome {
-            client_id,
-            color,
-            seq: self.seq,
-            sync,
-            peers: self.peers.values().map(PeerState::to_peer).collect(),
-        });
-        if tx.try_send(welcome).is_err() {
+        let peers: Vec<Peer> = self.peers.values().map(PeerState::to_peer).collect();
+        let welcome = Bytes::from(frame::welcome(client_id, color, self.seq, &sync, &peers));
+        if !tx.try_send(welcome) {
             return;
         }
         let _ = reply.send(());
@@ -424,6 +583,7 @@ impl BoardActor {
             ?last_seq,
             seq = self.seq,
             sync = kind,
+            bytes = sync.len(),
             "peer joined"
         );
         let msg = encode(&ServerMsg::PeerJoined(peer.to_peer()));
@@ -432,7 +592,7 @@ impl BoardActor {
         self.idle_since = None;
     }
 
-    fn ops(&mut self, conn_id: u64, batch_id: u64, ops: Vec<Op>) {
+    async fn ops(&mut self, conn_id: u64, batch_id: u64, ops: Vec<Op>) {
         let Some(peer) = self.peers.get(&conn_id) else {
             return;
         };
@@ -447,8 +607,11 @@ impl BoardActor {
             self.release();
             return;
         }
-        for op in &ops {
-            if let Applied::UnknownElement(id) = self.doc.apply(op) {
+        // The one serialization of this batch: store row, log entry and RemoteOps body.
+        let body = Bytes::from(frame::ops(&ops));
+        let n = ops.len();
+        for op in ops {
+            if let Applied::UnknownElement(id) = self.doc.apply_owned(op) {
                 tracing::debug!(
                     client_id = from,
                     ?id,
@@ -458,62 +621,69 @@ impl BoardActor {
         }
         self.seq += 1;
         let seq = self.seq;
-        let bytes = postcard::to_allocvec(&ops).expect("encode ops");
-        self.store.write(WriteCmd::Append {
-            board: self.id.clone(),
-            seq,
-            bytes,
-            durable: self.durable_tx.clone(),
-        });
-        let msg = ServerMsg::RemoteOps { from, seq, ops };
-        let remote = encode(&msg);
-        let ServerMsg::RemoteOps { ops, .. } = msg else {
-            unreachable!()
-        };
-        tracing::debug!(
-            client_id = from,
-            seq,
-            batch_id,
-            n = ops.len(),
-            "ops accepted"
-        );
-        self.log.push_back((seq, Arc::new(ops)));
-        while self.log.len() as u64 > self.cfg.retain_ops {
-            if let Some((s, _)) = self.log.pop_front() {
-                self.log_base = s;
-            }
-        }
-        if self.log.is_empty() {
-            self.log_base = self.seq;
-        }
+        self.welcome_snapshot = None;
+        // Waits only when the store's queue is over budget (backpressure).
+        self.store
+            .append(self.id.clone(), seq, body.clone(), self.durable_tx.clone())
+            .await;
+        let remote = Bytes::from(frame::remote_ops(from, seq, &body));
+        tracing::debug!(client_id = from, seq, batch_id, n, "ops accepted");
+        self.snap.logged_bytes += body.len();
+        self.log.push(seq, body);
+        self.log.trim(self.cfg.retain_ops, self.cfg.retain_bytes);
         self.pending.push_back(Pending {
             seq,
             from_conn: conn_id,
             batch_id,
             remote: Some(remote),
         });
-        if seq - self.snapshot_seq >= self.cfg.snapshot_every {
+        self.maybe_snapshot();
+    }
+
+    /// Snapshot if the policy says one is due (see `Config::snapshot_*`).
+    fn maybe_snapshot(&mut self) {
+        if self.seq == self.snap.seq
+            || self.snap.task.as_ref().is_some_and(|t| !t.is_finished())
+            || self.snap.at.elapsed() < self.cfg.snapshot_min_interval
+        {
+            return;
+        }
+        let last = self.snap.last_bytes.load(Ordering::Relaxed);
+        let bytes_due = self.snap.logged_bytes as f64
+            >= (last as f64 * self.cfg.snapshot_log_ratio).max(self.cfg.snapshot_min_log_bytes as f64);
+        let count_due = self.seq - self.snap.seq >= self.cfg.snapshot_every;
+        if bytes_due || count_due {
             self.snapshot();
         }
     }
 
+    /// Snapshot the current document. The actor only clones it (cheap: elements are
+    /// shared `Arc`s); serialization and the store write happen on a blocking thread.
     fn snapshot(&mut self) {
+        let prev = self.snap.task.take();
         // The whole Document (not just elements) so orphan Sets awaiting their Create survive.
-        let bytes = postcard::to_allocvec(&self.doc).expect("encode snapshot");
-        let prune_through = self.seq.checked_sub(self.cfg.retain_ops).filter(|p| *p > 0);
-        tracing::info!(
-            seq = self.seq,
-            elements = self.doc.len(),
-            bytes = bytes.len(),
-            "snapshot"
-        );
-        self.store.write(WriteCmd::Snapshot {
-            board: self.id.clone(),
-            seq: self.seq,
-            bytes,
-            prune_through,
-        });
-        self.snapshot_seq = self.seq;
+        let doc = self.doc.clone();
+        let seq = self.seq;
+        let prune_through = seq.checked_sub(self.cfg.retain_ops).filter(|p| *p > 0);
+        let store = self.store.clone();
+        let board = self.id.clone();
+        let size = self.snap.last_bytes.clone();
+        let span = tracing::Span::current();
+        self.snap.seq = seq;
+        self.snap.at = Instant::now();
+        self.snap.logged_bytes = 0;
+        self.snap.task = Some(tokio::task::spawn_blocking(move || {
+            let _g = span.enter();
+            // Keep snapshots of one board in order.
+            if let Some(prev) = prev {
+                let _ = tokio::runtime::Handle::current().block_on(prev);
+            }
+            let bytes = postcard::to_allocvec(&doc).expect("encode snapshot");
+            drop(doc);
+            tracing::info!(seq, elements_bytes = bytes.len(), "snapshot");
+            size.store(bytes.len(), Ordering::Relaxed);
+            store.snapshot_blocking(board, seq, bytes, prune_through);
+        }));
     }
 
     /// Deliver Acks/RemoteOps for every batch that is now durable.
@@ -530,7 +700,7 @@ impl BoardActor {
                     batch_id: p.batch_id,
                     seq: p.seq,
                 });
-                if peer.tx.try_send(ack).is_err() {
+                if !peer.tx.try_send(ack) {
                     dead.push(p.from_conn);
                 }
             }
@@ -538,7 +708,7 @@ impl BoardActor {
                 for (cid, peer) in &self.peers {
                     if *cid != p.from_conn
                         && peer.joined_seq < p.seq
-                        && peer.tx.try_send(remote.clone()).is_err()
+                        && !peer.tx.try_send(remote.clone())
                     {
                         dead.push(*cid);
                     }
@@ -556,7 +726,7 @@ impl BoardActor {
             .peers
             .iter()
             .filter(|(c, _)| Some(**c) != except)
-            .filter(|(_, p)| p.tx.try_send(msg.clone()).is_err())
+            .filter(|(_, p)| !p.tx.try_send(msg.clone()))
             .map(|(c, _)| *c)
             .collect();
         if !dead.is_empty() {
@@ -581,7 +751,7 @@ impl BoardActor {
             if !still_here {
                 let msg = encode(&ServerMsg::PeerLeft(p.client_id));
                 for (c, other) in &self.peers {
-                    if other.tx.try_send(msg.clone()).is_err() && !conns.contains(c) {
+                    if !other.tx.try_send(msg.clone()) && !conns.contains(c) {
                         conns.push(*c);
                     }
                 }
@@ -610,6 +780,10 @@ mod tests {
         }
     }
 
+    fn enc(ops: Vec<Op>) -> Bytes {
+        Bytes::from(frame::ops(&ops))
+    }
+
     #[test]
     fn materialize_snapshot_plus_tail() {
         let pre = create(1);
@@ -619,45 +793,90 @@ mod tests {
             d
         };
         let loaded = Loaded {
-            snapshot: Some((2, snap)),
+            snapshot: Some((2, Bytes::from(postcard::to_allocvec(&snap).unwrap()))),
             ops: vec![
-                (1, vec![pre.clone()]),
-                (2, vec![]),
-                (3, vec![create(3)]),
-                (4, vec![create(4)]),
+                (1, enc(vec![pre.clone()])),
+                // Covered by the snapshot: never decoded.
+                (2, Bytes::from_static(b"\xff\xff not postcard")),
+                (3, enc(vec![create(3)])),
+                (4, enc(vec![create(4)])),
             ],
         };
-        let m = materialize(loaded, 10);
+        let m = materialize(loaded, 10, usize::MAX).unwrap();
         assert_eq!(m.seq, 4);
         assert_eq!(m.doc.len(), 3);
-        assert_eq!(m.log_base, 0);
+        assert_eq!(m.log.base(), 0);
         assert_eq!(m.log.len(), 4);
+        assert_eq!(m.replayed_bytes, m.log.entries.iter().skip(2).map(|(_, b)| b.len()).sum::<usize>());
 
         let m = materialize(
             Loaded {
                 snapshot: None,
                 ops: vec![
-                    (1, vec![create(1)]),
-                    (2, vec![create(2)]),
-                    (3, vec![create(3)]),
+                    (1, enc(vec![create(1)])),
+                    (2, enc(vec![create(2)])),
+                    (3, enc(vec![create(3)])),
                 ],
             },
             2,
-        );
-        assert_eq!((m.seq, m.log_base, m.log.len()), (3, 1, 2));
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!((m.seq, m.log.base(), m.log.len()), (3, 1, 2));
+    }
+
+    #[test]
+    fn materialize_trims_log_by_bytes() {
+        let ops: Vec<(u64, Bytes)> = (1..=4).map(|s| (s, enc(vec![create(s)]))).collect();
+        let one = ops[0].1.len();
+        let m = materialize(Loaded { snapshot: None, ops }, 100, one * 2).unwrap();
+        assert_eq!((m.seq, m.log.base(), m.log.len()), (4, 2, 2));
+        assert_eq!(m.doc.len(), 4);
     }
 
     #[test]
     fn materialize_empty_and_pruned() {
-        let m = materialize(Loaded::default(), 10);
-        assert_eq!((m.seq, m.log_base), (0, 0));
+        let m = materialize(Loaded::default(), 10, usize::MAX).unwrap();
+        assert_eq!((m.seq, m.log.base()), (0, 0));
         let m = materialize(
             Loaded {
-                snapshot: Some((7, Document::new())),
+                snapshot: Some((7, Bytes::from(postcard::to_allocvec(&Document::new()).unwrap()))),
                 ops: vec![],
             },
             10,
-        );
-        assert_eq!((m.seq, m.log_base, m.log.len()), (7, 7, 0));
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!((m.seq, m.log.base(), m.log.len()), (7, 7, 0));
+    }
+
+    #[test]
+    fn delta_from_log_matches_encode() {
+        let mut log = OpLog::default();
+        let batches: Vec<(u64, Vec<Op>)> = (1..=3).map(|s| (s, vec![create(s)])).collect();
+        for (s, o) in &batches {
+            log.push(*s, enc(o.clone()));
+        }
+        let want = xtt_protocol::encode(&xtt_protocol::Sync::Delta(batches[1..].to_vec())).unwrap();
+        assert_eq!(log.delta_since(1, 3).unwrap(), want);
+        assert!(log.delta_since(4, 3).is_none());
+        log.trim(1, usize::MAX);
+        assert!(log.delta_since(1, 3).is_none());
+        assert!(log.delta_since(2, 3).is_some());
+    }
+
+    #[test]
+    fn peer_queue_budget_in_bytes() {
+        let (tx, mut rx) = peer_channel(100, 10);
+        // Empty queue: always accepted, even over budget.
+        assert!(tx.try_send(Bytes::from(vec![0; 50])));
+        assert!(!tx.try_send(Bytes::from(vec![0; 1])));
+        assert_eq!(rx.try_recv().unwrap().len(), 50);
+        assert!(tx.try_send(Bytes::from(vec![0; 6])));
+        assert!(!tx.try_send(Bytes::from(vec![0; 5])));
+        assert!(tx.try_send(Bytes::from(vec![0; 4])));
+        let (tx, _rx) = peer_channel(1, 1 << 20);
+        assert!(tx.try_send(Bytes::from_static(b"a")));
+        assert!(!tx.try_send(Bytes::from_static(b"b")), "frame cap still applies");
     }
 }
