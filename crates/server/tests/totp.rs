@@ -179,6 +179,15 @@ async fn enable_then_sign_in_with_second_factor() {
     assert_eq!(second.json()["mfa_required"], true);
     let pending = second.set_cookie.unwrap();
 
+    // `/api/auth/config` says the session waits on a code (and names no user).
+    let cfg = req(&srv, "GET", "/api/auth/config", Some(&pending), None).await;
+    assert_eq!(cfg.status, 200);
+    assert_eq!(cfg.json()["mfa_pending"], true);
+    assert_eq!(cfg.json()["user"], Value::Null);
+    let cfg = req(&srv, "GET", "/api/auth/config", Some(&full), None).await;
+    assert_eq!(cfg.json()["mfa_pending"], false);
+    assert_eq!(cfg.json()["user"]["display_name"], "Ann");
+
     // Pending counts as signed out: API, account routes, WebSocket.
     assert_eq!(
         req(&srv, "GET", "/api/me", Some(&pending), None)

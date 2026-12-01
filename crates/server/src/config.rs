@@ -62,6 +62,10 @@ pub struct Config {
     /// `XTT_ALLOW_SIGNUP` (default on): whether signing in with an identity the server hasn't
     /// seen creates a new account. When off, existing accounts can still sign in.
     pub allow_signup: bool,
+    /// `XTT_ALLOW_UNOWNED_BOARDS` (default on): whether boards without an owner can be
+    /// created and opened. Off: anonymous visitors must sign in, a signed-in user's new board
+    /// is claimed (private) as usual, and existing unowned boards with data are refused.
+    pub allow_unowned_boards: bool,
     /// `XTT_GITHUB_CLIENT_ID` / `XTT_GITHUB_CLIENT_SECRET`: sign in with GitHub.
     pub github: Option<GithubConfig>,
     /// `XTT_GOOGLE_CLIENT_ID` / `XTT_GOOGLE_CLIENT_SECRET`: sign in with Google.
@@ -176,6 +180,7 @@ impl Default for Config {
             auth_base_url: None,
             dev_login: false,
             allow_signup: true,
+            allow_unowned_boards: true,
             github: None,
             google: None,
             apple: None,
@@ -236,6 +241,9 @@ impl Config {
         }
         if let Some(v) = env_bool("XTT_ALLOW_SIGNUP")? {
             c.allow_signup = v;
+        }
+        if let Some(v) = env_bool("XTT_ALLOW_UNOWNED_BOARDS")? {
+            c.allow_unowned_boards = v;
         }
         if let Some([id, secret]) = env_group(["XTT_GITHUB_CLIENT_ID", "XTT_GITHUB_CLIENT_SECRET"])?
         {

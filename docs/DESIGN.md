@@ -77,6 +77,15 @@ presentational and may change without notice. **R** = Rust reads, **W** = Rust w
 | `button[data-action="share"]` | JS | Opens share dialog. |
 | `#peer-count` | **W** `textContent` | Number of *other* people here (hidden by CSS when `0`... Rust may set `hidden`). |
 
+### Top-right: account chip (JS, `web/account.js`)
+Rust doesn't touch these; none carries `data-action`. State comes from `GET /api/auth/config`.
+| selector | dir | meaning |
+|---|---|---|
+| `#account[data-state]` | JS | `unknown` (before the fetch) \| `signed-out` \| `signed-in`. |
+| `a#account-signin` | JS `hidden`, `href` | "Sign in", shown when signed out. `href` is `/login?next=/b/<id>`, so sign-in returns to the board. |
+| `button#account-btn` | JS `hidden`, `aria-expanded` | Avatar with the account's initials (`#account-initials`), shown when signed in. Opens `#account-menu` (`aria-haspopup="menu"`). Dark ink fill, so it reads differently from the presence `#self-avatar`. |
+| `#account-menu` | JS `hidden` | `role="menu"` under the chip: `#account-name`, `#account-email`, then items `[data-account-item="boards"]` (→ `/account#boards`), `[data-account-item="account"]` (→ `/account`), `[data-account-item="sign-out"]` (POST `/auth/logout`, then reload). Closes on Escape, outside pointerdown, Tab; arrows/Home/End move focus, and keys are stopped before the canvas shortcuts. |
+
 ### Name (localStorage)
 | item | dir | meaning |
 |---|---|---|
@@ -99,6 +108,54 @@ presentational and may change without notice. **R** = Rust reads, **W** = Rust w
 | `#fatal-detail` | **W** `textContent` | Technical detail (error string). |
 | `#toasts` | **W** children or call `window.xtt.toast(msg, kind)` | `aria-live="polite"`. `kind` = `info` \| `success` \| `error`. |
 | `#sr-status` | **W** `textContent` | Visually hidden live region for screen-reader announcements ("Rectangle created", "3 selected"). |
+
+### Access gate (private boards)
+| selector | dir | meaning |
+|---|---|---|
+| `#access-gate` | **W** `hidden` | Full-screen card shown when the server refuses the board (close 4401 / 4403). Terminal: the client stops reconnecting. Hides `#ui` and `#empty-state` via CSS. |
+| `body[data-gate]` | **W** | `sign-in` (4401: not signed in) \| `forbidden` (4403: signed in, not the owner or a member). Absent otherwise. |
+| `#access-gate-title`, `#access-gate-msg` | **W** `textContent` | Per refusal (`ui::format::gate_text`). |
+| `a#access-gate-signin` | **W** `href`, `hidden` | `/login?next=<path+search>`; shown only for `sign-in`. "New board" (`/`) is always there. |
+
+### Share dialog: owner controls (JS, `web/account.js`)
+Filled from `GET /api/boards/{id}` each time `#share-dialog` opens. Non-owners see only the
+link and `#share-desc`, which reads differently for a private board.
+| selector | meaning |
+|---|---|
+| `#share-desc` | Public: "Anyone with the link can view and edit…"; private: "Only the owner and members…". |
+| `#share-owner` | `hidden` unless the viewer owns the board. |
+| `#share-owner [role=radio][data-visibility="private"\|"public"]` | `aria-checked`. Click PATCHes `/api/boards/{id}` `{visibility}`; reverts on failure. Arrow keys move between them. |
+| `#share-invite-create` | POST `/api/boards/{id}/invites`; shows `#share-invite-new` with the link in `#share-invite-url` (`#share-invite-copy` copies it). |
+| `#share-invites` | Active invite links, each with a revoke button (`aria-label="Revoke invite link"`). |
+| `#share-members` | The owner, then members, each with a remove button (`aria-label="Remove <name>"`). Removing closes their socket (they get the access gate). |
+| `#share-delete` | Confirms, DELETEs the board, then goes to `/`. |
+
+### Account pages
+Standalone documents (`body.page`, normal scrolling), sharing `web/auth.js` (`window.xttAuth`:
+`api`, `safeNext`, `errorText`, `providerLabel`…). They read the theme from
+`localStorage["xtt:theme"]` like the board.
+
+**`/login?next=<path>`** (`web/login.html`, `web/login.js`). `next` is a board, an invite or
+`/account` (else `/`), and is carried through every step. One step shows at a time
+(`body[data-step]` = `loading` \| `providers` \| `2fa` \| `done`):
+| selector | meaning |
+|---|---|
+| `#login-providers` | `a[data-provider="github"\|"google"\|"apple"]` buttons, shown when enabled, linking to `/auth/<p>/start?next=`. `form#login-dev` (`#login-dev-name`) when `XTT_DEV_LOGIN` is on. `#login-none` when nothing is. |
+| `#login-error` | `role="alert"`, from `#error=<code>` (the OAuth callback's failure redirect), then removed from the URL. |
+| `#login-2fa` | At `#2fa`, or whenever the session is `mfa_pending`. `#login-2fa-form` / `#login-2fa-code` take a 6-digit TOTP code or a recovery code; `#login-2fa-error`; `#login-2fa-cancel` signs out and goes back to the providers. Too many wrong codes return to the providers with an error. |
+| `#login-done` | Already signed in and no `next`: name, Continue, Account settings, Sign out. With a `next`, the page goes straight there. |
+
+**`/account`** (`web/account.html`, `web/account-page.js`). Signed out → `/login?next=/account`.
+`body[data-loading]` until `/api/me` answers. `#error=<code>` (a failed link) shows in `#account-error`.
+| selector | meaning |
+|---|---|
+| `#boards` / `#account-boards` | My boards: `li[data-board-id][data-role="owner"\|"member"]`, linking to `/b/<id>`, with visibility or owner and date. `#account-boards-empty` when none. `/account#boards` scrolls here. |
+| `#account-providers` | `li[data-provider]` for every enabled or linked provider: `a[data-link]` (`/auth/<p>/start?intent=link&next=/account`) or `button[data-unlink]` (DELETE `/api/me/identities/<p>`, disabled for the last one). |
+| `#two-factor` | One of `#totp-off` (`#totp-setup`), `#totp-enroll` (`#totp-qr` SVG, `#totp-secret`, `#totp-uri` otpauth link, `#totp-enable-form`), `#totp-codes` (`#totp-codes-list`, shown once, with Copy / Download / `#totp-codes-done`), `#totp-on` (`#totp-disable-form`, a code or recovery code). `#totp-badge` "On"; errors in `#totp-error`. |
+| `#account-signout` | POST `/auth/logout`, then `/login`. |
+
+**`/i/{token}`** (`web/invite.html`): signed out → `/login?next=/i/{token}`; signed in →
+`#invite-join` POSTs `/api/invites/{token}/accept`, then opens the board.
 
 ### JS helper API (`window.xtt`, defined before wasm init)
 ```js
@@ -138,7 +195,7 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│ [xtt]           ┌─ toolbar (top-center) ───────────────┐   ● Online [AB][CD] [Share] [YO] │
+│ [xtt]      ┌─ toolbar (top-center) ───────────────┐  ● Online [AB][CD][YO] [Share] [Sign in|AL▾] │
 │                 │ ⌖ ✋ | ▭ ◯ ◇ ╱ → ✎ T ▢ ⌫ | 🔒        │                 │
 │ ┌ style ┐       └──────────────────────────────────────┘                 │
 │ │Stroke │                                                                │
@@ -154,6 +211,9 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
 ```
 * All chrome floats above the canvas at `--space-3` (12 px) from the edges, `--radius-lg`
   rounded "islands" with `--shadow-island`. Canvas gets all pointer events not on an island.
+* Top-right, left to right: connection, presence (others, then you), Share, then the account
+  chip ("Sign in", or your account avatar with its menu).
+* **≤ 1140 px**: the toolbar drops below the top-right cluster (they'd meet otherwise).
 * **≤ 720 px**: toolbar becomes horizontally scrollable (scroll-snap, fade edges), app name hidden,
   presence shows max 2 avatars + `+N`, share collapses to icon-only, the style panel becomes a
   bottom sheet above the zoom row, collapsed to a single "Style" pill until tapped.
@@ -414,6 +474,8 @@ font M (20), text top-left aligned, stroke none.
 generation + localStorage + `xtt:rename`; opening/closing help/share/name dialogs; `?` key;
 copy share link to clipboard; toast rendering; context-menu closing; notice dismissal;
 mobile style-panel collapse; toolbar roving focus; showing `#fatal` if `init()` rejects.
+`web/account.js` (also plain JS, no canvas state) runs the account chip and the share
+dialog's owner controls.
 
 **Rust (crates/client/src/ui + app):** everything that reflects or changes board/app state:
 tool selection, style values, selection-dependent panel visibility, undo/redo enablement,

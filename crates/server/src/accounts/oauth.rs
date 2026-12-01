@@ -42,8 +42,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/me/identities/{provider}", delete(unlink))
 }
 
-/// Where to go after signing in: `next` if it's a local board or invite path, else `/`.
-/// Anything that could leave the site (`//host`, `https://..`, backslashes) is refused.
+/// Where to go after signing in: `next` if it's a local board or invite path, or the
+/// account page (where linking a provider starts), else `/`. Anything that could leave the
+/// site (`//host`, `https://..`, backslashes) is refused.
 pub fn safe_next(next: Option<&str>) -> &str {
     match next {
         Some(n) if is_local_next(n) => n,
@@ -52,6 +53,9 @@ pub fn safe_next(next: Option<&str>) -> &str {
 }
 
 fn is_local_next(n: &str) -> bool {
+    if n == "/account" {
+        return true;
+    }
     let Some(rest) = n.strip_prefix("/b/").or_else(|| n.strip_prefix("/i/")) else {
         return false;
     };
@@ -329,11 +333,30 @@ async fn sign_in(
         Err(e) => return internal("oauth sign-in", e),
     };
     // With TOTP on, this is only the first factor: the session stays `mfa_pending` until a
-    // code is posted to `/auth/2fa` from `/login#2fa`.
-    let to = if mfa { "/login#2fa" } else { next };
-    let mut r = Redirect::to(to).into_response();
+    // code is posted to `/auth/2fa` from `/login#2fa`, which then goes on to `next`.
+    let to = if !mfa {
+        next.to_string()
+    } else if next == "/" {
+        "/login#2fa".to_string()
+    } else {
+        format!("/login?next={}#2fa", encode_next(next))
+    };
+    let mut r = Redirect::to(&to).into_response();
     r.headers_mut().append(header::SET_COOKIE, cookie);
     r
+}
+
+/// Percent-encode a `safe_next` path for a query string (keeps unreserved chars and `/`).
+fn encode_next(next: &str) -> String {
+    let mut out = String::with_capacity(next.len());
+    for b in next.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 async fn link_to_session(
@@ -386,7 +409,13 @@ mod tests {
 
     #[test]
     fn next_must_be_a_local_board_or_invite_path() {
-        for ok in ["/b/abc", "/i/xyz", "/b/abc?x=1#y", "/b/a-b_c.d~"] {
+        for ok in [
+            "/b/abc",
+            "/i/xyz",
+            "/b/abc?x=1#y",
+            "/b/a-b_c.d~",
+            "/account",
+        ] {
             assert_eq!(safe_next(Some(ok)), ok, "{ok}");
         }
         for bad in [
@@ -396,6 +425,8 @@ mod tests {
             "/i/",
             "/b",
             "/login",
+            "/account/x",
+            "/account?x",
             "/api/me",
             "b/abc",
             "//evil.example",
@@ -414,6 +445,12 @@ mod tests {
         }
         assert_eq!(safe_next(None), "/");
         assert_eq!(safe_next(Some(&format!("/b/{}", "a".repeat(600)))), "/");
+    }
+
+    #[test]
+    fn next_is_encoded_for_the_2fa_redirect() {
+        assert_eq!(encode_next("/b/abc"), "/b/abc");
+        assert_eq!(encode_next("/b/a?x=1#y"), "/b/a%3Fx%3D1%23y");
     }
 
     #[test]

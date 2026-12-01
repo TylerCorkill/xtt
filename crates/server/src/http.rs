@@ -1,4 +1,4 @@
-//! HTTP routes: static client, health, board export, WS upgrade.
+//! HTTP routes: static client and account pages, health, board export, WS upgrade.
 //!
 //! Static files are served precompressed when a `.br`/`.gz` sibling exists (written by
 //! `scripts/dist-web.sh` in the Docker build), so there is no per-request compression CPU.
@@ -34,13 +34,18 @@ pub fn router(state: AppState) -> Router {
         .precompressed_br()
         .precompressed_gzip()
         .fallback(index.clone());
-    // Invite landing page; it redeems the token with a POST (accounts/boards.rs).
-    let invite = ServeFile::new(web_dir.join("invite.html"))
-        .precompressed_br()
-        .precompressed_gzip();
+    let page = |name: &str| {
+        ServeFile::new(web_dir.join(name))
+            .precompressed_br()
+            .precompressed_gzip()
+    };
     let statics = Router::new()
         .route_service("/b/{id}", index)
-        .route_service("/i/{token}", invite)
+        // Invite landing page; it redeems the token with a POST (accounts/boards.rs).
+        .route_service("/i/{token}", page("invite.html"))
+        // Sign-in (providers, the `#2fa` code step) and account settings.
+        .route_service("/login", page("login.html"))
+        .route_service("/account", page("account.html"))
         .nest_service("/pkg", pkg)
         .fallback_service(files)
         .layer(middleware::from_fn(cache_control));
@@ -105,7 +110,13 @@ async fn export(
     let res = match from_actor(&state, &id, user).await {
         Some(r) => r,
         None => match board::load(state.store(), &id, 0, 0).await {
-            Ok(m) => acl::decide(m.acl.as_ref(), user, m.seq, true)
+            Ok(m) => acl::decide(
+                m.acl.as_ref(),
+                user,
+                m.seq,
+                true,
+                state.config().allow_unowned_boards,
+            )
                 .as_read()
                 .map(|()| ExportData {
                     seq: m.seq,

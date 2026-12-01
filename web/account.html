@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>Account — xtt</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script>
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem('xtt:theme'); } catch (e) {}
+    if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+  })();
+</script>
+</head>
+<!-- Served at /account (signed out → /login?next=/account). Filled by account-page.js from
+     /api/me and /api/boards. `#boards` jumps to My boards; `#error=<code>` comes back from
+     a failed provider link. -->
+<body class="page account-page" data-loading>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M5 16c2-6 4-9 6-9s1 7 3 7 3-5 5-7" stroke-width="2.4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 018 0v2.5"/></symbol>
+    <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 017.6-1.7"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  </defs>
+</svg>
+<header class="page-head">
+  <a class="auth-brand" href="/"><svg class="icon"><use href="#i-logo"/></svg><span>xtt</span></a>
+  <div class="page-head-actions">
+    <a class="btn" href="/"><svg class="icon"><use href="#i-plus"/></svg><span>New board</span></a>
+    <button type="button" id="account-signout" class="btn">Sign out</button>
+  </div>
+</header>
+
+<main class="account-main">
+  <h1>Account</h1>
+  <p class="auth-sub" id="account-who">Loading…</p>
+  <p id="account-error" class="auth-error" role="alert" hidden></p>
+
+  <section class="account-card" id="boards" aria-labelledby="boards-title">
+    <h2 id="boards-title">My boards</h2>
+    <p class="share-note">Boards you own or were invited to. A new board you open while signed in becomes yours, and private.</p>
+    <ul id="account-boards" class="share-list account-list" aria-labelledby="boards-title"></ul>
+    <p id="account-boards-empty" class="share-empty" hidden>No boards yet. <a href="/">Start one</a>.</p>
+  </section>
+
+  <section class="account-card" id="sign-in-methods" aria-labelledby="providers-title">
+    <h2 id="providers-title">Sign-in methods</h2>
+    <p class="share-note">Link more than one so you can sign in either way. Accounts are never linked by email on their own.</p>
+    <ul id="account-providers" class="share-list account-list" aria-labelledby="providers-title"></ul>
+  </section>
+
+  <section class="account-card" id="two-factor" aria-labelledby="totp-title">
+    <h2 id="totp-title">Two-factor authentication <span id="totp-badge" class="account-badge" hidden>On</span></h2>
+
+    <div id="totp-off" hidden>
+      <p class="share-note">Ask for a code from an authenticator app each time you sign in, as well as your provider.</p>
+      <button type="button" id="totp-setup" class="btn btn--primary">Set up</button>
+    </div>
+
+    <div id="totp-enroll" hidden>
+      <p class="share-note">Scan this QR code with your authenticator app (1Password, Google Authenticator, Authy…), then enter the 6-digit code it shows.</p>
+      <div class="totp-enroll">
+        <div id="totp-qr" class="totp-qr" role="img" aria-label="QR code for your authenticator app"></div>
+        <div class="totp-manual">
+          <p class="share-note">Can’t scan it? Enter this key by hand:</p>
+          <code id="totp-secret" class="totp-secret"></code>
+          <p class="share-note"><a id="totp-uri" href="#">Open in an authenticator app on this device</a></p>
+        </div>
+      </div>
+      <form id="totp-enable-form" class="account-form">
+        <label for="totp-enable-code" class="sr-only">6-digit code</label>
+        <div class="field-row">
+          <input id="totp-enable-code" class="input auth-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required placeholder="123456">
+          <button type="submit" class="btn btn--primary">Turn on</button>
+          <button type="button" id="totp-enroll-cancel" class="btn">Cancel</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="totp-codes" hidden>
+      <p class="share-note"><strong>Save these recovery codes.</strong> Each one signs you in once if you lose your authenticator. They won’t be shown again.</p>
+      <ol id="totp-codes-list" class="recovery-codes"></ol>
+      <div class="account-actions">
+        <button type="button" id="totp-codes-copy" class="btn">Copy</button>
+        <button type="button" id="totp-codes-download" class="btn">Download</button>
+        <button type="button" id="totp-codes-done" class="btn btn--primary">I’ve saved them</button>
+      </div>
+    </div>
+
+    <div id="totp-on" hidden>
+      <p class="share-note">Signing in asks for a code from your authenticator app. To turn it off, enter a code or a recovery code.</p>
+      <form id="totp-disable-form" class="account-form">
+        <label for="totp-disable-code" class="sr-only">Code or recovery code</label>
+        <div class="field-row">
+          <input id="totp-disable-code" class="input auth-code" type="text" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="40" required placeholder="Code or recovery code">
+          <button type="submit" class="btn btn--danger">Turn off</button>
+        </div>
+      </form>
+    </div>
+    <p id="totp-error" class="auth-error" role="alert" hidden></p>
+  </section>
+</main>
+<div id="toasts" class="toasts page-toasts" aria-live="polite"></div>
+<script src="/auth.js"></script>
+<script src="/account-page.js"></script>
+</body>
+</html>

@@ -7,7 +7,8 @@ native server, wasm32 client rendering with WebGPU (via `wgpu`, WebGL2 fallback)
  Browser (wasm32)                                     Server (tokio)
  ┌──────────────────────────────────────────┐        ┌───────────────────────────────┐
  │ ui/ (DOM shell from web/)                │        │ axum: /, /b/{id}, /ws/{id},   │
- │   ↕                                      │        │       /api/boards/{id}/export │
+ │   ↕                                      │        │  /login, /account, /i/{tok},  │
+ │                                          │        │  /auth/*, /api/*              │
  │ app.rs  rAF loop ── tools/ (input→ops)   │  WS    │        │                      │
  │   │        │                             │ binary │  BoardRegistry                │
  │   │      store/ (xtt-doc + R-tree)       │postcard│   └─ BoardActor (1 per board) │
@@ -50,10 +51,16 @@ S→others PeerJoined
 C→S Ops{batch_id, ops}      S→C Ack{batch_id, seq}     S→others RemoteOps{from, seq, ops}
 C→S Presence(..)            S→all PeerPresenceBatch[(client_id, presence)] (per tick)
 ```
+A refused join gets `Error{SignInRequired|Forbidden}` and a close with **4401** (not signed
+in) or **4403** (signed in, not allowed). The client treats both as terminal: no reconnect,
+it shows `#access-gate`. The same codes close a connected peer whose access is revoked.
 Limits: frame ≤ 1 MiB, per-connection rate limit, protocol version mismatch → `Error` + close.
 Server frames ≥ 1 KiB go out lz4-compressed (`ServerMsg::Compressed`) when that saves ≥ 1/8;
 `decode_server_msg` unwraps them. Snapshots pack each element's stamps (`xtt-doc` `stamps.rs`):
 a stamp equal to the element's `kind_stamp` costs one bit. Protocol history: `PROTOCOL_VERSION` docs.
+The current version is **3**: v2 packed stamps, batched presence and compressed frames; v3
+added access control (the error codes and close codes above). Identity never travels in
+`Hello`: the server reads the `xtt_session` cookie on the WebSocket upgrade.
 
 ## Server
 * `BoardRegistry`: `board_id → mpsc::Sender<BoardCmd>`; spawns a `BoardActor` on first join,
@@ -65,8 +72,47 @@ a stamp equal to the element's `kind_stamp` costs one bit. Protocol history: `PR
   idle eviction, then older ops are truncated beyond a retention window used for deltas.
   `snapshots.format` says how a snapshot is encoded (`server/src/legacy.rs`); a board loaded from
   an older format rewrites its snapshot in the current one straight away.
+* Access: the actor also holds the board's ACL and decides every join and export (see
+  [Accounts and access](#accounts-and-access)).
 * Scaling path (not built): boards are independent → shard by `board_id` behind a sticky
   load balancer; swap SQLite for Postgres; presence could move to Redis pub/sub.
+
+## Accounts and access
+Accounts are optional: an anonymous visitor can still create and edit public boards. The code
+is in `crates/server/src/accounts/` and `acl.rs`; the pages are `web/login.html`,
+`web/account.html`, `web/invite.html`, plus the account chip and the share dialog's owner
+section in `web/account.js`.
+
+* **Sessions** (`session.rs`): the `xtt_session` cookie (`HttpOnly`, `SameSite=Lax`, `Secure`
+  on https) holds 32 random bytes; the DB keeps only their sha256. A session lasts 30 days
+  from last use, sliding at most once a minute. `MaybeUser` / `RequireUser` extract it.
+  Non-GET `/api/*` and `/auth/*` requests need a matching `Origin` (`host::csrf_ok`).
+* **Providers** (`oauth.rs`, `providers.rs`): GitHub (OAuth2), Google and Apple (OIDC), each on
+  when its env vars are set. `/auth/{p}/start?next=&intent=login|link` seals state, nonce,
+  PKCE verifier, `next` and the intent into the `xtt_oauth` cookie (AES-GCM under
+  `XTT_SECRET_KEY`); the callback checks it, then signs in, signs up or links. `next` is
+  limited to `/b/…`, `/i/…` or `/account`. Identities are never linked by email: a signed-in
+  user links another provider explicitly from `/account`. `XTT_ALLOW_SIGNUP=0` refuses new
+  identities. `XTT_DEV_LOGIN=1` adds `POST /auth/dev {name}` for tests.
+* **TOTP** (`totp.rs`): optional second factor with sealed secrets, replay protection
+  (`last_step`) and ten single-use recovery codes, stored hashed. A user with TOTP on gets an
+  `mfa_pending` session from any sign-in (10 minutes, no sliding, signed out everywhere);
+  `/login#2fa` posts the code to `/auth/2fa`, which swaps it for a full session. Five wrong
+  codes revoke the pending session.
+* **ACL in the actor** (`acl.rs`, `board.rs`): a board with no `boards` row is unowned and
+  public, forever. The **claim rule**: a signed-in user who joins a board id with no data
+  (seq 0) and no other peers claims it, and it starts private. A private board admits its
+  owner and members; a public one admits everyone. The actor runs `acl::decide` for every
+  join and export, so a claim can't race another joiner. `XTT_ALLOW_UNOWNED_BOARDS=0` turns
+  unowned boards off: anonymous joins need sign-in, signed-in users can still claim an empty
+  board, and an unowned board with data is refused to everyone.
+* **Management** (`accounts/boards.rs`): the owner changes visibility, makes invite links
+  (`/i/{token}`, 7 days, stored as sha256, redeemed by POST only so link previews can't use
+  them), removes members and deletes the board. Each write sends the actor
+  `BoardCmd::AclChanged`; it reloads the ACL and closes peers who lost access with 4401/4403.
+  `GET /api/boards` lists the boards a user owns or belongs to (the account page's My boards).
+* `GET /api/auth/config` always answers 200 with the enabled providers and the signed-in user
+  (or null, and `mfa_pending`), so the board page's chip never logs a 401.
 
 ## Client
 * `app.rs` owns everything and runs a `requestAnimationFrame` loop; renders only when dirty.

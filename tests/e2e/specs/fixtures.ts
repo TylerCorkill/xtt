@@ -16,7 +16,7 @@ export function boardId(info: TestInfo): string {
   return `e2e-${info.project.name}-${slug}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-async function prepContext(ctx: BrowserContext, name: string, info: TestInfo) {
+export async function prepContext(ctx: BrowserContext, name: string, info: TestInfo) {
   await ctx.addInitScript((n) => {
     try { localStorage.setItem('xtt:name', n); } catch {}
   }, name);
@@ -34,6 +34,12 @@ export async function openBoard(page: Page, id: string) {
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(`/b/${id}`);
+  await waitForBoard(page, errors);
+  (page as any).__errors = errors;
+}
+
+/** Wait until the board page already loaded in `page` is ready and online (skips if no GPU backend). */
+export async function waitForBoard(page: Page, errors: string[] = []) {
   await page.waitForFunction(() => {
     const s = document.body?.dataset.boot;
     return s === 'ready' || s === 'failed';
@@ -44,7 +50,6 @@ export async function openBoard(page: Page, id: string) {
     base.skip(true, `renderer could not start in this environment: ${detail} ${errors.join(' | ')}`);
   }
   await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'online', { timeout: 15_000 });
-  (page as any).__errors = errors;
 }
 
 export async function selectTool(page: Page, tool: string) {
