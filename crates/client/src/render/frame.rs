@@ -1,6 +1,13 @@
 //! CPU frame building: turns a [`Scene`] into GPU-ready arrays (shape instances, path triangles,
 //! text items) grouped into paint-order-preserving layers. No GPU types here → unit-testable.
 //!
+//! A frame has two parts:
+//! * [`Content`]: the document elements, culled to a rect the caller picks (the renderer uses
+//!   an overscanned view). Geometry is in world space, so the renderer keeps it across frames
+//!   in which only the camera moved.
+//! * [`OverlayData`]: grid, selection, hover, marquee and remote cursors. Small, partly sized in
+//!   screen px, rebuilt every rendered frame and drawn last.
+//!
 //! Batching: every element belongs to one pipeline (shapes < paths < text, drawn in that order
 //! inside a layer). An element is pushed to a later layer only if it overlaps an earlier element
 //! that would otherwise be painted above it. Boards with little overlap render in ~3 draw calls
@@ -8,12 +15,12 @@
 
 use super::paths::{self, Mesh, PathCache};
 use super::style::*;
-use super::{Overlay, Scene, SelectionBox};
+use super::text::text_sig;
+use super::{Scene, SelectionBox};
+use crate::idmap::{IdMap, IdSet};
 use bytemuck::{Pod, Zeroable};
-use lyon::tessellation::LineCap;
-use std::collections::HashMap;
 use std::ops::Range;
-use xtt_doc::{Color, Element, ElementId, ElementKind, Point, StrokeStyle};
+use xtt_doc::{Color, Element, ElementId, ElementKind, StrokeStyle};
 use xtt_protocol::Rect;
 
 pub const KIND_RECT: u32 = 0;
@@ -44,11 +51,14 @@ pub enum Align {
     Center,
 }
 
+/// A text to draw. The string itself isn't copied: it was handed to [`TextSink::shape`] while
+/// the frame was built, and `sig` says when it has to be shaped again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextItem {
     /// Cache key (element id or label hash).
     pub key: u128,
-    pub text: String,
+    /// Shaping signature (see [`text_sig`]).
+    pub sig: u64,
     /// World-space top-left of the layout box.
     pub x: f32,
     pub y: f32,
@@ -61,6 +71,24 @@ pub struct TextItem {
     pub color: [u8; 4],
 }
 
+/// Text measurement + shaping used while building a frame.
+pub trait TextSink {
+    /// Width (world units) of a single line of `text` at `font_size`.
+    fn measure(&mut self, text: &str, font_size: f32) -> f32;
+    /// Make sure `item` (whose content is `text`) is shaped. Cheap when `item.sig` is unchanged.
+    fn shape(&mut self, item: &TextItem, text: &str);
+}
+
+/// [`TextSink`] without a font: widths are estimated and nothing is shaped (tests).
+pub struct EstimateText;
+
+impl TextSink for EstimateText {
+    fn measure(&mut self, text: &str, font_size: f32) -> f32 {
+        estimate_width(text, font_size)
+    }
+    fn shape(&mut self, _: &TextItem, _: &str) {}
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layer {
     pub shapes: Range<u32>,
@@ -68,22 +96,52 @@ pub struct Layer {
     pub texts: Range<usize>,
 }
 
+/// Document elements of a frame, in paint-order layers.
 #[derive(Default)]
-pub struct FrameData {
+pub struct Content {
     pub shapes: Vec<ShapeInstance>,
     pub mesh: Mesh,
     pub texts: Vec<TextItem>,
     pub layers: Vec<Layer>,
+    /// Elements built (after culling).
+    pub elements: u32,
 }
 
-impl FrameData {
+impl Content {
     pub fn clear(&mut self) {
         self.shapes.clear();
         self.mesh.verts.clear();
         self.mesh.indices.clear();
         self.texts.clear();
         self.layers.clear();
+        self.elements = 0;
     }
+}
+
+/// Grid + overlay of a frame: drawn as one final layer (grid first, beneath everything).
+#[derive(Default)]
+pub struct OverlayData {
+    pub grid: Option<ShapeInstance>,
+    pub shapes: Vec<ShapeInstance>,
+    /// Indices start at 0 (relative to this mesh's own vertices).
+    pub mesh: Mesh,
+    pub texts: Vec<TextItem>,
+}
+
+impl OverlayData {
+    pub fn clear(&mut self) {
+        self.grid = None;
+        self.shapes.clear();
+        self.mesh.verts.clear();
+        self.mesh.indices.clear();
+        self.texts.clear();
+    }
+}
+
+#[derive(Default)]
+pub struct FrameData {
+    pub content: Content,
+    pub overlay: OverlayData,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -101,41 +159,59 @@ pub fn pipe_of(kind: ElementKind) -> Pipe {
     }
 }
 
-/// Axis-aligned world bounds of an element (rotation + stroke + sticky shadow included).
+/// Axis-aligned world bounds of everything the renderer may draw for an element: rotation,
+/// stroke, polyline points + arrowheads, freehand width, sticky shadow and text overflow.
+/// The store indexes elements by this box, so culling never drops something still on screen.
 pub fn element_aabb(el: &Element) -> Rect {
     let t = &el.transform;
-    let pad = el.stroke_width.max(0.0) * 0.5 + 1.0 + if el.kind == ElementKind::Sticky { 12.0 } else { 0.0 };
+    let sw = el.stroke_width.max(0.0);
+    let pad = sw * 0.5 + 1.0 + if el.kind == ElementKind::Sticky { 12.0 } else { 0.0 };
     let (w, h) = (t.w.abs(), t.h.abs());
     let (cx, cy) = (t.x + t.w * 0.5, t.y + t.h * 0.5);
     let (s, c) = t.rotation.sin_cos();
     let hw = (w * c.abs() + h * s.abs()) * 0.5 + pad;
     let hh = (w * s.abs() + h * c.abs()) * 0.5 + pad;
     let mut r = Rect { x: cx - hw, y: cy - hh, w: hw * 2.0, h: hh * 2.0 };
-    if el.kind == ElementKind::Text {
-        // Text isn't rotated by the renderer and may overflow its box: estimate its extent.
-        let max_chars = el.text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
-        let est_w = if t.w > 1.0 { t.w } else { max_chars * el.font_size * 0.62 };
-        let n_lines = el.text.lines().count().max(1) as f32;
-        let wrapped = if t.w > 1.0 { (max_chars * el.font_size * 0.55 / t.w).ceil().max(1.0) } else { 1.0 };
-        let est_h = n_lines * wrapped * el.font_size * LINE_HEIGHT;
-        r = Rect { x: t.x - pad, y: t.y - pad, w: est_w.max(t.w) + 2.0 * pad, h: est_h.max(t.h) + 2.0 * pad };
+    match el.kind {
+        ElementKind::Text => {
+            // Text isn't rotated by the renderer and may overflow its box: estimate its extent.
+            let max_chars = el.text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+            let est_w = if t.w > 1.0 { t.w } else { max_chars * el.font_size * 0.62 };
+            let n_lines = el.text.lines().count().max(1) as f32;
+            let wrapped = if t.w > 1.0 { (max_chars * el.font_size * 0.55 / t.w).ceil().max(1.0) } else { 1.0 };
+            let est_h = n_lines * wrapped * el.font_size * LINE_HEIGHT;
+            r = Rect { x: t.x - pad, y: t.y - pad, w: est_w.max(t.w) + 2.0 * pad, h: est_h.max(t.h) + 2.0 * pad };
+        }
+        ElementKind::Line | ElementKind::Arrow | ElementKind::Freehand if !el.points.is_empty() => {
+            // Points may lie outside the transform box; `bounds()` covers them + arrowheads.
+            let (a, b) = el.bounds();
+            let extra = 1.0 + if el.kind == ElementKind::Freehand { sw * 0.5 + 1.0 } else { 0.0 };
+            r = rect_union(r, Rect { x: a.x - extra, y: a.y - extra, w: b.x - a.x + 2.0 * extra, h: b.y - a.y + 2.0 * extra });
+        }
+        _ => {}
     }
     r
 }
 
-/// Bounds of the overlay preview. Its points may be world space with an identity transform
-/// (a live stroke), so use the points rather than the transform's box.
-fn preview_aabb(el: &Element) -> Rect {
-    if el.points.is_empty() {
-        return element_aabb(el);
-    }
-    let (a, b) = el.bounds();
-    let pad = el.stroke_width.max(0.0) + 1.0;
-    Rect { x: a.x - pad, y: a.y - pad, w: b.x - a.x + 2.0 * pad, h: b.y - a.y + 2.0 * pad }
+fn rect_union(a: Rect, b: Rect) -> Rect {
+    let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+    let (x1, y1) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+    Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
 
 pub fn intersects(a: &Rect, b: &Rect) -> bool {
     a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h
+}
+
+/// Is `inner` fully inside `outer`?
+pub fn contains(outer: &Rect, inner: &Rect) -> bool {
+    inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h
+}
+
+/// `r` grown by `frac` of its size on each side.
+pub fn overscan(r: Rect, frac: f32) -> Rect {
+    let (dx, dy) = (r.w.abs() * frac, r.h.abs() * frac);
+    Rect { x: r.x - dx, y: r.y - dy, w: r.w + 2.0 * dx, h: r.h + 2.0 * dy }
 }
 
 /// Input to [`assign_layers`]: element bounds + pipeline. Stickies also occupy the text pipe
@@ -147,13 +223,34 @@ pub struct LayerItem {
     pub text_rect: Option<Rect>,
 }
 
+/// Buffers for [`assign_layers_into`], kept between frames so building doesn't allocate.
+#[derive(Default)]
+pub struct LayerScratch {
+    spans: Vec<(usize, usize, usize, usize)>,
+    start: Vec<u32>,
+    fill: Vec<u32>,
+    list: Vec<u32>,
+    /// `stamp[j] == epoch` ⇔ item j was already tested against the current item.
+    stamp: Vec<u32>,
+    epoch: u32,
+    pub layers: Vec<u32>,
+}
+
 /// Assign each item a layer index so that drawing layers in order, and within a layer
 /// pipelines in `Pipe` order, preserves paint order for every overlapping pair.
+pub fn assign_layers(items: &[LayerItem], area: Rect) -> Vec<u32> {
+    let mut s = LayerScratch::default();
+    assign_layers_into(items, area, &mut s);
+    s.layers
+}
+
+/// [`assign_layers`] into `s.layers`, reusing `s`'s buffers.
 ///
 /// Broad phase: uniform grid over `area` (sized to the item count) built with a counting sort
-/// into flat arrays; narrow phase: exact AABB intersection. O(n · items-per-cell).
-/// Items should be culled to `area` first (outside parts are clamped to border cells).
-pub fn assign_layers(items: &[LayerItem], area: Rect) -> Vec<u32> {
+/// into flat arrays; narrow phase: exact AABB intersection, each pair tested once even when the
+/// items share several cells. O(n · items-per-cell). Items should be culled to `area` first
+/// (outside parts are clamped to border cells).
+pub fn assign_layers_into(items: &[LayerItem], area: Rect, s: &mut LayerScratch) {
     let n = items.len();
     let g = ((n as f32).sqrt() * 1.5).clamp(8.0, 128.0) as usize;
     let (cw, ch) = (area.w.max(1e-3) / g as f32, area.h.max(1e-3) / g as f32);
@@ -164,65 +261,76 @@ pub fn assign_layers(items: &[LayerItem], area: Rect) -> Vec<u32> {
     // union of an item's rects (main + text) for cell registration
     let reg = |it: &LayerItem| match &it.text_rect {
         None => it.rect,
-        Some(t) => {
-            let (x0, y0) = (it.rect.x.min(t.x), it.rect.y.min(t.y));
-            let (x1, y1) = ((it.rect.x + it.rect.w).max(t.x + t.w), (it.rect.y + it.rect.h).max(t.y + t.h));
-            Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
-        }
+        Some(t) => rect_union(it.rect, *t),
     };
-    let spans: Vec<_> = items.iter().map(|it| span(&reg(it))).collect();
+    s.spans.clear();
+    s.spans.extend(items.iter().map(|it| span(&reg(it))));
     // counting sort: cell → item indices (ascending)
-    let mut start = vec![0u32; g * g + 1];
-    for &(x0, x1, y0, y1) in &spans {
+    s.start.clear();
+    s.start.resize(g * g + 1, 0);
+    for &(x0, x1, y0, y1) in &s.spans {
         for y in y0..=y1 {
             for x in x0..=x1 {
-                start[y * g + x + 1] += 1;
+                s.start[y * g + x + 1] += 1;
             }
         }
     }
     for c in 0..g * g {
-        start[c + 1] += start[c];
+        s.start[c + 1] += s.start[c];
     }
-    let mut fill = start.clone();
-    let mut list = vec![0u32; start[g * g] as usize];
-    for (i, &(x0, x1, y0, y1)) in spans.iter().enumerate() {
+    s.fill.clear();
+    s.fill.extend_from_slice(&s.start);
+    s.list.clear();
+    s.list.resize(s.start[g * g] as usize, 0);
+    for (i, &(x0, x1, y0, y1)) in s.spans.iter().enumerate() {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let c = y * g + x;
-                list[fill[c] as usize] = i as u32;
-                fill[c] += 1;
+                s.list[s.fill[c] as usize] = i as u32;
+                s.fill[c] += 1;
             }
         }
     }
+    if s.stamp.len() < n || s.epoch.checked_add(n as u32 + 1).is_none() {
+        s.stamp.clear();
+        s.stamp.resize(n, 0);
+        s.epoch = 0;
+    }
 
-    let mut layers = vec![0u32; n];
+    s.layers.clear();
+    s.layers.resize(n, 0);
     for (i, it) in items.iter().enumerate() {
+        s.epoch += 1;
+        let epoch = s.epoch;
         let p = it.pipe;
         let (x0, x1, y0, y1) = span(&it.rect);
         let mut layer = 0u32;
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let c = y * g + x;
-                for &j in &list[start[c] as usize..start[c + 1] as usize] {
+                for &j in &s.list[s.start[c] as usize..s.start[c + 1] as usize] {
                     let j = j as usize;
                     if j >= i {
                         break; // lists are ascending; only earlier items matter
                     }
+                    if s.stamp[j] == epoch {
+                        continue;
+                    }
+                    s.stamp[j] = epoch;
                     let o = &items[j];
                     if intersects(&it.rect, &o.rect) {
-                        layer = layer.max(layers[j] + (o.pipe > p) as u32);
+                        layer = layer.max(s.layers[j] + (o.pipe > p) as u32);
                     }
                     if let Some(tr) = &o.text_rect
                         && intersects(&it.rect, tr)
                     {
-                        layer = layer.max(layers[j] + (Pipe::Text > p) as u32);
+                        layer = layer.max(s.layers[j] + (Pipe::Text > p) as u32);
                     }
                 }
             }
         }
-        layers[i] = layer;
+        s.layers[i] = layer;
     }
-    layers
 }
 
 fn dash_bits(s: StrokeStyle) -> u32 {
@@ -258,106 +366,88 @@ fn shape_instance(el: &Element, theme: Theme) -> ShapeInstance {
     }
 }
 
-fn text_item(el: &Element, theme: Theme) -> Option<TextItem> {
+/// Text item for a Text/Sticky element. `version` is its store version (0 = unknown).
+fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
     if el.text.is_empty() {
         return None;
     }
     let t = &el.transform;
     let key = el.id.0.as_u128();
-    let item = match el.kind {
-        ElementKind::Text => TextItem {
-            key,
-            text: el.text.clone(),
-            x: t.x,
-            y: t.y,
-            font_size: el.font_size,
-            wrap: (t.w > 1.0).then_some(t.w),
-            align: Align::Left,
-            vcenter: None,
-            color: paths::with_opacity(theme.ink(el.stroke_color), el.opacity),
-        },
-        ElementKind::Sticky => TextItem {
-            key,
-            text: el.text.clone(),
-            x: t.x + STICKY_PADDING,
-            y: t.y + STICKY_PADDING,
-            font_size: el.font_size,
-            wrap: Some((t.w - 2.0 * STICKY_PADDING).max(1.0)),
-            align: Align::Center,
-            vcenter: Some((t.h - 2.0 * STICKY_PADDING).max(0.0)),
-            color: paths::with_opacity(STICKY_TEXT, el.opacity),
-        },
+    let (x, y, wrap, align, vcenter, color) = match el.kind {
+        ElementKind::Text => {
+            (t.x, t.y, (t.w > 1.0).then_some(t.w), Align::Left, None, paths::with_opacity(theme.ink(el.stroke_color), el.opacity))
+        }
+        ElementKind::Sticky => (
+            t.x + STICKY_PADDING,
+            t.y + STICKY_PADDING,
+            Some((t.w - 2.0 * STICKY_PADDING).max(1.0)),
+            Align::Center,
+            Some((t.h - 2.0 * STICKY_PADDING).max(0.0)),
+            paths::with_opacity(STICKY_TEXT, el.opacity),
+        ),
         _ => return None,
     };
-    Some(item)
+    let sig = text_sig(&el.text, version, el.font_size, wrap, align);
+    Some(TextItem { key, sig, x, y, font_size: el.font_size, wrap, align, vcenter, color })
 }
 
-/// Measures a single line of text: (text, font_size_world) → width in world units.
-pub type Measure<'a> = dyn FnMut(&str, f32) -> f32 + 'a;
-
-/// Build the whole frame. `path_cache.begin_frame()` is called by the caller.
-pub fn build_frame(scene: &Scene, cache: &mut PathCache, measure: &mut Measure, out: &mut FrameData) {
+/// Build the element part of a frame from the elements whose visual bounds meet `cull`.
+/// `path_cache.begin_frame*()` is called by the caller.
+pub fn build_content(
+    scene: &Scene,
+    cull: Rect,
+    tol_bucket: i32,
+    cache: &mut PathCache,
+    text: &mut dyn TextSink,
+    scratch: &mut LayerScratch,
+    out: &mut Content,
+) {
     out.clear();
-    let cam = scene.camera;
-    let zoom = cam.zoom.max(1e-4);
-    let (tol_bucket, tol) = paths::tolerance_for_zoom(zoom * cam.dpr.max(0.5));
     let ov = scene.overlay;
     let theme = ov.theme;
-    let pal = theme.palette();
+    let src = scene.source;
+    let visible = src.query(cull);
     // Elements about to be erased are drawn dimmed (few → cheap clones).
-    let erasing: Vec<Element> = if ov.erasing.is_empty() {
-        Vec::new()
+    let (dimmed, dim_of): (Vec<Element>, IdMap<ElementId, usize>) = if ov.erasing.is_empty() {
+        Default::default()
     } else {
-        scene
-            .elements
+        let erasing: IdSet<ElementId> = ov.erasing.iter().copied().collect();
+        let dimmed: Vec<Element> = visible
             .iter()
-            .filter(|e| ov.erasing.contains(&e.id))
-            .map(|e| {
-                let mut c = (*e).clone();
+            .filter(|v| erasing.contains(&v.el.id))
+            .map(|v| {
+                let mut c = v.el.clone();
                 c.opacity *= ERASING_OPACITY;
                 c
             })
-            .collect()
-    };
-    let dimmed = |e: &'_ Element| -> Option<usize> {
-        if erasing.is_empty() { None } else { erasing.iter().position(|d| d.id == e.id) }
+            .collect();
+        let idx = dimmed.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+        (dimmed, idx)
     };
 
-    // --- cull to the view (the app already culls; this keeps export/demo/bench honest) ---
-    let view = cam.view_rect();
-    let mut els: Vec<&Element> = Vec::with_capacity(scene.elements.len() + 1);
-    let mut items: Vec<LayerItem> = Vec::with_capacity(scene.elements.len() + 1);
-    // The preview (a stroke being drawn) replaces the store element with the same id.
+    // (element, store version). The preview (a stroke being drawn) replaces the store element
+    // with the same id; it's drawn by the overlay, so the content can stay cached meanwhile.
     let preview_id = ov.preview.as_ref().map(|p| p.id);
-    let is_preview = |e: &Element| ov.preview.as_ref().is_some_and(|p| std::ptr::eq(p, e));
-    let scene_els = scene.elements.iter().copied().filter(|e| e.is_live() && Some(e.id) != preview_id);
-    for e in scene_els.chain(ov.preview.as_ref()) {
-        let e = match dimmed(e) {
-            Some(i) => &erasing[i],
-            None => e,
-        };
-        let rect = if is_preview(e) { preview_aabb(e) } else { element_aabb(e) };
-        if !intersects(&rect, &view) {
-            continue;
-        }
+    let mut els: Vec<(&Element, u64)> = Vec::with_capacity(visible.len());
+    let mut items: Vec<LayerItem> = Vec::with_capacity(visible.len());
+    for v in visible.iter().filter(|v| Some(v.el.id) != preview_id) {
+        let e = if dim_of.is_empty() { v.el } else { dim_of.get(&v.el.id).map_or(v.el, |&i| &dimmed[i]) };
+        let (rect, v) = (v.aabb, v.version);
         let text_rect = (e.kind == ElementKind::Sticky).then(|| {
             let t = &e.transform;
             Rect { x: t.x + STICKY_PADDING, y: t.y + STICKY_PADDING, w: (t.w - 2.0 * STICKY_PADDING).max(0.0), h: (t.h - 2.0 * STICKY_PADDING).max(0.0) }
         });
-        els.push(e);
+        els.push((e, v));
         items.push(LayerItem { rect, pipe: pipe_of(e.kind), text_rect });
     }
+    out.elements = els.len() as u32;
 
     // --- layering ---
-    let layer_of = assign_layers(&items, view);
+    assign_layers_into(&items, cull, scratch);
+    let layer_of = &scratch.layers;
     let n_layers = layer_of.iter().copied().max().map_or(0, |m| m + 1) as usize;
     let mut order: Vec<usize> = (0..els.len()).collect();
     order.sort_by_key(|&i| layer_of[i]); // stable → preserves paint order within a layer
-
-    // grid goes first so it's beneath everything
-    if ov.show_grid {
-        out.shapes.push(grid_instance(cam.view_rect(), zoom, pal.grid_dot));
-    }
 
     let mut idx = 0;
     for layer in 0..n_layers {
@@ -366,50 +456,182 @@ pub fn build_frame(scene: &Scene, cache: &mut PathCache, measure: &mut Measure, 
             idx += 1;
         }
         let members = &order[start..idx];
-        let s0 = if layer == 0 { 0 } else { out.shapes.len() as u32 };
+        let s0 = out.shapes.len() as u32;
         let i0 = out.mesh.indices.len() as u32;
         let t0 = out.texts.len();
         for &i in members {
-            let e = els[i];
+            let e = els[i].0;
             if pipe_of(e.kind) == Pipe::Shape {
                 out.shapes.push(shape_instance(e, theme));
             }
         }
         for &i in members {
-            let e = els[i];
+            let (e, v) = els[i];
             if pipe_of(e.kind) == Pipe::Path {
-                let m = if is_preview(e) { cache.get_live(e, tol_bucket, tol, theme) } else { cache.get(e, tol_bucket, tol, theme) };
+                let m = cache.get(e, v, tol_bucket, theme);
                 out.mesh.extend(m);
             }
         }
         for &i in members {
-            let e = els[i];
+            let (e, v) = els[i];
             if matches!(e.kind, ElementKind::Text | ElementKind::Sticky)
                 && ov.editing_text != Some(e.id)
-                && let Some(t) = text_item(e, theme)
+                && let Some(t) = text_item(e, v, theme)
             {
+                text.shape(&t, &e.text);
                 out.texts.push(t);
             }
         }
-        out.layers.push(Layer {
-            shapes: s0..out.shapes.len() as u32,
-            indices: i0..out.mesh.indices.len() as u32,
-            texts: t0..out.texts.len(),
-        });
+        out.layers.push(Layer { shapes: s0..out.shapes.len() as u32, indices: i0..out.mesh.indices.len() as u32, texts: t0..out.texts.len() });
     }
-    if out.layers.is_empty() && !out.shapes.is_empty() {
-        out.layers.push(Layer { shapes: 0..out.shapes.len() as u32, indices: 0..0, texts: 0..0 });
+}
+
+/// Build the grid + overlay for the scene's camera.
+pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSink, out: &mut OverlayData) {
+    out.clear();
+    let ov = scene.overlay;
+    let cam = scene.camera;
+    let zoom = cam.zoom.max(1e-4);
+    let pal = ov.theme.palette();
+    let accent = pal.accent;
+    if ov.show_grid {
+        out.grid = Some(grid_instance(cam.view_rect(), zoom, pal.grid_dot));
+    }
+    let src = scene.source;
+
+    // The element being drawn (live pen stroke), on top of the content. It changes every
+    // frame while the content doesn't, so it lives here rather than in the cached content.
+    if let Some(p) = &ov.preview {
+        match pipe_of(p.kind) {
+            Pipe::Shape => out.shapes.push(shape_instance(p, ov.theme)),
+            Pipe::Path => {
+                let (bucket, _) = paths::tolerance_for_zoom(zoom * cam.dpr.max(0.5));
+                out.mesh.extend(cache.get_live(p, bucket, ov.theme));
+            }
+            Pipe::Text => {
+                if let Some(t) = text_item(p, 0, ov.theme) {
+                    text.shape(&t, &p.text);
+                    out.texts.push(t);
+                }
+            }
+        }
     }
 
-    // --- overlay layer ---
-    let s0 = out.shapes.len() as u32;
-    let i0 = out.mesh.indices.len() as u32;
-    let t0 = out.texts.len();
-    build_overlay(ov, &pal, &els, zoom, tol, measure, out);
-    let layer = Layer { shapes: s0..out.shapes.len() as u32, indices: i0..out.mesh.indices.len() as u32, texts: t0..out.texts.len() };
-    if !(layer.shapes.is_empty() && layer.indices.is_empty() && layer.texts.is_empty()) {
-        out.layers.push(layer);
+    for (id, color) in &ov.remote_selections {
+        if let Some(e) = src.get(*id) {
+            out.shapes.push(element_outline(e, zoom, *color, REMOTE_SEL_STROKE_PX, REMOTE_SEL_OFFSET_PX));
+        }
     }
+    if let Some(e) = ov.hover.and_then(|h| src.get(h)) {
+        out.shapes.push(element_outline(e, zoom, with_alpha(accent, HOVER_ALPHA), HOVER_STROKE_PX, 1.0));
+    }
+    if let Some(m) = ov.marquee {
+        let (x, y, w, h) = (m.x.min(m.x + m.w), m.y.min(m.y + m.h), m.w.abs(), m.h.abs());
+        out.shapes.push(ShapeInstance {
+            center: [x + w * 0.5, y + h * 0.5],
+            half: [w * 0.5, h * 0.5],
+            params: [0.0, 1.0 / zoom, 0.0, 1.0],
+            kind: KIND_RECT,
+            fill: with_alpha(accent, MARQUEE_ALPHA).0,
+            stroke: accent.0,
+            _pad: 0,
+        });
+    }
+    for sel in &ov.selection {
+        let r = sel.rect;
+        let c = [r.x + r.w * 0.5, r.y + r.h * 0.5];
+        let mut bx = outline_rect(c, [r.w.abs() * 0.5, r.h.abs() * 0.5], sel.rotation, KIND_RECT, 0.0, SELECTION_STROKE_PX / zoom, accent);
+        if sel.id.is_none() {
+            bx.kind |= dash_bits(StrokeStyle::Dashed); // multi-selection group box
+        }
+        out.shapes.push(bx);
+        if sel.show_handles {
+            let hp = handle_positions(sel, zoom);
+            // stem to rotation handle
+            let top = hp[4];
+            let rot = hp[8];
+            let stem_c = [(top[0] + rot[0]) * 0.5, (top[1] + rot[1]) * 0.5];
+            let stem_len = ROTATE_HANDLE_OFFSET_PX / zoom;
+            out.shapes.push(ShapeInstance {
+                center: stem_c,
+                half: [0.5 / zoom, stem_len * 0.5],
+                params: [sel.rotation, 0.0, 0.0, 1.0],
+                kind: KIND_RECT | FLAG_NO_STROKE,
+                fill: accent.0,
+                stroke: [0; 4],
+                _pad: 0,
+            });
+            let hs = HANDLE_PX * 0.5 / zoom;
+            for p in &hp[..8] {
+                out.shapes.push(ShapeInstance {
+                    center: *p,
+                    half: [hs, hs],
+                    params: [sel.rotation, SELECTION_STROKE_PX / zoom, 1.5 / zoom, 1.0],
+                    kind: KIND_RECT,
+                    fill: pal.handle_fill.0,
+                    stroke: accent.0,
+                    _pad: 0,
+                });
+            }
+            let rs = ROTATE_HANDLE_PX * 0.5 / zoom;
+            out.shapes.push(ShapeInstance {
+                center: rot,
+                half: [rs, rs],
+                params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
+                kind: KIND_ELLIPSE,
+                fill: pal.handle_fill.0,
+                stroke: accent.0,
+                _pad: 0,
+            });
+        }
+    }
+
+    // Remote cursors: arrow glyph (path pipe) + pill (shape pipe) + name (text pipe).
+    let inv = 1.0 / zoom;
+    for rc in &ov.remote_cursors {
+        let (outline, fill) = cache.cursor_mesh(&CURSOR_SHAPE);
+        paths::extend_transformed(&mut out.mesh, outline, rc.world, inv, None);
+        paths::extend_transformed(&mut out.mesh, fill, rc.world, inv, Some(rc.color.0));
+        if !rc.name.is_empty() {
+            let font = CURSOR_LABEL_FONT_PX * inv;
+            let tw = text.measure(&rc.name, font);
+            let h = CURSOR_LABEL_H_PX * inv;
+            let w = tw + 2.0 * CURSOR_LABEL_PAD_PX * inv;
+            let (x, y) = (rc.world.x + CURSOR_LABEL_DX_PX * inv, rc.world.y + CURSOR_LABEL_DY_PX * inv);
+            out.shapes.push(ShapeInstance {
+                center: [x + w * 0.5, y + h * 0.5],
+                half: [w * 0.5, h * 0.5],
+                params: [0.0, 0.0, h * 0.5, 1.0],
+                kind: KIND_RECT | FLAG_NO_STROKE,
+                fill: rc.color.0,
+                stroke: [0; 4],
+                _pad: 0,
+            });
+            let sig = text_sig(&rc.name, 0, font, None, Align::Left);
+            let item = TextItem {
+                key: (1u128 << 127) | text_sig(&rc.name, 0, 0.0, None, Align::Left) as u128,
+                sig,
+                x: x + CURSOR_LABEL_PAD_PX * inv,
+                y,
+                font_size: font,
+                wrap: None,
+                align: Align::Left,
+                vcenter: Some(h),
+                color: ink_for(rc.color).0,
+            };
+            text.shape(&item, &rc.name);
+            out.texts.push(item);
+        }
+    }
+}
+
+/// Build a whole frame culled to the view (tests, one-off renders).
+/// `path_cache.begin_frame()` is called by the caller.
+pub fn build_frame(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSink, out: &mut FrameData) {
+    let cam = scene.camera;
+    let (tol_bucket, _) = paths::tolerance_for_zoom(cam.zoom.max(1e-4) * cam.dpr.max(0.5));
+    build_content(scene, cam.view_rect(), tol_bucket, cache, text, &mut LayerScratch::default(), &mut out.content);
+    build_overlay(scene, cache, text, &mut out.overlay);
 }
 
 pub fn grid_instance(view: Rect, zoom: f32, dot: Color) -> ShapeInstance {
@@ -476,127 +698,6 @@ pub fn handle_positions(sel: &SelectionBox, zoom: f32) -> [[f32; 2]; 9] {
 pub const CURSOR_SHAPE: [(f32, f32); 7] =
     [(0.0, 0.0), (0.0, 17.0), (4.6, 12.8), (7.6, 19.6), (10.4, 18.4), (7.4, 11.8), (13.0, 11.8)];
 
-fn build_overlay(ov: &Overlay, pal: &Palette, els: &[&Element], zoom: f32, tol: f32, measure: &mut Measure, out: &mut FrameData) {
-    let accent = pal.accent;
-    let by_id: HashMap<ElementId, &Element> =
-        if ov.hover.is_some() || !ov.remote_selections.is_empty() || !ov.selection.is_empty() {
-            els.iter().map(|e| (e.id, *e)).collect()
-        } else {
-            HashMap::new()
-        };
-
-    for (id, color) in &ov.remote_selections {
-        if let Some(e) = by_id.get(id) {
-            out.shapes.push(element_outline(e, zoom, *color, REMOTE_SEL_STROKE_PX, REMOTE_SEL_OFFSET_PX));
-        }
-    }
-    if let Some(e) = ov.hover.and_then(|h| by_id.get(&h)) {
-        out.shapes.push(element_outline(e, zoom, with_alpha(accent, HOVER_ALPHA), HOVER_STROKE_PX, 1.0));
-    }
-    if let Some(m) = ov.marquee {
-        let (x, y, w, h) = (m.x.min(m.x + m.w), m.y.min(m.y + m.h), m.w.abs(), m.h.abs());
-        out.shapes.push(ShapeInstance {
-            center: [x + w * 0.5, y + h * 0.5],
-            half: [w * 0.5, h * 0.5],
-            params: [0.0, 1.0 / zoom, 0.0, 1.0],
-            kind: KIND_RECT,
-            fill: with_alpha(accent, MARQUEE_ALPHA).0,
-            stroke: accent.0,
-            _pad: 0,
-        });
-    }
-    for sel in &ov.selection {
-        let r = sel.rect;
-        let c = [r.x + r.w * 0.5, r.y + r.h * 0.5];
-        let mut bx = outline_rect(c, [r.w.abs() * 0.5, r.h.abs() * 0.5], sel.rotation, KIND_RECT, 0.0, SELECTION_STROKE_PX / zoom, accent);
-        if sel.id.is_none() {
-            bx.kind |= dash_bits(StrokeStyle::Dashed); // multi-selection group box
-        }
-        out.shapes.push(bx);
-        if sel.show_handles {
-            let hp = handle_positions(sel, zoom);
-            // stem to rotation handle
-            let top = hp[4];
-            let rot = hp[8];
-            let stem_c = [(top[0] + rot[0]) * 0.5, (top[1] + rot[1]) * 0.5];
-            let stem_len = ROTATE_HANDLE_OFFSET_PX / zoom;
-            out.shapes.push(ShapeInstance {
-                center: stem_c,
-                half: [0.5 / zoom, stem_len * 0.5],
-                params: [sel.rotation, 0.0, 0.0, 1.0],
-                kind: KIND_RECT | FLAG_NO_STROKE,
-                fill: accent.0,
-                stroke: [0; 4],
-                _pad: 0,
-            });
-            let hs = HANDLE_PX * 0.5 / zoom;
-            for p in &hp[..8] {
-                out.shapes.push(ShapeInstance {
-                    center: *p,
-                    half: [hs, hs],
-                    params: [sel.rotation, SELECTION_STROKE_PX / zoom, 1.5 / zoom, 1.0],
-                    kind: KIND_RECT,
-                    fill: pal.handle_fill.0,
-                    stroke: accent.0,
-                    _pad: 0,
-                });
-            }
-            let rs = ROTATE_HANDLE_PX * 0.5 / zoom;
-            out.shapes.push(ShapeInstance {
-                center: rot,
-                half: [rs, rs],
-                params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
-                kind: KIND_ELLIPSE,
-                fill: pal.handle_fill.0,
-                stroke: accent.0,
-                _pad: 0,
-            });
-        }
-    }
-
-    // Remote cursors: arrow glyph (path pipe) + pill (shape pipe) + name (text pipe).
-    for rc in &ov.remote_cursors {
-        let inv = 1.0 / zoom;
-        let poly: Vec<Point> = CURSOR_SHAPE.iter().map(|&(x, y)| Point { x: rc.world.x + x * inv, y: rc.world.y + y * inv }).collect();
-        let mut closed = poly.clone();
-        closed.push(poly[0]);
-        paths::stroke_polyline(&mut out.mesh, &closed, true, 3.0 * inv, // 1.5 px visible outside the fill
-            LineCap::Round, [255, 255, 255, 255], tol);
-        paths::fill_polygon(&mut out.mesh, &poly, false, rc.color.0, tol);
-        if !rc.name.is_empty() {
-            let font = CURSOR_LABEL_FONT_PX * inv;
-            let tw = measure(&rc.name, font);
-            let h = CURSOR_LABEL_H_PX * inv;
-            let w = tw + 2.0 * CURSOR_LABEL_PAD_PX * inv;
-            let (x, y) = (rc.world.x + CURSOR_LABEL_DX_PX * inv, rc.world.y + CURSOR_LABEL_DY_PX * inv);
-            out.shapes.push(ShapeInstance {
-                center: [x + w * 0.5, y + h * 0.5],
-                half: [w * 0.5, h * 0.5],
-                params: [0.0, 0.0, h * 0.5, 1.0],
-                kind: KIND_RECT | FLAG_NO_STROKE,
-                fill: rc.color.0,
-                stroke: [0; 4],
-                _pad: 0,
-            });
-            let mut hsh = paths::Fx(7);
-            for b in rc.name.bytes() {
-                hsh.add(b as u64);
-            }
-            out.texts.push(TextItem {
-                key: (1u128 << 127) | hsh.0 as u128,
-                text: rc.name.clone(),
-                x: x + CURSOR_LABEL_PAD_PX * inv,
-                y,
-                font_size: font,
-                wrap: None,
-                align: Align::Left,
-                vcenter: Some(h),
-                color: ink_for(rc.color).0,
-            });
-        }
-    }
-}
-
 /// Rough text width estimate (world units) used when no font measurer is available.
 pub fn estimate_width(text: &str, font_size: f32) -> f32 {
     text.chars().count() as f32 * font_size * 0.55
@@ -606,8 +707,8 @@ pub fn estimate_width(text: &str, font_size: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::camera::Camera;
-    use crate::render::RemoteCursor;
-    use xtt_doc::Transform;
+    use crate::render::{Overlay, RemoteCursor, SliceSource};
+    use xtt_doc::{Point, Transform};
 
     fn el(kind: ElementKind, x: f32, y: f32) -> Element {
         let mut e = Element::new(ElementId::new(), kind);
@@ -627,12 +728,13 @@ mod tests {
 
     fn build(els: &[Element], ov: &Overlay) -> FrameData {
         let refs: Vec<&Element> = els.iter().collect();
+        let src = SliceSource::new(&refs);
         let c = cam();
-        let scene = Scene { camera: &c, elements: &refs, overlay: ov, background: Color([255; 4]) };
+        let scene = Scene { camera: &c, source: &src, overlay: ov, background: Color([255; 4]) };
         let mut cache = PathCache::default();
         cache.begin_frame();
         let mut out = FrameData::default();
-        build_frame(&scene, &mut cache, &mut |s, f| estimate_width(s, f), &mut out);
+        build_frame(&scene, &mut cache, &mut EstimateText, &mut out);
         out
     }
 
@@ -645,9 +747,9 @@ mod tests {
             })
             .collect();
         let f = build(&els, &Overlay::default());
-        assert_eq!(f.layers.len(), 1);
-        assert_eq!(f.shapes.len(), 10);
-        assert_eq!(f.texts.len(), 10);
+        assert_eq!(f.content.layers.len(), 1);
+        assert_eq!(f.content.shapes.len(), 10);
+        assert_eq!(f.content.texts.len(), 10);
     }
 
     #[test]
@@ -662,6 +764,33 @@ mod tests {
         ];
         let l = assign_layers(&items, Rect { x: 0.0, y: 0.0, w: 1000.0, h: 1000.0 });
         assert_eq!(l, vec![0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn scratch_reuse_matches_brute_force() {
+        // Big items spanning many cells, assigned repeatedly with one scratch: stamps from an
+        // earlier run must never hide a pair in a later one.
+        let mut s = LayerScratch::default();
+        for round in 0..4 {
+            let items: Vec<LayerItem> = (0..60)
+                .map(|i| {
+                    let pipe = [Pipe::Text, Pipe::Shape, Pipe::Path][(i + round) % 3];
+                    let x = ((i * 37 + round * 11) % 400) as f32;
+                    let y = ((i * 53 + round * 7) % 400) as f32;
+                    LayerItem { rect: Rect { x, y, w: 180.0, h: 120.0 }, pipe, text_rect: None }
+                })
+                .collect();
+            assign_layers_into(&items, Rect { x: 0.0, y: 0.0, w: 600.0, h: 600.0 }, &mut s);
+            let mut want = vec![0u32; items.len()];
+            for i in 0..items.len() {
+                for j in 0..i {
+                    if intersects(&items[i].rect, &items[j].rect) {
+                        want[i] = want[i].max(want[j] + (items[j].pipe > items[i].pipe) as u32);
+                    }
+                }
+            }
+            assert_eq!(s.layers, want, "round {round}");
+        }
     }
 
     #[test]
@@ -687,8 +816,9 @@ mod tests {
         let els = vec![el(ElementKind::Text, 0.0, 0.0), el(ElementKind::Sticky, 300.0, 0.0)];
         let ov = Overlay { editing_text: Some(els[1].id), preview: Some(el(ElementKind::Rectangle, 600.0, 0.0)), ..Default::default() };
         let f = build(&els, &ov);
-        assert_eq!(f.texts.len(), 1);
-        assert_eq!(f.shapes.len(), 2, "sticky body + preview rect");
+        assert_eq!(f.content.texts.len(), 1);
+        assert_eq!(f.content.shapes.len(), 1, "sticky body");
+        assert_eq!(f.overlay.shapes.len(), 1, "preview rect drawn by the overlay");
     }
 
     #[test]
@@ -700,9 +830,11 @@ mod tests {
         live.points = (0..200).map(|i| Point { x: 300.0 + i as f32, y: 300.0 }).collect();
         let ov = Overlay { preview: Some(live), ..Default::default() };
         let f = build(&[stale], &ov);
-        assert!(!f.mesh.is_empty());
-        let xs = f.mesh.verts.iter().map(|v| v.pos[0]);
-        assert!(xs.fold(f32::MAX, f32::min) > 290.0, "stale store copy not drawn, preview is");
+        assert!(f.content.mesh.is_empty(), "stale store copy not drawn");
+        assert_eq!(f.content.elements, 0);
+        assert!(!f.overlay.mesh.is_empty());
+        let xs = f.overlay.mesh.verts.iter().map(|v| v.pos[0]);
+        assert!(xs.fold(f32::MAX, f32::min) > 290.0, "preview drawn by the overlay");
     }
 
     #[test]
@@ -711,8 +843,8 @@ mod tests {
         let ov = Overlay { selection: vec![sel.clone()], ..Default::default() };
         let f = build(&[], &ov);
         // outline + stem + 8 handles + rotate handle
-        assert_eq!(f.shapes.len(), 11);
-        assert_eq!(f.shapes[2].half, [HANDLE_PX * 0.5, HANDLE_PX * 0.5]);
+        assert_eq!(f.overlay.shapes.len(), 11);
+        assert_eq!(f.overlay.shapes[2].half, [HANDLE_PX * 0.5, HANDLE_PX * 0.5]);
         let hp2 = handle_positions(&sel, 2.0);
         assert_eq!(hp2[8], [50.0, -ROTATE_HANDLE_OFFSET_PX / 2.0]);
         let rotated = SelectionBox { rotation: std::f32::consts::FRAC_PI_2, ..sel };
@@ -737,10 +869,28 @@ mod tests {
             ..Default::default()
         };
         let f = build(&[], &ov);
-        assert_eq!(f.texts.len(), 1);
-        assert!(!f.mesh.is_empty());
-        assert_eq!(f.shapes[0].kind, KIND_GRID);
-        assert_eq!(f.layers.len(), 2);
+        assert_eq!(f.overlay.texts.len(), 1);
+        assert!(!f.overlay.mesh.is_empty());
+        assert_eq!(f.overlay.grid.unwrap().kind, KIND_GRID);
+        assert!(f.content.layers.is_empty());
+        // arrow anchored at the cursor tip; the fill takes the peer color
+        assert!(f.overlay.mesh.verts.iter().any(|v| v.color == [200, 0, 0, 255]));
+        assert!(f.overlay.mesh.verts.iter().all(|v| v.pos[0] >= 3.0 && v.pos[1] >= 3.0));
+    }
+
+    #[test]
+    fn overlay_looks_up_only_needed_ids() {
+        let a = el(ElementKind::Rectangle, 0.0, 0.0);
+        let b = el(ElementKind::Ellipse, 200.0, 0.0);
+        let ov = Overlay {
+            hover: Some(b.id),
+            remote_selections: vec![(a.id, Color([1, 2, 3, 255])), (ElementId::new(), Color([0; 4]))],
+            ..Default::default()
+        };
+        let f = build(&[a, b], &ov);
+        assert_eq!(f.overlay.shapes.len(), 2, "unknown ids are skipped");
+        assert_eq!(f.overlay.shapes[0].stroke, [1, 2, 3, 255]);
+        assert_eq!(f.overlay.shapes[1].kind & 0xff, KIND_ELLIPSE);
     }
 
     #[test]
@@ -760,27 +910,28 @@ mod tests {
             })
             .collect();
         let refs: Vec<&Element> = els.iter().collect();
+        let src = SliceSource::new(&refs);
         let c = Camera { width: 1000.0, height: 800.0, zoom: 0.1, ..Default::default() };
         let ov = Overlay::default();
-        let scene = Scene { camera: &c, elements: &refs, overlay: &ov, background: Color([255; 4]) };
+        let scene = Scene { camera: &c, source: &src, overlay: &ov, background: Color([255; 4]) };
         let mut cache = PathCache::default();
         let mut out = FrameData::default();
         cache.begin_frame();
         let t = std::time::Instant::now();
-        build_frame(&scene, &mut cache, &mut |s, f| estimate_width(s, f), &mut out);
+        build_frame(&scene, &mut cache, &mut EstimateText, &mut out);
         let cold = t.elapsed();
         cache.begin_frame();
         let t = std::time::Instant::now();
-        build_frame(&scene, &mut cache, &mut |s, f| estimate_width(s, f), &mut out);
+        build_frame(&scene, &mut cache, &mut EstimateText, &mut out);
         let warm = t.elapsed();
-        eprintln!("build 5000: cold {cold:?} warm {warm:?} layers {}", out.layers.len());
-        assert!(out.layers.len() <= 3, "layers = {}", out.layers.len());
+        eprintln!("build 5000: cold {cold:?} warm {warm:?} layers {}", out.content.layers.len());
+        assert!(out.content.layers.len() <= 3, "layers = {}", out.content.layers.len());
         assert_eq!(cache.misses, 0);
         // zoomed in: most elements are culled
         let c2 = Camera { width: 1000.0, height: 800.0, zoom: 1.0, ..Default::default() };
         let scene2 = Scene { camera: &c2, ..scene };
-        build_frame(&scene2, &mut cache, &mut |s, f| estimate_width(s, f), &mut out);
-        assert!(out.shapes.len() < 100);
+        build_frame(&scene2, &mut cache, &mut EstimateText, &mut out);
+        assert!(out.content.shapes.len() < 100);
     }
 
     #[test]
@@ -802,11 +953,24 @@ mod tests {
             ..Default::default()
         };
         let f = build(&[ink, red], &ov);
-        assert_eq!(f.shapes[0].stroke, DARK_INK.0, "default ink flips on dark");
-        assert_eq!(f.shapes[1].stroke, [224, 49, 49, 255], "other colors untouched");
-        assert!((f.shapes[1].params[3] - ERASING_OPACITY).abs() < 1e-6, "erasing dims");
-        assert_eq!(f.texts[0].color, DEFAULT_INK.0, "dark ink on amber pill");
-        assert_eq!(f.texts[1].color, [255, 255, 255, 255], "white on red pill");
+        assert_eq!(f.content.shapes[0].stroke, DARK_INK.0, "default ink flips on dark");
+        assert_eq!(f.content.shapes[1].stroke, [224, 49, 49, 255], "other colors untouched");
+        assert!((f.content.shapes[1].params[3] - ERASING_OPACITY).abs() < 1e-6, "erasing dims");
+        assert_eq!(f.overlay.texts[0].color, DEFAULT_INK.0, "dark ink on amber pill");
+        assert_eq!(f.overlay.texts[1].color, [255, 255, 255, 255], "white on red pill");
+    }
+
+    #[test]
+    fn aabb_covers_points_outside_the_box_and_arrowheads() {
+        let mut a = el(ElementKind::Arrow, 0.0, 0.0);
+        a.transform.w = 10.0;
+        a.transform.h = 10.0;
+        a.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 300.0, y: 0.0 }];
+        let r = element_aabb(&a);
+        assert!(r.x + r.w >= 300.0, "point outside the transform box");
+        assert!(r.y <= -5.0, "arrowhead wings");
+        assert!(contains(&overscan(r, 0.5), &r));
+        assert!(!contains(&r, &overscan(r, 0.5)));
     }
 
     #[test]

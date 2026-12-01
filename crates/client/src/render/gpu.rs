@@ -1,16 +1,77 @@
 //! wgpu core shared by the on-screen renderer (canvas surface), PNG export and the native
 //! benchmark: pipelines, grow-on-demand buffers, MSAA target, per-frame encoding.
+//!
+//! Camera-only frames: element geometry is in world space and the camera is a uniform, so the
+//! built [`Content`] and its GPU buffers are kept while the content key (document version,
+//! theme, eraser preview, text being edited), the tolerance bucket and the dpr stay the same
+//! and the view stays inside the overscanned rect the content was culled to. Such a frame only
+//! rebuilds the small overlay, writes `globals` and (if the view moved) re-prepares text.
 
-use super::frame::{self, FrameData, ShapeInstance};
-use super::paths::{PathCache, PathVertex};
-use super::text::TextGpu;
-use super::{Overlay, RenderStats, Scene};
+use super::frame::{self, Content, LayerScratch, OverlayData, ShapeInstance};
+use super::paths::{self, Fx, PathCache, PathVertex};
+use super::text::{self, TextGpu, TextView};
+use super::{Overlay, RenderStats, Scene, SliceSource};
 use crate::camera::Camera;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use xtt_doc::{Color, Element};
 use xtt_protocol::Rect;
+
+/// Content is culled to the view grown by this fraction of its size on each side.
+const OVERSCAN: f32 = 0.5;
+/// Text is rasterized at a snapped scale until the zoom has been still this long.
+const ZOOM_SETTLE_MS: f64 = 150.0;
+/// Path-cache eviction runs every this many content builds.
+const EVICT_EVERY: u64 = 60;
+
+/// What a frame is rendered for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Interactive frames: content caching, budgeted path refinement, snapped text while zooming.
+    Screen,
+    /// One-off exact render (PNG export): no caching, no budgets, exact text scale.
+    Export,
+}
+
+/// What the cached [`Content`] was built for.
+#[derive(Clone, Copy, Debug, Default)]
+struct ContentState {
+    key: Option<u64>,
+    bucket: i32,
+    dpr: f32,
+    cull: Rect,
+    /// Bumped on every content build (text prepare + upload key).
+    generation: u64,
+    /// No path mesh is waiting for refinement.
+    complete: bool,
+}
+
+/// Identity of the scene's element content apart from the camera; None = rebuild every frame.
+fn content_key(scene: &Scene) -> Option<u64> {
+    let ov = scene.overlay;
+    let mut h = Fx(scene.source.content_version()?);
+    h.add(ov.theme as u64);
+    let id_bits = |h: &mut Fx, id: xtt_doc::ElementId| {
+        let v = id.0.as_u128();
+        h.add(v as u64);
+        h.add((v >> 64) as u64);
+    };
+    match ov.editing_text {
+        Some(id) => id_bits(&mut h, id),
+        None => h.add(0),
+    }
+    // The preview is drawn by the overlay; the content only leaves out its store copy.
+    match &ov.preview {
+        Some(p) => id_bits(&mut h, p.id),
+        None => h.add(0),
+    }
+    h.add(ov.erasing.len() as u64);
+    for id in &ov.erasing {
+        id_bits(&mut h, *id);
+    }
+    Some(h.0)
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -32,22 +93,31 @@ impl GrowBuffer {
         let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: cap, usage, mapped_at_creation: false });
         Self { buf, cap, usage, label }
     }
-    /// Upload `data`, reallocating (power-of-two growth) only when it doesn't fit.
-    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8]) {
-        let len = data.len() as u64;
-        if len > self.cap {
-            self.cap = len.next_power_of_two();
-            self.buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(self.label),
-                size: self.cap,
-                usage: self.usage,
-                mapped_at_creation: false,
-            });
+    /// Make room for `len` bytes (power-of-two growth). Returns true when the buffer was
+    /// reallocated, i.e. its previous contents are gone.
+    fn reserve(&mut self, device: &wgpu::Device, len: u64) -> bool {
+        if len <= self.cap {
+            return false;
         }
-        if len > 0 {
-            queue.write_buffer(&self.buf, 0, data);
+        self.cap = len.next_power_of_two();
+        self.buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(self.label),
+            size: self.cap,
+            usage: self.usage,
+            mapped_at_creation: false,
+        });
+        true
+    }
+    /// Write `data` at byte `offset` (call [`Self::reserve`] first).
+    fn write_at(&self, queue: &wgpu::Queue, offset: u64, data: &[u8]) {
+        if !data.is_empty() {
+            queue.write_buffer(&self.buf, offset, data);
         }
     }
+}
+
+fn bytes_of<T>(n: usize) -> u64 {
+    (n * std::mem::size_of::<T>()) as u64
 }
 
 pub(crate) fn now_ms() -> f64 {
@@ -78,7 +148,18 @@ pub struct Gpu {
     ibuf: GrowBuffer,
     pub text: TextGpu,
     path_cache: PathCache,
-    frame: FrameData,
+    content: Content,
+    overlay: OverlayData,
+    scratch: LayerScratch,
+    state: ContentState,
+    /// Content generation currently in the GPU buffers.
+    uploaded: Option<u64>,
+    /// Overlay indices rebased after the content's vertices.
+    overlay_indices: Vec<u32>,
+    last_zoom: Option<f32>,
+    zoom_changed_at: f64,
+    /// The last frame drew text at a snapped (provisional) scale.
+    provisional_text: bool,
     msaa: Option<(wgpu::TextureView, u32, u32)>,
     pub stats: RenderStats,
 }
@@ -197,10 +278,31 @@ impl Gpu {
             ibuf,
             text,
             path_cache: PathCache::default(),
-            frame: FrameData::default(),
+            content: Content::default(),
+            overlay: OverlayData::default(),
+            scratch: LayerScratch::default(),
+            state: ContentState::default(),
+            uploaded: None,
+            overlay_indices: Vec::new(),
+            last_zoom: None,
+            zoom_changed_at: f64::NEG_INFINITY,
+            provisional_text: false,
             msaa: None,
             stats: RenderStats::default(),
         }
+    }
+
+    /// Another frame would improve on the last one: path meshes are waiting for refinement,
+    /// or text was drawn at a snapped scale and the zoom has now been still long enough.
+    pub fn needs_redraw(&self) -> bool {
+        !self.state.complete || (self.provisional_text && now_ms() - self.zoom_changed_at >= ZOOM_SETTLE_MS)
+    }
+
+    /// Drop the cached content (it will be rebuilt by the next frame).
+    pub fn invalidate(&mut self) {
+        self.state.key = None;
+        self.uploaded = None;
+        self.text.invalidate();
     }
 
     fn msaa_texture(&self, w: u32, h: u32) -> wgpu::TextureView {
@@ -218,32 +320,95 @@ impl Gpu {
             .create_view(&Default::default())
     }
 
-    /// Build + upload + encode one frame into `target` (size `w`×`h` physical px).
-    /// `own_msaa`: use (and cache) the shared MSAA texture; false allocates a temporary one.
-    pub fn encode(&mut self, scene: &Scene, target: &wgpu::TextureView, w: u32, h: u32, dpr: f32, own_msaa: bool) -> wgpu::CommandBuffer {
+    /// Build what changed, upload it and encode one frame into `target` (size `w`×`h` physical
+    /// px). `Target::Export` renders exactly and doesn't use (or keep) the cached content.
+    pub fn encode(&mut self, scene: &Scene, target: &wgpu::TextureView, w: u32, h: u32, dpr: f32, mode: Target) -> wgpu::CommandBuffer {
         let t0 = now_ms();
         let cam = scene.camera;
-        self.path_cache.begin_frame();
-        {
-            let layout = &mut self.text.layout;
-            let mut measure = |s: &str, f: f32| layout.measure(s, f);
-            frame::build_frame(scene, &mut self.path_cache, &mut measure, &mut self.frame);
+        let export = mode == Target::Export;
+        let ppw = cam.zoom.max(1e-4) * dpr.max(0.5);
+        let (bucket, _) = paths::tolerance_for_zoom(ppw);
+        let view = cam.view_rect();
+        let key = if export { None } else { content_key(scene) };
+        let st = self.state;
+        let reuse = key.is_some()
+            && st.key == key
+            && st.bucket == bucket
+            && st.dpr == dpr
+            && st.complete
+            && frame::contains(&st.cull, &view);
+        self.text.layout.reshaped = 0;
+        let mut retessellated = 0;
+        if !reuse {
+            let cull = if export { view } else { frame::overscan(view, OVERSCAN) };
+            self.path_cache.begin_frame_with_budget(if export { u32::MAX } else { paths::REFINE_PER_FRAME });
+            self.text.layout.begin_frame();
+            frame::build_content(scene, cull, bucket, &mut self.path_cache, &mut self.text.layout, &mut self.scratch, &mut self.content);
+            retessellated = self.path_cache.misses;
+            self.state = ContentState {
+                key,
+                bucket,
+                dpr,
+                cull,
+                generation: st.generation + 1,
+                complete: self.path_cache.pending == 0,
+            };
+            self.text.layout.evict(self.content.texts.len());
+            if self.path_cache.frame().is_multiple_of(EVICT_EVERY) {
+                self.path_cache.evict(120);
+            }
         }
-        self.path_cache.evict(120);
+        frame::build_overlay(scene, &mut self.path_cache, &mut self.text.layout, &mut self.overlay);
         let t_build = now_ms();
 
-        let f = &self.frame;
-        self.shape_buf.write(&self.device, &self.queue, bytemuck::cast_slice(&f.shapes));
-        self.vbuf.write(&self.device, &self.queue, bytemuck::cast_slice(&f.mesh.verts));
-        self.ibuf.write(&self.device, &self.queue, bytemuck::cast_slice(&f.mesh.indices));
-        let ppw = cam.zoom * dpr;
+        // --- upload: shapes [content | grid | overlay], verts/indices [content | overlay] ---
+        let (c, o) = (&self.content, &self.overlay);
+        let grid_at = c.shapes.len() as u32;
+        let ov_s0 = grid_at + o.grid.is_some() as u32;
+        let shapes_total = ov_s0 as usize + o.shapes.len();
+        let (c_verts, c_idx) = (c.mesh.verts.len(), c.mesh.indices.len());
+        let idx_total = (c_idx + o.mesh.indices.len()) as u32;
+        let grown = self.shape_buf.reserve(&self.device, bytes_of::<ShapeInstance>(shapes_total))
+            | self.vbuf.reserve(&self.device, bytes_of::<PathVertex>(c_verts + o.mesh.verts.len()))
+            | self.ibuf.reserve(&self.device, bytes_of::<u32>(idx_total as usize));
+        let generation = self.state.generation;
+        let upload_content = grown || self.uploaded != Some(generation);
+        if upload_content {
+            self.shape_buf.write_at(&self.queue, 0, bytemuck::cast_slice(&c.shapes));
+            self.vbuf.write_at(&self.queue, 0, bytemuck::cast_slice(&c.mesh.verts));
+            self.ibuf.write_at(&self.queue, 0, bytemuck::cast_slice(&c.mesh.indices));
+            self.uploaded = if export { None } else { Some(generation) };
+        }
+        if let Some(g) = &o.grid {
+            self.shape_buf.write_at(&self.queue, bytes_of::<ShapeInstance>(grid_at as usize), bytemuck::bytes_of(g));
+        }
+        self.shape_buf.write_at(&self.queue, bytes_of::<ShapeInstance>(ov_s0 as usize), bytemuck::cast_slice(&o.shapes));
+        self.vbuf.write_at(&self.queue, bytes_of::<PathVertex>(c_verts), bytemuck::cast_slice(&o.mesh.verts));
+        self.overlay_indices.clear();
+        self.overlay_indices.extend(o.mesh.indices.iter().map(|i| i + c_verts as u32));
+        self.ibuf.write_at(&self.queue, bytes_of::<u32>(c_idx), bytemuck::cast_slice(&self.overlay_indices));
+
         let globals = Globals { view_proj: cam.view_proj(), px: [1.0 / ppw.max(1e-6), ppw, 0.0, 0.0] };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
-        self.text.prepare(&self.device, &self.queue, &f.texts, &f.layers, cam, dpr, w, h);
+
+        // Text: rasterize at a snapped scale while the zoom is changing (glyphs are cached per
+        // raster size), then once more at the exact scale when it settles.
+        let raster_scale = if export {
+            ppw
+        } else {
+            if self.last_zoom.is_some_and(|z| z != cam.zoom) {
+                self.zoom_changed_at = t0;
+            }
+            self.last_zoom = Some(cam.zoom);
+            if t0 - self.zoom_changed_at < ZOOM_SETTLE_MS { text::snap_scale(ppw) } else { ppw }
+        };
+        self.provisional_text = !export && raster_scale != ppw;
+        let tv = TextView { camera: cam, scale: ppw, raster_scale, px_w: w, px_h: h };
+        self.text.prepare(&self.device, &self.queue, &c.texts, &c.layers, &o.texts, generation, &tv);
 
         let temp_msaa;
         let msaa_view = if self.samples > 1 {
-            if own_msaa {
+            if !export {
                 if !matches!(&self.msaa, Some((_, mw, mh)) if *mw == w && *mh == h) {
                     self.msaa = Some((self.msaa_texture(w, h), w, h));
                 }
@@ -283,19 +448,30 @@ impl Gpu {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.globals_bg, &[]);
-            for (li, layer) in f.layers.iter().enumerate() {
+            let shapes = |pass: &mut wgpu::RenderPass<'_>, r: std::ops::Range<u32>| {
+                pass.set_pipeline(&self.shape_pipeline);
+                pass.set_vertex_buffer(0, self.shape_buf.buf.slice(..));
+                pass.draw(0..4, r);
+            };
+            let paths = |pass: &mut wgpu::RenderPass<'_>, r: std::ops::Range<u32>| {
+                pass.set_pipeline(&self.path_pipeline);
+                pass.set_bind_group(0, &self.globals_bg, &[]);
+                pass.set_vertex_buffer(0, self.vbuf.buf.slice(..));
+                pass.set_index_buffer(self.ibuf.buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(r, 0, 0..1);
+            };
+            // grid beneath everything
+            if o.grid.is_some() {
+                shapes(&mut pass, grid_at..grid_at + 1);
+                draws += 1;
+            }
+            for (li, layer) in c.layers.iter().enumerate() {
                 if !layer.shapes.is_empty() {
-                    pass.set_pipeline(&self.shape_pipeline);
-                    pass.set_vertex_buffer(0, self.shape_buf.buf.slice(..));
-                    pass.draw(0..4, layer.shapes.clone());
+                    shapes(&mut pass, layer.shapes.clone());
                     draws += 1;
                 }
                 if !layer.indices.is_empty() {
-                    pass.set_pipeline(&self.path_pipeline);
-                    pass.set_bind_group(0, &self.globals_bg, &[]);
-                    pass.set_vertex_buffer(0, self.vbuf.buf.slice(..));
-                    pass.set_index_buffer(self.ibuf.buf.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(layer.indices.clone(), 0, 0..1);
+                    paths(&mut pass, layer.indices.clone());
                     draws += 1;
                 }
                 if !layer.texts.is_empty() {
@@ -303,6 +479,19 @@ impl Gpu {
                     pass.set_bind_group(0, &self.globals_bg, &[]);
                     draws += 1;
                 }
+            }
+            // overlay last
+            if !o.shapes.is_empty() {
+                shapes(&mut pass, ov_s0..shapes_total as u32);
+                draws += 1;
+            }
+            if !o.mesh.indices.is_empty() {
+                paths(&mut pass, c_idx as u32..idx_total);
+                draws += 1;
+            }
+            if !o.texts.is_empty() {
+                self.text.render_overlay(&mut pass);
+                draws += 1;
             }
         }
         let cmd = enc.finish();
@@ -312,24 +501,24 @@ impl Gpu {
         s.cpu_ms = (t_end - t0) as f32;
         s.avg_cpu_ms = if s.frames == 0 { s.cpu_ms } else { s.avg_cpu_ms * 0.9 + s.cpu_ms * 0.1 };
         s.frames += 1;
-        s.elements = scene.elements.len() as u32;
-        s.shape_instances = f.shapes.len() as u32;
-        s.path_vertices = f.mesh.verts.len() as u32;
-        s.path_triangles = f.mesh.indices.len() as u32 / 3;
-        s.text_items = f.texts.len() as u32;
-        s.layers = f.layers.len() as u32;
+        s.elements = c.elements;
+        s.shape_instances = shapes_total as u32;
+        s.path_vertices = (c_verts + o.mesh.verts.len()) as u32;
+        s.path_triangles = idx_total / 3;
+        s.text_items = (c.texts.len() + o.texts.len()) as u32;
+        s.layers = c.layers.len() as u32 + 1;
         s.draw_calls = draws;
-        s.retessellated = self.path_cache.misses;
+        s.retessellated = retessellated;
         s.reshaped_text = self.text.layout.reshaped;
+        s.rebuilt = !reuse;
+        s.text_prepared = self.text.prepared;
+        s.pending_paths = if reuse { 0 } else { self.path_cache.pending };
         s.total_build_ms += s.build_ms as f64;
         s.total_cpu_ms += s.cpu_ms as f64;
         s.total_retessellated += s.retessellated as u64;
         s.total_reshaped_text += s.reshaped_text as u64;
+        s.total_rebuilds += !reuse as u64;
         cmd
-    }
-
-    pub fn end_frame(&mut self) {
-        self.text.end_frame();
     }
 
     /// Render `elements` offscreen and return an encoded PNG (straight alpha). The returned
@@ -355,10 +544,12 @@ impl Gpu {
         let view = tex.create_view(&Default::default());
         let cam = Camera { x: bounds.x, y: bounds.y, zoom: scale, width: w as f32, height: h as f32, dpr: 1.0 };
         let overlay = Overlay::default();
-        let scene = Scene { camera: &cam, elements, overlay: &overlay, background };
+        let source = SliceSource::new(elements);
+        let scene = Scene { camera: &cam, source: &source, overlay: &overlay, background };
         let saved_stats = self.stats.clone();
-        let cmd = self.encode(&scene, &view, w, h, 1.0, false);
+        let cmd = self.encode(&scene, &view, w, h, 1.0, Target::Export);
         self.stats = saved_stats;
+        self.invalidate();
 
         let row = align_to(w * 4, wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -374,7 +565,6 @@ impl Gpu {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         self.queue.submit([cmd, enc.finish()]);
-        self.end_frame();
 
         let done: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>> = Arc::new(Mutex::new(None));
         let d2 = done.clone();

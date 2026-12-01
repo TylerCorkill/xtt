@@ -70,10 +70,62 @@ pub struct RemoteCursor {
     pub name: String,
 }
 
+/// An element returned by [`SceneSource::query`].
+#[derive(Clone, Copy, Debug)]
+pub struct Visible<'a> {
+    pub el: &'a Element,
+    /// Its render bounds ([`frame::element_aabb`]).
+    pub aabb: Rect,
+    /// Per-element change counter for render caches; 0 = unknown (content is hashed instead).
+    pub version: u64,
+}
+
+/// Where the renderer gets document elements from. The renderer decides what to cull to (an
+/// overscanned view) and only asks when it actually rebuilds the frame's content.
+pub trait SceneSource {
+    /// Live elements whose render bounds meet `r`, in paint order.
+    fn query(&self, r: Rect) -> Vec<Visible<'_>>;
+    /// Live element by id (overlay outlines).
+    fn get(&self, id: ElementId) -> Option<&Element>;
+    /// Changes whenever any element changes. None = unknown: content is rebuilt every frame.
+    fn content_version(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// A fixed list of elements (paint order) as a [`SceneSource`]: export, benchmarks, tests.
+pub struct SliceSource<'a> {
+    pub elements: &'a [&'a Element],
+    /// Some(v) promises the slice won't change while `v` stays the same.
+    pub version: Option<u64>,
+}
+
+impl<'a> SliceSource<'a> {
+    pub fn new(elements: &'a [&'a Element]) -> Self {
+        Self { elements, version: None }
+    }
+}
+
+impl SceneSource for SliceSource<'_> {
+    fn query(&self, r: Rect) -> Vec<Visible<'_>> {
+        self.elements
+            .iter()
+            .filter(|e| e.is_live())
+            .map(|e| Visible { el: e, aabb: frame::element_aabb(e), version: 0 })
+            .filter(|v| frame::intersects(&v.aabb, &r))
+            .collect()
+    }
+    fn get(&self, id: ElementId) -> Option<&Element> {
+        self.elements.iter().copied().find(|e| e.id == id && e.is_live())
+    }
+    fn content_version(&self) -> Option<u64> {
+        self.version
+    }
+}
+
 pub struct Scene<'a> {
     pub camera: &'a Camera,
-    /// Visible elements already culled and in paint order.
-    pub elements: &'a [&'a Element],
+    pub source: &'a dyn SceneSource,
     pub overlay: &'a Overlay,
     pub background: Color,
 }
@@ -99,6 +151,13 @@ pub struct RenderStats {
     pub retessellated: u32,
     /// Text buffers re-shaped this frame.
     pub reshaped_text: u32,
+    /// Whether this frame rebuilt and re-uploaded the element content (false: camera-only).
+    pub rebuilt: bool,
+    /// Text layers whose glyph vertices were rebuilt this frame.
+    pub text_prepared: u32,
+    /// Path meshes still drawn from another zoom bucket, waiting to be refined.
+    pub pending_paths: u32,
+    pub total_rebuilds: u64,
     /// Running totals since the renderer was created, so a probe that samples less often than
     /// once per rendered frame can still diff them over an interval.
     pub total_build_ms: f64,
@@ -113,7 +172,7 @@ impl RenderStats {
     pub fn to_json(&self, backend: &str, ts: f64, extra: &str) -> String {
         let s = self;
         format!(
-            "{{\"backend\":\"{backend}\",\"cpu_ms\":{:.3},\"avg_cpu_ms\":{:.3},\"build_ms\":{:.3},\"frames\":{},\"elements\":{},\"draw_calls\":{},\"layers\":{},\"shapes\":{},\"path_tris\":{},\"texts\":{},\"retess\":{},\"reshaped\":{},\"total_build_ms\":{:.3},\"total_cpu_ms\":{:.3},\"total_retess\":{},\"total_reshaped\":{},\"ts\":{ts:.1}{}{extra}}}",
+            "{{\"backend\":\"{backend}\",\"cpu_ms\":{:.3},\"avg_cpu_ms\":{:.3},\"build_ms\":{:.3},\"frames\":{},\"elements\":{},\"draw_calls\":{},\"layers\":{},\"shapes\":{},\"path_tris\":{},\"texts\":{},\"retess\":{},\"reshaped\":{},\"rebuilt\":{},\"text_prepared\":{},\"pending_paths\":{},\"total_build_ms\":{:.3},\"total_cpu_ms\":{:.3},\"total_retess\":{},\"total_reshaped\":{},\"total_rebuilds\":{},\"ts\":{ts:.1}{}{extra}}}",
             s.cpu_ms,
             s.avg_cpu_ms,
             s.build_ms,
@@ -126,10 +185,14 @@ impl RenderStats {
             s.text_items,
             s.retessellated,
             s.reshaped_text,
+            s.rebuilt,
+            s.text_prepared,
+            s.pending_paths,
             s.total_build_ms,
             s.total_cpu_ms,
             s.total_retessellated,
             s.total_reshaped_text,
+            s.total_rebuilds,
             if extra.is_empty() { "" } else { "," },
         )
     }
@@ -146,6 +209,11 @@ pub trait Renderer {
     /// Last-frame statistics (frame time, draw calls, …).
     fn stats(&self) -> RenderStats {
         RenderStats::default()
+    }
+    /// True when the last frame was provisional (text rasterized at a snapped zoom, or path
+    /// meshes from another zoom bucket) and another render would refine it.
+    fn needs_redraw(&self) -> bool {
+        false
     }
     /// Render `elements` (paint order) covering world-space `bounds` at `scale` px per world
     /// unit into an offscreen texture and return PNG bytes. `background` alpha 0 → transparent.
@@ -232,9 +300,8 @@ impl Headless {
 
     /// Render and block until the GPU finished (native: true GPU frame time).
     pub fn render_sync(&mut self, scene: &Scene) {
-        let cmd = self.gpu.encode(scene, &self.view, self.w, self.h, scene.camera.dpr, true);
+        let cmd = self.gpu.encode(scene, &self.view, self.w, self.h, scene.camera.dpr, gpu::Target::Screen);
         self.gpu.queue.submit([cmd]);
-        self.gpu.end_frame();
         #[cfg(not(target_arch = "wasm32"))]
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
     }

@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod camera;
+pub mod idmap;
 pub mod net;
 pub mod render;
 pub mod store;
