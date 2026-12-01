@@ -1,13 +1,20 @@
 //! HTTP routes: static client, health, board export, WS upgrade.
+//!
+//! Static files are served precompressed when a `.br`/`.gz` sibling exists (written by
+//! `scripts/dist-web.sh` in the Docker build), so there is no per-request compression CPU.
+//! Caching: `/pkg/<hash>/…` (content-hashed by the same script) is immutable for a year;
+//! every other static response is `no-cache`, so a deploy shows up on the next load.
 
 use crate::AppState;
+use crate::accounts::session::MaybeUser;
+use crate::acl::{self, Denied, UserId};
 use crate::board::{self, BoardCmd, ExportData};
 use crate::validate::valid_board_id;
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::middleware;
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use tokio::sync::oneshot;
@@ -16,14 +23,28 @@ use tower_http::trace::TraceLayer;
 
 pub fn router(state: AppState) -> Router {
     let web_dir = state.config().web_dir.clone();
-    let index = ServeFile::new(web_dir.join("index.html"));
+    let index = ServeFile::new(web_dir.join("index.html"))
+        .precompressed_br()
+        .precompressed_gzip();
+    // No index fallback under /pkg: a stale hashed URL must 404, never cache index.html.
+    let pkg = ServeDir::new(web_dir.join("pkg"))
+        .precompressed_br()
+        .precompressed_gzip();
+    let files = ServeDir::new(&web_dir)
+        .precompressed_br()
+        .precompressed_gzip()
+        .fallback(index.clone());
+    let statics = Router::new()
+        .route_service("/b/{id}", index)
+        .nest_service("/pkg", pkg)
+        .fallback_service(files)
+        .layer(middleware::from_fn(cache_control));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/ws/{board_id}", get(crate::ws::upgrade))
         .route("/api/boards/{id}/export", get(export))
         .merge(crate::accounts::routes::router(state.config()))
-        .route_service("/b/{id}", index.clone())
-        .fallback_service(ServeDir::new(&web_dir).fallback(index))
+        .merge(statics)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::host::enforce,
@@ -32,26 +53,74 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+const IMMUTABLE: HeaderValue = HeaderValue::from_static("public, max-age=31536000, immutable");
+const NO_CACHE: HeaderValue = HeaderValue::from_static("no-cache");
+
+/// Sets `Cache-Control` on static responses: immutable for content-hashed `/pkg/<hash>/…`
+/// files that were found, `no-cache` (revalidate via `Last-Modified`) for everything else.
+async fn cache_control(req: Request, next: Next) -> Response {
+    let hashed = is_hashed_asset(req.uri().path());
+    let mut res = next.run(req).await;
+    let ok = res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED;
+    let value = if hashed && ok { IMMUTABLE } else { NO_CACHE };
+    res.headers_mut().insert(header::CACHE_CONTROL, value);
+    res
+}
+
+/// Length of the hex build hash `scripts/dist-web.sh` puts in `/pkg/<hash>/`.
+pub const ASSET_HASH_LEN: usize = 16;
+
+/// `/pkg/<16 hex>/<file>`: a path whose bytes can never change.
+pub fn is_hashed_asset(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/pkg/") else {
+        return false;
+    };
+    let Some((hash, file)) = rest.split_once('/') else {
+        return false;
+    };
+    hash.len() == ASSET_HASH_LEN
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && !file.is_empty()
+}
+
 /// `GET /api/boards/{id}/export` → `{ board_id, seq, elements: [...] }` with live
 /// (non-deleted) elements in paint order. Per-field LWW stamps are omitted.
-async fn export(Path(id): Path<String>, State(state): State<AppState>) -> Response {
+///
+/// Same access rule as joining (never claims): the running actor's ACL, otherwise the DB's.
+/// Refused with 401/403 `{error: "sign_in_required" | "forbidden"}`.
+async fn export(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    MaybeUser(session): MaybeUser,
+) -> Response {
     if !valid_board_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid board id").into_response();
     }
-    let data = match from_actor(&state, &id).await {
-        Some(d) => d,
+    let user = session.filter(|s| !s.mfa_pending).map(|s| s.user.id);
+    let res = match from_actor(&state, &id, user).await {
+        Some(r) => r,
         None => match board::load(state.store(), &id, 0, 0).await {
-            Ok(m) => {
-                ExportData {
+            Ok(m) => acl::decide(m.acl.as_ref(), user, m.seq, true)
+                .as_read()
+                .map(|()| ExportData {
                     seq: m.seq,
                     elements: m.doc.visible_sorted().into_iter().cloned().collect(),
-                }
-            }
+                }),
             Err(e) => {
                 tracing::error!(board_id = %id, error = %e, "export load failed");
                 return (StatusCode::INTERNAL_SERVER_ERROR, "load failed").into_response();
             }
         },
+    };
+    let data = match res {
+        Ok(d) => d,
+        Err(d) => {
+            let status = match d {
+                Denied::SignInRequired => StatusCode::UNAUTHORIZED,
+                Denied::Forbidden => StatusCode::FORBIDDEN,
+            };
+            return (status, Json(serde_json::json!({ "error": d.slug() }))).into_response();
+        }
     };
     let elements: Vec<serde_json::Value> = data
         .elements
@@ -68,9 +137,9 @@ async fn export(Path(id): Path<String>, State(state): State<AppState>) -> Respon
         .into_response()
 }
 
-async fn from_actor(state: &AppState, id: &str) -> Option<ExportData> {
+async fn from_actor(state: &AppState, id: &str, user: Option<UserId>) -> Option<Result<ExportData, Denied>> {
     let board = state.registry().get(id)?;
     let (reply, rx) = oneshot::channel();
-    board.send(BoardCmd::Export { reply }).await.ok()?;
+    board.send(BoardCmd::Export { user, reply }).await.ok()?;
     rx.await.ok()
 }

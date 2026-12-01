@@ -79,7 +79,15 @@ a stamp equal to the element's `kind_stamp` costs one bit. Protocol history: `PR
 ## Build / run
 ```
 make dev    # wasm-pack build → web/pkg, then cargo run -p xtt-server → http://127.0.0.1:8080
+make dist   # release wasm + scripts/dist-web.sh → target/web-dist (hashed /pkg/<hash>/, .br/.gz siblings)
 make test   # cargo test --workspace
 make lint
 make e2e    # Playwright, 2+ browser contexts
 ```
+
+Static delivery: the Docker image serves the `make dist` layout. `index.html` imports the client
+from `/pkg/<content hash>/`, which the server marks `Cache-Control: public, max-age=31536000,
+immutable`; every other static response is `no-cache` (revalidated with `Last-Modified`), so a
+deploy shows up on the next load and a repeat visit downloads no wasm. `ServeDir`/`ServeFile`
+pick the prebuilt `.br`/`.gz` sibling by `Accept-Encoding`, so the server never compresses at
+request time. A plain `web/` (from `make dev`) has no hash or siblings and is served as is.

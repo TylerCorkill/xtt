@@ -1,6 +1,6 @@
 //! Pure formatting/parsing helpers for the DOM shell (unit-tested natively).
 
-use crate::net::ConnState;
+use crate::net::{ConnState, Denied};
 use crate::tools::Tool;
 use xtt_doc::{Color, ElementKind, Field, StrokeStyle};
 
@@ -76,6 +76,41 @@ pub fn conn_state_attr(state: ConnState, ever_online: bool) -> &'static str {
         ConnState::Connecting => "connecting",
         ConnState::Offline => "offline",
     }
+}
+
+/// `body[data-gate]` while the access gate is shown.
+pub fn gate_attr(d: Denied) -> &'static str {
+    match d {
+        Denied::SignInRequired => "sign-in",
+        Denied::Forbidden => "forbidden",
+    }
+}
+
+/// `#access-gate` (title, message) for a refusal.
+pub fn gate_text(d: Denied) -> (&'static str, &'static str) {
+    match d {
+        Denied::SignInRequired => (
+            "Sign in to view this board",
+            "This board is private. Sign in with an account that has access.",
+        ),
+        Denied::Forbidden => (
+            "You don’t have access to this board",
+            "This board is private. Ask its owner to invite you, or start a new board.",
+        ),
+    }
+}
+
+/// `/login?next=<path>`, with `next` percent-encoded (everything but unreserved chars and `/`).
+pub fn login_href(next: &str) -> String {
+    let mut out = String::from("/login?next=");
+    for b in next.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Parse a `data-style` / `data-value` pair into a style field.
@@ -168,6 +203,16 @@ pub fn kind_label(k: ElementKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn access_gate_strings() {
+        assert_eq!(login_href("/b/abc-1_2"), "/login?next=/b/abc-1_2");
+        assert_eq!(login_href("/b/x?a=1&b=2#h"), "/login?next=/b/x%3Fa%3D1%26b%3D2%23h");
+        assert_eq!(login_href("/b/é"), "/login?next=/b/%C3%A9");
+        assert_eq!(gate_attr(Denied::SignInRequired), "sign-in");
+        assert_eq!(gate_attr(Denied::Forbidden), "forbidden");
+        assert!(gate_text(Denied::SignInRequired).0.starts_with("Sign in"));
+    }
 
     #[test]
     fn hex_roundtrip() {

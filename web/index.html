@@ -400,6 +400,19 @@
   </div>
 </div>
 
+<!-- Private board the server refused us (shown by Rust on close 4401 / 4403; body[data-gate]) -->
+<div id="access-gate" class="access-gate" role="alertdialog" aria-modal="true" aria-labelledby="access-gate-title" aria-describedby="access-gate-msg" hidden>
+  <div class="access-gate-card">
+    <svg class="icon access-gate-icon"><use href="#i-lock"/></svg>
+    <h1 id="access-gate-title">Sign in to view this board</h1>
+    <p id="access-gate-msg">This board is private. Sign in with an account that has access.</p>
+    <div class="access-gate-actions">
+      <a id="access-gate-signin" class="btn btn--primary" href="/login">Sign in</a>
+      <a class="btn" href="/">New board</a>
+    </div>
+  </div>
+</div>
+
 <!-- ============ Presentational JS (no app state; see DESIGN.md §11) ============ -->
 <script>
 (function () {

@@ -9,6 +9,7 @@ xtt is a real-time collaborative whiteboard. It's Rust end to end: an axum/WebSo
 ```sh
 make dev           # wasm-pack --dev build → web/pkg, then run server on http://127.0.0.1:8080
 make web-release   # optimized wasm build: `wasm-release` profile (opt-level "s") + wasm-opt. Use for perf checks; `make dev` builds an unoptimized client
+make dist          # web-release + scripts/dist-web.sh → target/web-dist: pkg under /pkg/<hash>/, .br/.gz siblings. Serve with XTT_WEB_DIR=target/web-dist
 make test          # cargo test --workspace
 make lint          # clippy native AND --target wasm32-unknown-unknown, -D warnings
 make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu + webgl2 projects
@@ -36,6 +37,7 @@ make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu 
   - Tuning knobs are in `crates/server/src/config.rs`.
 - Accounts live in `crates/server/src/accounts/` (`db.rs` queries the pool directly, `session.rs` has the `xtt_session` cookie and `MaybeUser`/`RequireUser` extractors, `routes.rs` the `/api/me`, `/api/auth/config`, `/auth/*` routes). Non-GET `/api/*` and `/auth/*` requests need a matching `Origin` (`host::csrf_ok`), except `/auth/{provider}/callback`, which Apple POSTs cross-site and which `state` protects.
 - SSO: `oauth.rs` runs the flow (`/auth/{provider}/start?next=&intent=login|link`, the callback, `DELETE /api/me/identities/{provider}`), keeping state, nonce, PKCE verifier, `next` and intent in the sealed `xtt_oauth` cookie (`crypto.rs`, AES-GCM under `XTT_SECRET_KEY`). `providers.rs` has the GitHub (`oauth2`), Google and Apple (`openidconnect`) halves. `tests/oauth.rs` runs it against a mock OIDC provider whose endpoint URLs are set in `Config`.
+- Board access: `acl.rs` has the pure `decide` (unowned boards are public; a signed-in user joining an empty, unoccupied board claims it as private). The board actor holds the ACL (`boards`/`board_members` tables) and decides every join and export; refused sockets close with 4401 (sign in) or 4403 (forbidden), which the client treats as terminal and shows `#access-gate`.
 - In a git worktree, another checkout's server may already hold port 8080. Run with `XTT_ADDR=127.0.0.1:8081 cargo run -p xtt-server`. Each server serves its own checkout's `web/`.
 - `app.rs`, `ui/dom.rs` and `render/web.rs` compile only for wasm32. Native `cargo test`/`clippy` don't check them, so run the wasm clippy (part of `make lint`) after touching them.
 
@@ -47,7 +49,7 @@ The design doc is `docs/ARCHITECTURE.md`. The UX spec and DOM contract (ids, `da
 - `xtt-doc` is the I/O-free document model. Each element field is an LWW register stamped `(lamport, client_id)`, kept in a fixed `Stamps` table (packed on the wire by `stamps.rs`). `Document::apply` is commutative and idempotent, so replicas converge in any order. Deletion is a tombstone field. Z-order uses fractional-index strings (`zindex::between`), with ties broken by id; `paint_cmp` is the canonical order.
 - `xtt-protocol` defines `ClientMsg`/`ServerMsg` with the postcard codec. It is the source of truth for the wire format.
 
-**Server (`crates/server`):** `BoardRegistry` spawns one `BoardActor` per board. The actor is the single writer: it validates, applies, assigns `seq`, persists to SQLite (an op log plus periodic snapshots) and fans out through bounded per-peer channels. A slow peer gets dropped and resyncs. The server is authoritative only for ordering. Presence is rate-limited and dropped silently when it's over the limit or invalid; the actor fans it out as one shared `PeerPresenceBatch` per tick (`presence_tick`). Large server frames are lz4-compressed (`encode_server_msg` / `decode_server_msg`). `snapshots.format` versions stored snapshots (`legacy.rs` decodes old ones).
+**Server (`crates/server`):** `http.rs` serves static files precompressed (`.br`/`.gz` siblings from `scripts/dist-web.sh`), with `Cache-Control: immutable` only for `/pkg/<16-hex hash>/…` and `no-cache` for the rest. `BoardRegistry` spawns one `BoardActor` per board. The actor is the single writer: it validates, applies, assigns `seq`, persists to SQLite (an op log plus periodic snapshots) and fans out through bounded per-peer channels. A slow peer gets dropped and resyncs. The server is authoritative only for ordering. Presence is rate-limited and dropped silently when it's over the limit or invalid; the actor fans it out as one shared `PeerPresenceBatch` per tick (`presence_tick`). Large server frames are lz4-compressed (`encode_server_msg` / `decode_server_msg`). `snapshots.format` versions stored snapshots (`legacy.rs` decodes old ones).
 
 **Client (`crates/client`):** `app.rs` owns everything and runs a rAF loop:
 1. `net.poll()`

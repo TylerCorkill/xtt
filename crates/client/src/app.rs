@@ -50,7 +50,7 @@ pub fn smoothing(dt_ms: f64) -> f32 {
 mod imp {
     use super::*;
     use crate::camera::Camera;
-    use crate::net::{ConnState, Net, NetEvent};
+    use crate::net::{ConnState, Denied, Net, NetEvent};
     use crate::render::{self, Overlay, RemoteCursor, Renderer, Scene};
     use crate::store::Store;
     use crate::tools::{self, Command, Ctx, InputEvent, Modifiers, PointerInfo, Tool, Tools, UiRequest};
@@ -81,6 +81,7 @@ mod imp {
         conn: ConnState,
         ever_online: bool,
         pending: usize,
+        gate: Option<Denied>,
     }
 
     struct PeerState {
@@ -843,6 +844,10 @@ mod imp {
                 NetEvent::Error(e) => {
                     web_sys::console::warn_1(&format!("xtt net: {e}").into());
                 }
+                // Terminal; `sync_ui` shows the access gate from `net.denied()`.
+                NetEvent::Denied(d) => {
+                    web_sys::console::info_1(&format!("xtt net: access denied ({d:?})").into());
+                }
             }
         }
 
@@ -1009,6 +1014,7 @@ mod imp {
                 conn: self.net.state,
                 ever_online: self.ever_online,
                 pending: self.net.pending(),
+                gate: self.net.denied(),
             };
             if self.last_ui_key == Some(key) {
                 return;
@@ -1052,6 +1058,7 @@ mod imp {
                 element_count,
                 cursor: self.tools.cursor(&self.store, &self.camera),
                 panning: self.tools.is_panning(),
+                gate: self.net.denied(),
             };
             self.ui.sync(&view);
             if sel_len != self.last_selection_len {

@@ -5,6 +5,7 @@
 use super::format::*;
 use super::Mixed;
 use crate::camera::Camera;
+use crate::net::Denied;
 use crate::tools::{Style, TextEdit, Tool};
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast, JsValue};
@@ -46,6 +47,12 @@ fn set_hidden(e: &Element, hidden: bool) {
         && h.hidden() != hidden
     {
         h.set_hidden(hidden);
+    }
+}
+
+fn remove_attr(e: &Element, name: &str) {
+    if e.has_attribute(name) {
+        let _ = e.remove_attribute(name);
     }
 }
 
@@ -101,6 +108,8 @@ pub struct View<'a> {
     pub element_count: usize,
     pub cursor: Option<&'static str>,
     pub panning: bool,
+    /// The server refused access: show `#access-gate`.
+    pub gate: Option<Denied>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +132,7 @@ struct Reflected {
     pending: Option<(usize, bool)>,
     empty: Option<bool>,
     panning: Option<bool>,
+    gate: Option<Option<Denied>>,
 }
 
 /// Set `slot` to `v`; true when it changed.
@@ -215,7 +225,8 @@ impl Ui {
         for id in [
             "style-panel", "zoom-level", "btn-undo", "btn-redo", "btn-grid", "tool-lock", "conn-status",
             "conn-pending", "presence", "peer-count", "empty-state", "context-menu", "sr-status",
-            "notice-fallback", "fatal", "fatal-detail", "self-avatar", "tpl-avatar",
+            "notice-fallback", "fatal", "fatal-detail", "self-avatar", "tpl-avatar", "access-gate",
+            "access-gate-title", "access-gate-msg", "access-gate-signin",
         ] {
             if let Some(e) = doc.get_element_by_id(id) {
                 el.insert(id, e);
@@ -298,6 +309,35 @@ impl Ui {
         }
     }
 
+    /// Show or hide `#access-gate` for a refusal (close 4401 / 4403).
+    fn sync_gate(&self, gate: Option<Denied>) {
+        let el = &self.el;
+        let Some(d) = gate else {
+            remove_attr(&self.body, "data-gate");
+            if let Some(g) = el.get("access-gate") {
+                set_hidden(g, true);
+            }
+            return;
+        };
+        set_attr(&self.body, "data-gate", gate_attr(d));
+        let (title, msg) = gate_text(d);
+        if let Some(t) = el.get("access-gate-title") {
+            set_text(t, title);
+        }
+        if let Some(m) = el.get("access-gate-msg") {
+            set_text(m, msg);
+        }
+        if let Some(a) = el.get("access-gate-signin") {
+            let loc = window().location();
+            let next = format!("{}{}", loc.pathname().unwrap_or_default(), loc.search().unwrap_or_default());
+            set_attr(a, "href", &login_href(&next));
+            set_hidden(a, d != Denied::SignInRequired);
+        }
+        if let Some(g) = el.get("access-gate") {
+            set_hidden(g, false);
+        }
+    }
+
     pub fn set_self_color(&self, color: [u8; 4]) {
         if let Some(a) = self.get("self-avatar") {
             style(a, "--peer", &css_rgba(color));
@@ -369,6 +409,9 @@ impl Ui {
         }
         if changed(&mut r.panning, v.panning) {
             set_attr(&self.body, "data-panning", tf(v.panning));
+        }
+        if changed(&mut r.gate, v.gate) {
+            self.sync_gate(v.gate);
         }
         if self.last_cursor != Some(v.cursor) {
             let _ = self.canvas.style().set_property("cursor", v.cursor.unwrap_or(""));

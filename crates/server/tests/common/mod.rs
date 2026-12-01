@@ -100,6 +100,18 @@ impl Client {
         Self { ws }
     }
 
+    /// Connect sending `Cookie: <cookie>` on the upgrade request.
+    pub async fn connect_with_cookie(url: &str, cookie: &str) -> Self {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut req = url.into_client_request().unwrap();
+        req.headers_mut()
+            .insert("Cookie", cookie.parse().unwrap());
+        let (ws, _) = tokio_tungstenite::connect_async(req)
+            .await
+            .expect("ws connect");
+        Self { ws }
+    }
+
     pub async fn send(&mut self, msg: &ClientMsg) {
         let bytes = xtt_protocol::encode(msg).unwrap();
         self.ws.send(Message::Binary(bytes.into())).await.unwrap();

@@ -500,6 +500,20 @@ body[data-boot="loading"] .empty-keys, body[data-boot="loading"] .empty-sub { op
 .fatal pre { max-height: 160px; overflow: auto; padding: var(--space-2); border-radius: var(--radius-sm); background: var(--surface-sunken); font: var(--fs-xs)/1.4 var(--font-mono); white-space: pre-wrap; }
 body[data-boot="failed"] #ui, body[data-boot="failed"] #empty-state { display: none; }
 
+/* Access gate: private board, not signed in (data-gate="sign-in") or not a member ("forbidden") */
+.access-gate {
+  position: fixed; inset: 0; z-index: var(--z-fatal);
+  display: grid; place-items: center; padding: var(--space-5);
+  background: var(--canvas-bg);
+}
+.access-gate-card { max-width: 420px; text-align: center; }
+.access-gate-icon { width: 48px; height: 48px; color: var(--text-muted); }
+.access-gate h1 { margin: var(--space-3) 0 var(--space-2); font-size: 24px; letter-spacing: -.01em; }
+.access-gate p { margin: 0 0 var(--space-4); color: var(--text-muted); }
+.access-gate-actions { display: flex; gap: var(--space-2); justify-content: center; }
+.access-gate-actions .btn { text-decoration: none; }
+body[data-gate] #ui, body[data-gate] #empty-state { display: none; }
+
 /* ================= Responsive ================= */
 @media (max-width: 1100px) {
   .brand { display: none; }
