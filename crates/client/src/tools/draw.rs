@@ -10,17 +10,70 @@ use xtt_doc::Color;
 
 /// Live freehand strokes are re-simplified once they reach this many points (BUG-2).
 const LIVE_POINT_BUDGET: usize = xtt_doc::validate::MAX_POINTS / 2;
+/// Minimum time between live updates of a freehand stroke sent to peers.
+pub const LIVE_STROKE_SYNC_MS: f64 = 150.0;
 
-/// RDP-simplify, doubling epsilon until the result fits in `cap` points.
+/// Simplified copy of a freehand stroke, written to the store (and so to peers) at most
+/// every [`LIVE_STROKE_SYNC_MS`]. Built incrementally: only points added since the last
+/// sync are simplified, so each sync costs O(new points) plus the op itself.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LiveSync {
+    last_ms: f64,
+    /// Simplified `abs[..upto]` (its last point is always `abs[upto - 1]`).
+    points: Vec<Point>,
+    upto: usize,
+}
+
+impl LiveSync {
+    fn new(now_ms: f64) -> Self {
+        Self { last_ms: now_ms, ..Default::default() }
+    }
+
+    /// Extend the simplified copy with `abs[upto..]`.
+    fn update(&mut self, abs: &[Point], epsilon: f32) {
+        if self.upto == 0 {
+            self.points = simplify(abs, epsilon);
+        } else if abs.len() > self.upto {
+            let seg = simplify(&abs[self.upto - 1..], epsilon);
+            self.points.extend_from_slice(&seg[1..]);
+        }
+        self.upto = abs.len();
+        if self.points.len() > LIVE_POINT_BUDGET {
+            self.points = simplify_to_cap(&self.points, epsilon * 2.0, LIVE_POINT_BUDGET / 2);
+        }
+    }
+}
+
+/// RDP-simplify with `epsilon`, or with the smallest larger epsilon (found by doubling, then
+/// bisecting) whose result fits in `cap` points.
 fn simplify_to_cap(points: &[Point], epsilon: f32, cap: usize) -> Vec<Point> {
     let mut eps = epsilon.max(1e-4);
-    loop {
-        let out = simplify(points, eps);
-        if out.len() <= cap || out.len() <= 2 {
-            return out;
-        }
-        eps *= 2.0;
+    let mut out = simplify(points, eps);
+    if out.len() <= cap || out.len() <= 2 {
+        return out;
     }
+    let mut lo = eps; // too many points
+    loop {
+        eps *= 2.0;
+        out = simplify(points, eps);
+        if out.len() <= cap || out.len() <= 2 {
+            break;
+        }
+        lo = eps;
+    }
+    // Doubling can overshoot badly (a zigzag collapses at once): bisect towards `cap`.
+    let mut hi = eps;
+    for _ in 0..8 {
+        let mid = (lo + hi) * 0.5;
+        let m = simplify(points, mid);
+        if m.len() <= cap {
+            hi = mid;
+            out = m;
+        } else {
+            lo = mid;
+        }
+    }
+    out
 }
 
 const SNAP_STEP: f32 = std::f32::consts::PI / 12.0;
@@ -76,7 +129,7 @@ impl Tools {
         }
         self.editor.begin();
         self.editor.create(ctx.store, id, kind, fields);
-        self.state = State::DrawPath { kind, id, abs, start_binding };
+        self.state = State::DrawPath { kind, id, abs, start_binding, live: LiveSync::new(p.time_ms) };
         self.touch();
     }
 
@@ -98,20 +151,23 @@ impl Tools {
                 }
                 State::DrawShape { kind, start, start_screen, id }
             }
-            State::DrawPath { kind, id, mut abs, start_binding } => {
+            State::DrawPath { kind, id, mut abs, start_binding, mut live } => {
                 let zoom = ctx.camera.zoom;
                 if kind == ElementKind::Freehand {
                     let last = *abs.last().expect("points");
                     // Skip sub-pixel jitter; simplification happens on commit.
                     if dist(last, p.world) * zoom >= 1.0 {
+                        // O(1): the stroke stays in tool state and is drawn as the overlay
+                        // preview. Peers get a throttled, simplified copy.
                         abs.push(p.world);
-                        // Keep the live stroke under the server's per-element point cap.
-                        if abs.len() >= LIVE_POINT_BUDGET {
-                            abs = simplify_to_cap(&abs, 0.5 / zoom, LIVE_POINT_BUDGET / 2);
+                        self.touch();
+                        if p.time_ms - live.last_ms >= LIVE_STROKE_SYNC_MS {
+                            live.last_ms = p.time_ms;
+                            live.update(&abs, 1.0 / zoom);
+                            let (t, rel) = path_from_abs(&live.points, 0.0);
+                            self.editor.set(ctx.store, id, Field::Transform(t));
+                            self.editor.set(ctx.store, id, Field::Points(rel));
                         }
-                        let (t, rel) = path_from_abs(&abs, 0.0);
-                        self.editor.set(ctx.store, id, Field::Transform(t));
-                        self.editor.set(ctx.store, id, Field::Points(rel));
                     }
                 } else {
                     let mut end = self.snap(p.world);
@@ -140,7 +196,7 @@ impl Tools {
                         self.editor.set(ctx.store, id, Field::Points(rel));
                     }
                 }
-                State::DrawPath { kind, id, abs, start_binding }
+                State::DrawPath { kind, id, abs, start_binding, live }
             }
             other => other,
         };
@@ -221,8 +277,10 @@ impl Tools {
         let r = rect_union(rect_from_points(a, b), Rect { x: a.x, y: a.y, w: 0.0, h: 0.0 });
         let r = Rect { x: r.x - tol, y: r.y - tol, w: r.w + 2.0 * tol, h: r.h + 2.0 * tol };
         let mut out = already.to_vec();
+        let mut seen: std::collections::HashSet<ElementId> = already.iter().copied().collect();
         for e in store.query(r) {
-            if !e.locked && !out.contains(&e.id) && segment_hits(e, a, b, tol) {
+            if !e.locked && !seen.contains(&e.id) && segment_hits(e, a, b, tol) {
+                seen.insert(e.id);
                 out.push(e.id);
             }
         }
@@ -248,6 +306,7 @@ impl Tools {
                     self.editor.set(ctx.store, *id, Field::Deleted(true));
                 }
                 self.editor.commit();
+                let hits: std::collections::HashSet<ElementId> = hits.into_iter().collect();
                 self.selection.retain(|s| !hits.contains(s));
             }
             self.touch();

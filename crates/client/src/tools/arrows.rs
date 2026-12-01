@@ -4,7 +4,8 @@
 use super::geom::*;
 use super::{Ctx, Tools};
 use crate::store::Store;
-use xtt_doc::{Element, ElementId, ElementKind, Field, Point, Transform};
+use std::collections::HashSet;
+use xtt_doc::{Element, ElementId, Field, Point, Transform, paint_cmp};
 use xtt_protocol::Rect;
 
 /// Gap between an arrow tip and the bound shape's outline (world units).
@@ -57,19 +58,18 @@ pub fn routed(store: &Store, arrow: &Element) -> Option<(Transform, Vec<Point>)>
     Some(path_from_abs(&pts, 0.0))
 }
 
-/// Re-route every arrow bound to one of `moved`.
+/// Re-route every arrow bound to one of `moved`. Uses the store's reverse binding index, so
+/// it costs O(moved + bound arrows), not a scan of the document.
 pub fn update_bound_arrows(tools: &mut Tools, ctx: &mut Ctx, moved: &[ElementId]) {
-    let arrows: Vec<Element> = ctx
-        .store
-        .doc
-        .visible_sorted()
-        .into_iter()
-        .filter(|e| e.kind == ElementKind::Arrow)
-        .filter(|e| {
-            e.bindings.start.is_some_and(|s| moved.contains(&s)) || e.bindings.end.is_some_and(|s| moved.contains(&s))
-        })
-        .cloned()
-        .collect();
+    let mut ids: HashSet<ElementId> = HashSet::new();
+    for id in moved {
+        ids.extend(ctx.store.arrows_bound_to(*id));
+    }
+    if ids.is_empty() {
+        return;
+    }
+    let mut arrows: Vec<Element> = ids.into_iter().filter_map(|id| ctx.store.doc.get_live(id)).cloned().collect();
+    arrows.sort_by(paint_cmp); // deterministic order, as before
     let store = &mut *ctx.store;
     tools.editor.derived(|ed| {
         for arrow in arrows {

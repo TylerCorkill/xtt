@@ -88,6 +88,13 @@ pub fn stroke_polyline(mesh: &mut Mesh, pts: &[Point], closed: bool, width: f32,
 /// Fill a polygon given as a closed outline. If `smooth`, the outline is drawn with quadratic
 /// curves through edge midpoints (Chaikin-like smoothing, how perfect-freehand renders).
 pub fn fill_polygon(mesh: &mut Mesh, pts: &[Point], smooth: bool, color: [u8; 4], tol: f32) {
+    fill_outline(mesh, pts, smooth, &[], color, tol);
+}
+
+/// [`fill_polygon`] where the vertices listed in `sharp` are hard corners even when `smooth`.
+/// Two pieces of one outline that meet along a straight edge between sharp vertices tile
+/// without gaps or overlap (used to tessellate a live freehand stroke in chunks).
+fn fill_outline(mesh: &mut Mesh, pts: &[Point], smooth: bool, sharp: &[usize], color: [u8; 4], tol: f32) {
     if pts.len() < 3 || color[3] == 0 {
         return;
     }
@@ -99,7 +106,12 @@ pub fn fill_polygon(mesh: &mut Mesh, pts: &[Point], smooth: bool, color: [u8; 4]
         for i in 1..=n {
             let p = pts[i % n];
             let q = pts[(i + 1) % n];
-            b.quadratic_bezier_to(point(p.x, p.y), mid(p, q));
+            if sharp.contains(&(i % n)) {
+                b.line_to(point(p.x, p.y));
+                b.line_to(mid(p, q));
+            } else {
+                b.quadratic_bezier_to(point(p.x, p.y), mid(p, q));
+            }
         }
     } else {
         b.begin(point(pts[0].x, pts[0].y));
@@ -248,68 +260,147 @@ pub fn arrowhead(from: Point, tip: Point, stroke_width: f32, seg_len: f32) -> Op
 /// Perfect-freehand-style outline: simulated pressure from speed, tapered ends, round caps.
 /// `size` is the nominal stroke diameter in world units.
 pub fn freehand_outline(input: &[Point], size: f32) -> Vec<Point> {
-    // 1. drop near-duplicate points + streamline (low-pass) filter
-    let min_step = (size * 0.1).max(0.05);
-    let mut pts: Vec<Point> = Vec::with_capacity(input.len());
+    let mut s = Stroke::new(size);
     for &p in input {
-        match pts.last() {
-            Some(&last) if dist(last, p) < min_step => {}
-            Some(&last) => pts.push(lerp(last, p, 0.65)),
-            None => pts.push(p),
+        s.push(p);
+    }
+    let v = s.view();
+    v.polygon(0, v.len().saturating_sub(1)).0
+}
+
+/// Incremental freehand outline state. Points are fed in order; the filtered points, their
+/// cumulative length and simulated pressure only depend on earlier input, so they are
+/// append-only. Only the end taper depends on the total length.
+#[derive(Clone, Debug, Default)]
+struct Stroke {
+    size: f32,
+    min_step: f32,
+    /// Filtered + streamlined (low-pass) points.
+    pts: Vec<Point>,
+    cum: Vec<f32>,
+    pressure: Vec<f32>,
+    /// Raw input points consumed so far, and the last one.
+    consumed: usize,
+    last_in: Option<Point>,
+}
+
+fn next_pressure(prev: f32, step: f32, size: f32) -> f32 {
+    // faster → thinner (thinning 0.5), smoothed
+    let target = 1.0 - (step / (size * 2.0)).min(1.0);
+    prev + (target - prev) * 0.3
+}
+
+impl Stroke {
+    fn new(size: f32) -> Self {
+        Self { size, min_step: (size * 0.1).max(0.05), ..Default::default() }
+    }
+
+    fn push(&mut self, p: Point) {
+        self.consumed += 1;
+        self.last_in = Some(p);
+        // drop near-duplicate points + streamline (low-pass) filter
+        let q = match self.pts.last() {
+            Some(&last) if dist(last, p) < self.min_step => return,
+            Some(&last) => lerp(last, p, 0.65),
+            None => p,
+        };
+        let (c, step) = match (self.pts.last(), self.cum.last()) {
+            (Some(&l), Some(&c)) => {
+                let s = dist(l, q);
+                (c + s, s)
+            }
+            _ => (0.0, 0.0),
+        };
+        let prev = self.pressure.last().copied().unwrap_or(0.5);
+        self.pts.push(q);
+        self.cum.push(c);
+        self.pressure.push(next_pressure(prev, step, self.size));
+    }
+
+    /// Filtered points plus the raw last input point (when it isn't already the last one).
+    fn view(&self) -> StrokeView<'_> {
+        let extra = match (self.last_in, self.pts.last(), self.cum.last(), self.pressure.last()) {
+            (Some(li), Some(&l), Some(&c), Some(&pr)) if dist(li, l) > 1e-3 => {
+                let d = dist(l, li);
+                Some((li, c + d, next_pressure(pr, d, self.size)))
+            }
+            _ => None,
+        };
+        StrokeView { s: self, extra }
+    }
+
+    /// The end taper length, once the stroke is long enough for it to stop changing.
+    fn fixed_taper(&self) -> Option<f32> {
+        let total = *self.cum.last()?;
+        let taper = self.size * 6.0;
+        (total * 0.25 >= taper && taper >= 1e-3).then_some(taper)
+    }
+}
+
+struct StrokeView<'a> {
+    s: &'a Stroke,
+    /// Raw last input point: (point, cumulative length, pressure).
+    extra: Option<(Point, f32, f32)>,
+}
+
+impl StrokeView<'_> {
+    fn len(&self) -> usize {
+        self.s.pts.len() + usize::from(self.extra.is_some())
+    }
+
+    fn at(&self, i: usize) -> (Point, f32, f32) {
+        match self.s.pts.get(i) {
+            Some(&p) => (p, self.s.cum[i], self.s.pressure[i]),
+            None => self.extra.expect("index in range"),
         }
     }
-    if let (Some(&last_in), Some(&last)) = (input.last(), pts.last())
-        && dist(last_in, last) > 1e-3
-    {
-        pts.push(last_in);
-    }
-    let r_base = size * 0.5;
-    if pts.len() < 2 {
-        let c = pts.first().copied().unwrap_or_default();
-        return circle(c, r_base, 12);
-    }
-    // 2. cumulative length + pressure
-    let mut cum = vec![0.0f32; pts.len()];
-    for i in 1..pts.len() {
-        cum[i] = cum[i - 1] + dist(pts[i - 1], pts[i]);
-    }
-    let total = *cum.last().unwrap();
-    let taper = (total * 0.25).min(size * 6.0).max(1e-3);
-    let mut pressure = 0.5f32;
-    let radii: Vec<f32> = (0..pts.len())
-        .map(|i| {
-            let step = if i == 0 { 0.0 } else { cum[i] - cum[i - 1] };
-            // faster → thinner (thinning 0.5), smoothed
-            let target = 1.0 - (step / (size * 2.0)).min(1.0);
-            pressure += (target - pressure) * 0.3;
-            let mut r = r_base * (0.55 + 0.6 * pressure);
-            let ts = (cum[i] / taper).min(1.0);
-            let te = ((total - cum[i]) / taper).min(1.0);
-            let ease = |t: f32| t * (2.0 - t);
-            r *= ease(ts).min(ease(te)).max(0.15);
-            r
-        })
-        .collect();
-    // 3. offset left/right
-    let n = pts.len();
-    let mut left = Vec::with_capacity(n);
-    let mut right = Vec::with_capacity(n);
-    for i in 0..n {
-        let a = pts[i.saturating_sub(1)];
-        let b = pts[(i + 1).min(n - 1)];
+
+    /// (left, right, radius) at point `i`.
+    fn side(&self, i: usize, total: f32, taper: f32) -> (Point, Point, f32) {
+        let n = self.len();
+        let (p, c, pr) = self.at(i);
+        let ease = |t: f32| t * (2.0 - t);
+        let ts = (c / taper).min(1.0);
+        let te = ((total - c) / taper).min(1.0);
+        let r = self.s.size * 0.5 * (0.55 + 0.6 * pr) * ease(ts).min(ease(te)).max(0.15);
+        let a = self.at(i.saturating_sub(1)).0;
+        let b = self.at((i + 1).min(n - 1)).0;
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let l = (dx * dx + dy * dy).sqrt().max(1e-6);
         let (nx, ny) = (-dy / l, dx / l);
-        let r = radii[i];
-        left.push(Point { x: pts[i].x + nx * r, y: pts[i].y + ny * r });
-        right.push(Point { x: pts[i].x - nx * r, y: pts[i].y - ny * r });
+        (Point { x: p.x + nx * r, y: p.y + ny * r }, Point { x: p.x - nx * r, y: p.y - ny * r }, r)
     }
-    // 4. assemble with round caps
-    let mut out = left.clone();
-    out.extend(cap_arc(pts[n - 1], left[n - 1], radii[n - 1], 6));
-    out.extend(right.iter().rev());
-    out.extend(cap_arc(pts[0], right[0], radii[0], 6));
-    out
+
+    /// Outline of points `a..=b` and the indices of its hard corners. The stroke's real ends
+    /// get round caps; a cut end is a straight edge between two sharp vertices, so adjacent
+    /// pieces tile exactly.
+    fn polygon(&self, a: usize, b: usize) -> (Vec<Point>, Vec<usize>) {
+        let n = self.len();
+        if n < 2 {
+            let c = self.s.pts.first().copied().unwrap_or_default();
+            return (circle(c, self.s.size * 0.5, 12), Vec::new());
+        }
+        let total = self.at(n - 1).1;
+        let taper = (total * 0.25).min(self.s.size * 6.0).max(1e-3);
+        let sides: Vec<(Point, Point, f32)> = (a..=b).map(|i| self.side(i, total, taper)).collect();
+        let mut out: Vec<Point> = sides.iter().map(|s| s.0).collect();
+        let mut sharp = Vec::new();
+        let last = sides[sides.len() - 1];
+        if b == n - 1 {
+            out.extend(cap_arc(self.at(b).0, last.0, last.2, 6));
+        } else {
+            sharp.push(out.len() - 1);
+            sharp.push(out.len());
+        }
+        out.extend(sides.iter().rev().map(|s| s.1));
+        if a == 0 {
+            out.extend(cap_arc(self.at(0).0, sides[0].1, sides[0].2, 6));
+        } else {
+            sharp.push(0);
+            sharp.push(out.len() - 1);
+        }
+        (out, sharp)
+    }
 }
 
 fn circle(c: Point, r: f32, segs: usize) -> Vec<Point> {
@@ -421,9 +512,39 @@ struct CacheEntry {
     last_used: u64,
 }
 
+/// Points of a live stroke whose outline can no longer change are frozen in chunks of at
+/// least this many filtered points.
+const LIVE_CHUNK: usize = 32;
+
+/// Tessellation of the stroke being drawn (`Overlay::preview`): the finished part is
+/// tessellated once, in chunks, and only the tail (the end taper) is redone each frame.
+struct LiveEntry {
+    id: ElementId,
+    /// Everything that affects the mesh except the points.
+    key: u64,
+    first: Point,
+    stroke: Stroke,
+    /// Filtered point index where the frozen mesh ends (0 = nothing frozen).
+    frozen_upto: usize,
+    frozen: Mesh,
+    mesh: Mesh,
+}
+
+fn live_key(el: &Element, tol_bucket: i32, theme: Theme) -> u64 {
+    let mut h = Fx(0x51ed_270b);
+    h.f(el.stroke_width);
+    h.f(el.opacity);
+    h.add(u32::from_le_bytes(el.stroke_color.0) as u64);
+    h.add(tol_bucket as u64);
+    h.add(theme as u64);
+    h.0
+}
+
 #[derive(Default)]
 pub struct PathCache {
     entries: HashMap<ElementId, CacheEntry>,
+    live: Option<LiveEntry>,
+    live_used: bool,
     frame: u64,
     pub hits: u32,
     pub misses: u32,
@@ -434,6 +555,63 @@ impl PathCache {
         self.frame += 1;
         self.hits = 0;
         self.misses = 0;
+        self.live_used = false;
+    }
+
+    /// Mesh for a stroke that is still being drawn. Its points must be world space (identity
+    /// transform) and only ever grow at the end; anything else falls back to [`Self::get`].
+    pub fn get_live(&mut self, el: &Element, tol_bucket: i32, tol: f32, theme: Theme) -> &Mesh {
+        let t = &el.transform;
+        let identity = t.x == 0.0 && t.y == 0.0 && t.rotation == 0.0;
+        if el.kind != ElementKind::Freehand || el.stroke_style != StrokeStyle::Solid || !identity || el.points.is_empty() {
+            return self.get(el, tol_bucket, tol, theme);
+        }
+        let key = live_key(el, tol_bucket, theme);
+        let reuse = self.live.as_ref().is_some_and(|l| {
+            l.id == el.id
+                && l.key == key
+                && l.first == el.points[0]
+                && el.points.len() >= l.stroke.consumed
+                && l.stroke.last_in == Some(el.points[l.stroke.consumed - 1])
+        });
+        if !reuse {
+            let size = el.stroke_width.max(0.1) * 1.6 + 1.0;
+            self.live = Some(LiveEntry {
+                id: el.id,
+                key,
+                first: el.points[0],
+                stroke: Stroke::new(size),
+                frozen_upto: 0,
+                frozen: Mesh::default(),
+                mesh: Mesh::default(),
+            });
+        }
+        self.live_used = true;
+        self.misses += 1;
+        let color = with_opacity(theme.ink(el.stroke_color), el.opacity);
+        let l = self.live.as_mut().expect("live entry");
+        for &p in &el.points[l.stroke.consumed..] {
+            l.stroke.push(p);
+        }
+        // Freeze every point whose outline is final: the taper has reached its full length
+        // and the point is further than one taper from the (filtered) end.
+        let m = l.stroke.pts.len();
+        if let Some(taper) = l.stroke.fixed_taper() {
+            let limit = l.stroke.cum[m - 1] - taper;
+            let j = l.stroke.cum.partition_point(|&c| c <= limit).saturating_sub(1).min(m.saturating_sub(2));
+            if j >= l.frozen_upto + LIVE_CHUNK {
+                let (poly, sharp) = l.stroke.view().polygon(l.frozen_upto, j);
+                fill_outline(&mut l.frozen, &poly, true, &sharp, color, tol);
+                l.frozen_upto = j;
+            }
+        }
+        l.mesh.verts.clear();
+        l.mesh.indices.clear();
+        l.mesh.extend(&l.frozen);
+        let v = l.stroke.view();
+        let (poly, sharp) = v.polygon(l.frozen_upto, v.len().saturating_sub(1));
+        fill_outline(&mut l.mesh, &poly, true, &sharp, color, tol);
+        &l.mesh
     }
     pub fn get(&mut self, el: &Element, tol_bucket: i32, tol: f32, theme: Theme) -> &Mesh {
         let key = geometry_key(el, tol_bucket, theme);
@@ -453,6 +631,9 @@ impl PathCache {
     pub fn evict(&mut self, max_age: u64) {
         let f = self.frame;
         self.entries.retain(|_, e| f - e.last_used <= max_age);
+        if !self.live_used {
+            self.live = None;
+        }
     }
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -564,6 +745,69 @@ mod tests {
         }
         c.evict(3);
         assert!(c.is_empty());
+    }
+
+    fn area(m: &Mesh) -> f32 {
+        m.indices
+            .chunks(3)
+            .map(|t| {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.verts[i as usize].pos);
+                ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() * 0.5
+            })
+            .sum()
+    }
+
+    fn live_stroke(n: usize) -> Element {
+        let mut e = Element::new(ElementId::new(), ElementKind::Freehand);
+        e.stroke_width = 2.0;
+        e.points = (0..n).map(|i| Point { x: i as f32 * 2.0, y: (i as f32 * 0.05).sin() * 40.0 }).collect();
+        e
+    }
+
+    /// The live stroke is tessellated in frozen chunks plus a re-done tail, and covers the
+    /// same area as tessellating the whole stroke at once.
+    #[test]
+    fn live_stroke_freezes_its_body_and_matches_full_tessellation() {
+        let full = live_stroke(600);
+        let mut c = PathCache::default();
+        let mut e = live_stroke(1);
+        for n in (1..=600).step_by(7).chain([600]) {
+            e.points = full.points[..n].to_vec();
+            c.begin_frame();
+            c.get_live(&e, 0, 0.1, Theme::Light);
+        }
+        let l = c.live.as_ref().unwrap();
+        assert!(l.frozen_upto > 400, "body frozen, got {}", l.frozen_upto);
+        let tail_pts = l.stroke.view().len() - l.frozen_upto;
+        assert!(tail_pts < 80, "tail stays short: {tail_pts}");
+        let live = area(&l.mesh);
+        let whole = area(&tessellate_element(&full, 0.1, Theme::Light));
+        assert!((live - whole).abs() / whole < 0.01, "live {live} vs whole {whole}");
+        // An unused live entry is dropped.
+        c.begin_frame();
+        c.evict(120);
+        assert!(c.live.is_none());
+    }
+
+    #[test]
+    fn live_stroke_resets_when_points_are_not_extended() {
+        let mut c = PathCache::default();
+        let mut e = live_stroke(300);
+        c.begin_frame();
+        c.get_live(&e, 0, 0.1, Theme::Light);
+        assert!(c.live.as_ref().unwrap().frozen_upto > 0);
+        // Same id, rewritten history: start over rather than extend.
+        e.points.truncate(100);
+        e.points[50].y += 30.0;
+        c.begin_frame();
+        let got = area(c.get_live(&e, 0, 0.1, Theme::Light));
+        let want = area(&tessellate_element(&e, 0.1, Theme::Light));
+        assert!((got - want).abs() / want < 0.01);
+        // A non-identity transform falls back to the regular cache.
+        e.transform.x = 5.0;
+        c.begin_frame();
+        c.get_live(&e, 0, 0.1, Theme::Light);
+        assert_eq!(c.len(), 1);
     }
 
     #[test]

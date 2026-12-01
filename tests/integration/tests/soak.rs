@@ -7,10 +7,13 @@
 //! * `soak` / `mini_soak`: small random batches (create, set a field, delete, reorder).
 //! * `soak_freehand` / `mini_soak_freehand`: every client draws pen strokes like the real pen
 //!   tool during a live drag. A stroke is a `Create` followed by a `Set Points` with the whole,
-//!   growing point array every tick (40 ms by default), so payloads grow with the stroke.
+//!   growing point array every tick, so payloads grow with the stroke. The defaults match the
+//!   pen's live sync (`LIVE_STROKE_SYNC_MS` = 150 ms, ~7 Hz); the real tool also simplifies the
+//!   points, so this is an upper bound. `XTT_SOAK_HZ=25 XTT_SOAK_PTS_PER_TICK=4` reproduces the
+//!   old pen, which sent the whole raw stroke every 40 ms.
 //!
 //! Tunables: XTT_SOAK_CLIENTS (20), XTT_SOAK_SECS (30), XTT_SOAK_HZ (10 batches/s/client in
-//! random mode, 25 in freehand mode), XTT_SOAK_PTS_PER_TICK (4 points added per freehand tick),
+//! random mode, 7 in freehand mode), XTT_SOAK_PTS_PER_TICK (14 points added per freehand tick),
 //! XTT_SOAK_STROKE_PTS (1000 points before a stroke ends and a new one starts).
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -30,7 +33,7 @@ enum Mode {
 impl Mode {
     fn freehand() -> Self {
         Mode::Freehand {
-            pts_per_tick: env("XTT_SOAK_PTS_PER_TICK", 4).max(1) as usize,
+            pts_per_tick: env("XTT_SOAK_PTS_PER_TICK", 14).max(1) as usize,
             stroke_pts: env("XTT_SOAK_STROKE_PTS", 1000).max(2) as usize,
         }
     }
@@ -165,11 +168,11 @@ async fn soak() {
     run(Mode::Random, env("XTT_SOAK_CLIENTS", 20), env("XTT_SOAK_SECS", 30), env("XTT_SOAK_HZ", 10)).await;
 }
 
-/// Live-drag traffic: every client streams a growing pen stroke at the pen tool's flush rate.
+/// Live-drag traffic: every client streams a growing pen stroke at the pen tool's live-sync rate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]
 async fn soak_freehand() {
-    run(Mode::freehand(), env("XTT_SOAK_CLIENTS", 20), env("XTT_SOAK_SECS", 30), env("XTT_SOAK_HZ", 25)).await;
+    run(Mode::freehand(), env("XTT_SOAK_CLIENTS", 20), env("XTT_SOAK_SECS", 30), env("XTT_SOAK_HZ", 7)).await;
 }
 
 /// Small always-on version so latency regressions show up in `cargo test`.
@@ -180,5 +183,5 @@ async fn mini_soak() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mini_soak_freehand() {
-    run(Mode::Freehand { pts_per_tick: 4, stroke_pts: 200 }, 5, 3, 25).await;
+    run(Mode::Freehand { pts_per_tick: 14, stroke_pts: 200 }, 5, 3, 7).await;
 }

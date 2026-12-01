@@ -137,31 +137,41 @@ impl Editor {
         // Placeholders (orphan Sets awaiting their Create) are not ours to edit.
         let Some(el) = store.doc.get(id).filter(|e| !e.is_placeholder()) else { return };
         let tag = field.tag();
-        let before = el.get(tag);
-        if before == field {
+        if field_equals(el, &field) {
             return;
         }
-        let op = xtt_doc::ops::set(&mut store.doc, self.client, id, field.clone());
+        // Only copy values (a path's whole point array) when history actually needs them.
+        let record = !self.silent;
+        let auto = record && self.tx.is_none();
+        if record {
+            self.begin();
+        }
+        let need_before = record
+            && self.tx.as_ref().is_some_and(|tx| {
+                !(tx.created.contains(&id) && tag != FieldTag::Deleted) && !tx.index.contains_key(&(id, tag))
+            });
+        let need_after = record && !self.tx.as_ref().is_some_and(|tx| tx.created.contains(&id) && tag != FieldTag::Deleted);
+        let before = need_before.then(|| el.get(tag));
+        let after = need_after.then(|| field.clone());
+        let op = xtt_doc::ops::set(&mut store.doc, self.client, id, field);
         let stamp = op.stamp();
         store.apply(&op);
         self.outbox.push(op);
         if matches!(tag, FieldTag::Transform | FieldTag::Points | FieldTag::Deleted) {
             self.moved.push(id);
         }
-        if self.silent {
+        if !record {
             return;
         }
-        let auto = self.tx.is_none();
-        self.begin();
         let tx = self.tx.as_mut().expect("tx");
-        if tx.created.contains(&id) && tag != FieldTag::Deleted {
-            // Fields of an element created in this transaction need no inverse.
-        } else if let Some(&i) = tx.index.get(&(id, tag)) {
-            tx.changes[i].after = field;
-            tx.changes[i].stamp = stamp;
-        } else {
-            tx.index.insert((id, tag), tx.changes.len());
-            tx.changes.push(FieldChange { id, before, after: field, stamp });
+        if let Some(after) = after {
+            if let Some(&i) = tx.index.get(&(id, tag)) {
+                tx.changes[i].after = after;
+                tx.changes[i].stamp = stamp;
+            } else if let Some(before) = before {
+                tx.index.insert((id, tag), tx.changes.len());
+                tx.changes.push(FieldChange { id, before, after, stamp });
+            }
         }
         if auto {
             self.commit();
@@ -240,6 +250,16 @@ impl Editor {
             }
             return touched;
         }
+    }
+}
+
+/// `el`'s current value of `field`'s tag equals `field`, without copying the current value.
+fn field_equals(el: &xtt_doc::Element, field: &Field) -> bool {
+    match field {
+        Field::Points(p) => el.points == *p,
+        Field::Text(t) => el.text == *t,
+        Field::Z(z) => el.z == *z,
+        f => el.get(f.tag()) == *f,
     }
 }
 

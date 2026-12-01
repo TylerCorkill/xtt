@@ -148,6 +148,42 @@ pub enum InputEvent {
     Blur,
 }
 
+/// Merge two consecutive queued input events into one, when replaying only the result is
+/// equivalent to replaying both:
+/// * a pointer move superseded by a move of the same pointer with the same buttons (only
+///   when `moves_coalesce`: see [`Tools::can_coalesce_moves`]);
+/// * two pans by wheel with the same modifiers (deltas add up);
+/// * two zooms by wheel at the same point whose summed delta stays inside the per-event
+///   clamp (zoom factors multiply, so the exponents add up).
+pub fn merge_input(a: &InputEvent, b: &InputEvent, moves_coalesce: bool) -> Option<InputEvent> {
+    match (a, b) {
+        (InputEvent::PointerMove(p), InputEvent::PointerMove(q))
+            if moves_coalesce && p.pointer_id == q.pointer_id && p.buttons == q.buttons =>
+        {
+            Some(b.clone())
+        }
+        (
+            InputEvent::Wheel { screen: s1, dx: dx1, dy: dy1, mods: m1 },
+            InputEvent::Wheel { screen: s2, dx: dx2, dy: dy2, mods: m2 },
+        ) if m1 == m2 => {
+            let (dx, dy) = (dx1 + dx2, dy1 + dy2);
+            let ok = if m1.cmd() {
+                s1 == s2 && dy.abs() <= WHEEL_ZOOM_CLAMP && dy1.abs() <= WHEEL_ZOOM_CLAMP && dy2.abs() <= WHEEL_ZOOM_CLAMP
+            } else if m1.shift {
+                // shift + vertical wheel pans horizontally: only merge like with like.
+                (*dx1 == 0.0) == (*dx2 == 0.0)
+            } else {
+                true
+            };
+            ok.then_some(InputEvent::Wheel { screen: *s2, dx, dy, mods: *m2 })
+        }
+        _ => None,
+    }
+}
+
+/// Largest wheel delta (CSS px) applied per zoom event.
+const WHEEL_ZOOM_CLAMP: f32 = 50.0;
+
 // ───────────────────────────── outputs ─────────────────────────────
 
 /// Text editing session; the UI positions `#text-editor` from this + the camera.
@@ -345,7 +381,10 @@ pub(crate) enum State {
     Rotating { frame: Frame, start_angle: f32, origins: Vec<Element> },
     /// Shape tool down; element is created once the drag threshold is passed.
     DrawShape { kind: ElementKind, start: Point, start_screen: Point, id: Option<ElementId> },
-    DrawPath { kind: ElementKind, id: ElementId, abs: Vec<Point>, start_binding: Option<ElementId> },
+    /// Line/arrow/pen drag. For the pen, `abs` is the whole stroke in world space and lives
+    /// only here (drawn through `Overlay::preview`); the store element gets a throttled,
+    /// simplified copy for peers (`live`) and the final points on pointer-up.
+    DrawPath { kind: ElementKind, id: ElementId, abs: Vec<Point>, start_binding: Option<ElementId>, live: draw::LiveSync },
     Erasing { last: Point, hits: Vec<ElementId> },
     Pinch,
 }
@@ -747,7 +786,7 @@ impl Tools {
     fn wheel(&mut self, screen: Point, dx: f32, dy: f32, mods: Modifiers, ctx: &mut Ctx) {
         if mods.cmd() {
             // Pinch (ctrlKey synthesized by the browser) or ctrl/cmd+wheel: zoom at cursor.
-            let d = dy.clamp(-50.0, 50.0);
+            let d = dy.clamp(-WHEEL_ZOOM_CLAMP, WHEEL_ZOOM_CLAMP);
             ctx.camera.zoom_at(screen, (-d * 0.01).exp());
         } else if mods.shift && dx == 0.0 {
             ctx.camera.pan(-dy, 0.0);
@@ -943,7 +982,24 @@ impl Tools {
     pub fn fill_overlay(&self, store: &Store, overlay: &mut Overlay) {
         overlay.selection.clear();
         overlay.marquee = None;
-        overlay.preview = None;
+        let prev_preview = overlay.preview.take();
+        if let State::DrawPath { kind: ElementKind::Freehand, id, abs, .. } = &self.state
+            && let Some(src) = store.doc.get(*id)
+        {
+            // The live stroke, in world space (identity transform) so the renderer can
+            // extend its cached tessellation instead of redoing the whole stroke.
+            let mut pv = prev_preview.filter(|p| p.id == *id).unwrap_or_else(|| Element::new(*id, ElementKind::Freehand));
+            pv.transform = Transform::default();
+            pv.stroke_color = src.stroke_color;
+            pv.fill_color = src.fill_color;
+            pv.stroke_width = src.stroke_width;
+            pv.stroke_style = src.stroke_style;
+            pv.opacity = src.opacity;
+            pv.z.clone_from(&src.z);
+            pv.points.clear();
+            pv.points.extend_from_slice(abs);
+            overlay.preview = Some(pv);
+        }
         overlay.hover = None;
         overlay.show_grid = self.show_grid;
         overlay.editing_text = self.editing.as_ref().filter(|e| !e.is_new).map(|e| e.id);
