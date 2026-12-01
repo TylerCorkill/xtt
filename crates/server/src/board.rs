@@ -14,7 +14,14 @@
 //! Encode once: each batch's ops are serialized a single time. Those bytes are the store
 //! row, the in-memory log entry and the body of the `RemoteOps` frame, and a `Sync::Delta`
 //! reply is built by concatenating log entries (see `xtt_protocol::frame`).
+//!
+//! Access: the actor holds the board's [`Acl`] and decides every join with
+//! [`acl::decide`]. A claim (a signed-in user joining an empty, unowned board nobody else
+//! is on) sets the ACL at once and queues a `boards` row on the store; the claimer's
+//! Welcome, and that of anyone allowed in meanwhile, waits until the row is committed.
+//! Being the single writer, the actor decides a second joiner against the new ACL.
 
+use crate::acl::{self, Acl, Decision, Denied, UserId};
 use crate::config::Config;
 use crate::legacy::{SNAPSHOT_FORMAT, decode_snapshot};
 use crate::registry::Registry;
@@ -117,10 +124,13 @@ pub enum BoardCmd {
         client_id: ClientId,
         name: String,
         last_seq: Option<u64>,
+        /// The signed-in user, from the session cookie.
+        user: Option<UserId>,
         tx: PeerTx,
-        /// Fired once the Welcome is queued on `tx`. Dropped unanswered if the actor is
-        /// shutting down — the caller should then retry via the registry.
-        reply: oneshot::Sender<()>,
+        /// `Ok` once the Welcome is queued on `tx`; `Err` if access is refused. Dropped
+        /// unanswered if the actor is shutting down — the caller should then retry via
+        /// the registry.
+        reply: oneshot::Sender<Result<(), Denied>>,
     },
     Leave {
         conn_id: u64,
@@ -139,11 +149,36 @@ pub enum BoardCmd {
         name: String,
     },
     Export {
-        reply: oneshot::Sender<ExportData>,
+        user: Option<UserId>,
+        reply: oneshot::Sender<Result<ExportData, Denied>>,
     },
     Shutdown {
         reply: oneshot::Sender<()>,
     },
+}
+
+/// A `Join` being admitted (possibly after waiting for the board's claim to commit).
+struct JoinReq {
+    conn_id: u64,
+    client_id: ClientId,
+    name: String,
+    last_seq: Option<u64>,
+    tx: PeerTx,
+    reply: oneshot::Sender<Result<(), Denied>>,
+}
+
+/// A claim being written. `joins` are admitted once it's durable.
+struct PendingClaim {
+    done: oneshot::Receiver<bool>,
+    joins: Vec<JoinReq>,
+}
+
+/// Resolves when the pending claim's write finishes (never, with none pending).
+async fn claim_done(claim: &mut Option<PendingClaim>) -> bool {
+    match claim {
+        Some(c) => (&mut c.done).await.unwrap_or(false),
+        None => std::future::pending().await,
+    }
 }
 
 pub struct ExportData {
@@ -260,12 +295,15 @@ pub struct Materialized {
     pub log: OpLog,
     /// The snapshot was in an older storage format: write a current one.
     pub stale_snapshot: bool,
+    /// None: unowned (public).
+    pub acl: Option<Acl>,
 }
 
 /// Latest snapshot + replay of later ops; keeps the contiguous tail of ops as the delta
 /// log (within `retain_batches` and `retain_bytes`). Only batches after the snapshot are
 /// decoded. CPU-bound: run it off the async workers ([`load`]).
-pub fn materialize(loaded: Loaded, retain_batches: u64, retain_bytes: usize) -> anyhow::Result<Materialized> {
+pub fn materialize(mut loaded: Loaded, retain_batches: u64, retain_bytes: usize) -> anyhow::Result<Materialized> {
+    let acl = loaded.acl.take();
     let format = loaded.snapshot_format;
     let stale_snapshot = loaded.snapshot.is_some() && format != SNAPSHOT_FORMAT;
     let (snapshot_seq, snapshot_bytes, mut doc) = match &loaded.snapshot {
@@ -306,6 +344,7 @@ pub fn materialize(loaded: Loaded, retain_batches: u64, retain_bytes: usize) -> 
         replayed_bytes,
         log,
         stale_snapshot,
+        acl,
     })
 }
 
@@ -332,6 +371,10 @@ pub struct BoardActor {
     snap: SnapshotState,
     peers: HashMap<u64, PeerState>,
     colors: HashMap<ClientId, usize>,
+    /// None: unowned and public.
+    acl: Option<Acl>,
+    /// A claim of this board whose `boards` row isn't committed yet.
+    claim: Option<PendingClaim>,
     pending: VecDeque<Pending>,
     durable_tx: Arc<watch::Sender<u64>>,
     durable_rx: watch::Receiver<u64>,
@@ -402,6 +445,8 @@ pub fn spawn(
                 cfg,
                 peers: HashMap::new(),
                 colors: HashMap::new(),
+                acl: m.acl,
+                claim: None,
                 pending: VecDeque::new(),
                 durable_tx: Arc::new(durable_tx),
                 durable_rx,
@@ -445,6 +490,16 @@ impl BoardActor {
                     Some(cmd) => self.handle(cmd).await,
                     None => break,
                 },
+                ok = claim_done(&mut self.claim) => {
+                    if let Err(held) = self.claim_finished(ok) {
+                        // The in-memory ACL can't be trusted: stop, so the next join
+                        // reloads the board. The held joins are answered (dropped) only
+                        // after the actor is deregistered, so their retries find a fresh one.
+                        self.close(&mut rx).await;
+                        drop(held);
+                        return;
+                    }
+                }
                 Ok(()) = self.durable_rx.changed() => {
                     self.durable_seq = *self.durable_rx.borrow_and_update();
                     self.release();
@@ -494,9 +549,20 @@ impl BoardActor {
                 client_id,
                 name,
                 last_seq,
+                user,
                 tx,
                 reply,
-            } => self.join(conn_id, client_id, name, last_seq, tx, reply),
+            } => {
+                let j = JoinReq {
+                    conn_id,
+                    client_id,
+                    name,
+                    last_seq,
+                    tx,
+                    reply,
+                };
+                self.join(j, user).await
+            }
             BoardCmd::Leave { conn_id } => self.drop_peers(vec![conn_id], "left"),
             BoardCmd::Ops {
                 conn_id,
@@ -526,12 +592,12 @@ impl BoardActor {
                 });
                 self.broadcast(&msg, Some(conn_id));
             }
-            BoardCmd::Export { reply } => {
-                let elements = self.doc.visible_sorted().into_iter().cloned().collect();
-                let _ = reply.send(ExportData {
+            BoardCmd::Export { user, reply } => {
+                let res = self.decide(user).as_read().map(|()| ExportData {
                     seq: self.seq,
-                    elements,
+                    elements: self.doc.visible_sorted().into_iter().cloned().collect(),
                 });
+                let _ = reply.send(res);
             }
             BoardCmd::Shutdown { .. } => unreachable!("handled in run"),
         }
@@ -567,15 +633,72 @@ impl BoardActor {
         b
     }
 
-    fn join(
-        &mut self,
-        conn_id: u64,
-        client_id: ClientId,
-        name: String,
-        last_seq: Option<u64>,
-        tx: PeerTx,
-        reply: oneshot::Sender<()>,
-    ) {
+    /// Access for `user` now. Joiners waiting on a claim count as peers.
+    fn decide(&self, user: Option<UserId>) -> Decision {
+        let peers_empty = self.peers.is_empty() && self.claim.is_none();
+        acl::decide(self.acl.as_ref(), user, self.seq, peers_empty)
+    }
+
+    async fn join(&mut self, j: JoinReq, user: Option<UserId>) {
+        let denied = match self.decide(user) {
+            Decision::Allow => {
+                match &mut self.claim {
+                    Some(c) => c.joins.push(j),
+                    None => self.admit(j),
+                }
+                return;
+            }
+            Decision::Claim => {
+                let owner = user.expect("only a signed-in user claims");
+                tracing::info!(owner, client_id = j.client_id, "claiming board");
+                self.acl = Some(Acl::claimed(owner));
+                let done = self
+                    .store
+                    .claim_board(self.id.clone(), owner, crate::accounts::session::now_secs())
+                    .await;
+                self.claim = Some(PendingClaim {
+                    done,
+                    joins: vec![j],
+                });
+                self.idle_since = None;
+                return;
+            }
+            Decision::NeedSignIn => Denied::SignInRequired,
+            Decision::Forbidden => Denied::Forbidden,
+        };
+        tracing::info!(client_id = j.client_id, ?user, ?denied, "join refused");
+        let _ = j.reply.send(Err(denied));
+    }
+
+    /// The claim's write finished. On success, admit the joins that waited for it; on
+    /// failure, forget the claim and hand back the waiting joins (the caller stops the actor).
+    fn claim_finished(&mut self, ok: bool) -> Result<(), Vec<JoinReq>> {
+        let Some(c) = self.claim.take() else {
+            return Ok(());
+        };
+        if !ok {
+            tracing::error!("board claim was not recorded; reloading the board");
+            self.acl = None;
+            return Err(c.joins);
+        }
+        for j in c.joins {
+            self.admit(j);
+        }
+        if self.peers.is_empty() && self.idle_since.is_none() {
+            self.idle_since = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    fn admit(&mut self, j: JoinReq) {
+        let JoinReq {
+            conn_id,
+            client_id,
+            name,
+            last_seq,
+            tx,
+            reply,
+        } = j;
         // Same client id already connected (e.g. reconnect before the old socket timed
         // out): the new connection wins.
         let dups: Vec<u64> = self
@@ -601,7 +724,7 @@ impl BoardActor {
         if !tx.try_send(welcome) {
             return;
         }
-        let _ = reply.send(());
+        let _ = reply.send(Ok(()));
         let peer = PeerState {
             client_id,
             name,
@@ -859,6 +982,7 @@ mod tests {
                 (3, enc(vec![create(3)])),
                 (4, enc(vec![create(4)])),
             ],
+            acl: None,
         };
         let m = materialize(loaded, 10, usize::MAX).unwrap();
         assert_eq!(m.seq, 4);
@@ -876,6 +1000,7 @@ mod tests {
                     (2, enc(vec![create(2)])),
                     (3, enc(vec![create(3)])),
                 ],
+                acl: None,
             },
             2,
             usize::MAX,
@@ -902,6 +1027,7 @@ mod tests {
                 snapshot_format: SNAPSHOT_FORMAT,
                 snapshot: Some((7, Bytes::from(postcard::to_allocvec(&Document::new()).unwrap()))),
                 ops: vec![],
+                acl: None,
             },
             10,
             usize::MAX,

@@ -11,7 +11,7 @@ use xtt_protocol::{
     ClientMsg, MAX_FRAME_BYTES, PROTOCOL_VERSION, Presence, ServerMsg, Sync, decode_server_msg, encode, frame,
 };
 
-use super::{ConnState, NetEvent};
+use super::{ConnState, Denied, NetEvent};
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -108,8 +108,11 @@ pub struct SyncEngine {
     rng: Rng,
     /// Color assigned by the server in the last Welcome.
     pub color: Option<[u8; 4]>,
-    /// Server said our protocol version is wrong: never reconnect (UI should offer reload).
+    /// Server said our protocol version is wrong, or refused access: never reconnect
+    /// (the UI offers a reload, or shows the access gate).
     stopped: bool,
+    /// Access to the board was refused (close 4401 / 4403).
+    denied: Option<Denied>,
     /// A batch was Nacked: our optimistic state includes ops the server never applied.
     /// Reconnect without `last_seq` so the Welcome snapshot replaces local state.
     resync: bool,
@@ -118,6 +121,10 @@ pub struct SyncEngine {
 /// Server close codes with special meaning (see docs/notes/eng1-backend.md).
 pub const CLOSE_FELL_BEHIND: u16 = 1013;
 pub const CLOSE_VERSION_MISMATCH: u16 = 4001;
+/// Private board, not signed in.
+pub const CLOSE_SIGN_IN_REQUIRED: u16 = 4401;
+/// Private board, signed in but not a member.
+pub const CLOSE_FORBIDDEN: u16 = 4403;
 
 impl SyncEngine {
     pub fn new(board_id: &str, name: &str, client_id: ClientId, seed: u64) -> Self {
@@ -149,6 +156,7 @@ impl SyncEngine {
             rng: Rng::new(seed),
             color: None,
             stopped: false,
+            denied: None,
             resync: false,
         }
     }
@@ -215,9 +223,17 @@ impl SyncEngine {
         });
     }
 
-    /// Close with the WebSocket close code (1013 → reconnect promptly; 4001 → stop).
+    /// Close with the WebSocket close code (1013 → reconnect promptly; 4001, 4401, 4403 →
+    /// stop).
     pub fn on_close_code(&mut self, now: f64, code: u16) {
         match code {
+            CLOSE_SIGN_IN_REQUIRED | CLOSE_FORBIDDEN => {
+                let d = if code == CLOSE_FORBIDDEN { Denied::Forbidden } else { Denied::SignInRequired };
+                self.stopped = true;
+                self.denied = Some(d);
+                self.events.push(NetEvent::Denied(d));
+                self.on_close(now);
+            }
             CLOSE_VERSION_MISMATCH => {
                 self.stopped = true;
                 self.events.push(NetEvent::Error(
@@ -233,9 +249,15 @@ impl SyncEngine {
         }
     }
 
-    /// True once the server rejected our protocol version; no more reconnects.
+    /// True once the server rejected our protocol version or refused access; no more
+    /// reconnects.
     pub fn is_stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Why the server refused us access to the board, if it did.
+    pub fn denied(&self) -> Option<Denied> {
+        self.denied
     }
 
     pub fn on_close(&mut self, now: f64) {
@@ -639,9 +661,35 @@ mod tests {
         e.on_connecting(at);
         e.on_close_code(at, CLOSE_VERSION_MISMATCH);
         assert!(e.is_stopped());
+        assert_eq!(e.denied(), None);
         assert_eq!(e.tick(1e9), None);
         e.reconnect_now(1e9);
         assert_eq!(e.tick(1e9), None);
+    }
+
+    #[test]
+    fn access_denied_is_terminal() {
+        for (code, want) in [(CLOSE_SIGN_IN_REQUIRED, Denied::SignInRequired), (CLOSE_FORBIDDEN, Denied::Forbidden)] {
+            let mut e = SyncEngine::new("b", "n", 7, 11);
+            assert_eq!(e.tick(0.0), Some(Action::Connect));
+            e.on_connecting(0.0);
+            e.on_open(0.0);
+            srv(
+                &mut e,
+                ServerMsg::Error { code: xtt_protocol::ErrorCode::Forbidden, message: "no".into() },
+                1.0,
+            );
+            e.on_close_code(2.0, code);
+            assert!(e.is_stopped());
+            assert_eq!(e.denied(), Some(want));
+            let evs = e.take_events();
+            assert!(evs.iter().any(|ev| matches!(ev, NetEvent::Denied(d) if *d == want)), "{evs:?}");
+            // Never online, so no Disconnected; and no reconnect loop.
+            assert!(!evs.iter().any(|ev| matches!(ev, NetEvent::Disconnected)));
+            assert_eq!(e.tick(1e9), None);
+            e.reconnect_now(1e9);
+            assert_eq!(e.tick(1e9), None);
+        }
     }
 
     #[test]

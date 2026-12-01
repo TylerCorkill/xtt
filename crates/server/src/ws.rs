@@ -3,9 +3,16 @@
 //!
 //! Close codes: 1008 bad/forbidden input, 1011 internal, 1012 server restarting,
 //! 1013 dropped for falling behind (reconnect + resync), 4000 idle timeout,
-//! 4001 protocol version mismatch.
+//! 4001 protocol version mismatch, 4401 private board and not signed in, 4403 signed in
+//! but not a member of the private board. 4001, 4401 and 4403 are terminal: the client
+//! doesn't reconnect.
+//!
+//! Identity comes only from the `xtt_session` cookie on the upgrade request (resolved
+//! before upgrading); a session still waiting on its second factor counts as signed out.
 
 use crate::AppState;
+use crate::accounts::session::MaybeUser;
+use crate::acl::{Denied, UserId};
 use crate::board::{BoardCmd, PeerRx, peer_channel};
 use crate::ratelimit::TokenBucket;
 use crate::validate::{presence_ok, sanitize_name, valid_board_id, validate_ops};
@@ -31,6 +38,22 @@ pub const CLOSE_RESTART: u16 = 1012;
 pub const CLOSE_TRY_AGAIN: u16 = 1013;
 pub const CLOSE_IDLE: u16 = 4000;
 pub const CLOSE_VERSION: u16 = 4001;
+pub const CLOSE_SIGN_IN: u16 = 4401;
+pub const CLOSE_FORBIDDEN: u16 = 4403;
+
+fn close_code(d: Denied) -> u16 {
+    match d {
+        Denied::SignInRequired => CLOSE_SIGN_IN,
+        Denied::Forbidden => CLOSE_FORBIDDEN,
+    }
+}
+
+/// The signed-in account behind a connection.
+#[derive(Clone, Debug)]
+struct Account {
+    id: UserId,
+    name: String,
+}
 
 /// A socket write that can't complete in this long (client not reading, TCP window full)
 /// closes the connection, so a stalled client can't pin its task forever.
@@ -42,14 +65,19 @@ const RATE_LIMIT_NOTICE_EVERY: Duration = Duration::from_secs(5);
 pub async fn upgrade(
     Path(board_id): Path<String>,
     State(state): State<AppState>,
+    MaybeUser(session): MaybeUser,
     ws: WebSocketUpgrade,
 ) -> Response {
     if !valid_board_id(&board_id) {
         return (StatusCode::BAD_REQUEST, "invalid board id").into_response();
     }
+    let account = session.filter(|s| !s.mfa_pending).map(|s| Account {
+        id: s.user.id,
+        name: s.user.display_name,
+    });
     ws.max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| run(socket, board_id, state))
+        .on_upgrade(move |socket| run(socket, board_id, state, account))
 }
 
 async fn send_frame(socket: &mut WebSocket, msg: Message) -> bool {
@@ -106,7 +134,7 @@ async fn read_hello(socket: &mut WebSocket) -> Result<ClientMsg, HelloErr> {
     }
 }
 
-async fn run(mut socket: WebSocket, board_id: String, state: AppState) {
+async fn run(mut socket: WebSocket, board_id: String, state: AppState, account: Option<Account>) {
     let cfg = state.config().clone();
     let hello = match tokio::time::timeout(cfg.hello_timeout, read_hello(&mut socket)).await {
         Err(_) => {
@@ -169,15 +197,24 @@ async fn run(mut socket: WebSocket, board_id: String, state: AppState) {
         close(&mut socket, CLOSE_POLICY, "reserved client id").await;
         return;
     }
+    // Signed in: an unset name defaults to the account's.
+    let mut name = sanitize_name(&name);
+    if let Some(a) = &account
+        && name == sanitize_name("")
+    {
+        name = sanitize_name(&a.name);
+    }
     let conn_id = state.next_conn_id();
-    let span = tracing::info_span!("conn", board_id = %board_id, client_id, conn_id);
+    let user = account.map(|a| a.id);
+    let span = tracing::info_span!("conn", board_id = %board_id, client_id, conn_id, user);
     let conn = Conn {
         state,
         board_id,
         client_id,
         conn_id,
+        user,
     };
-    conn.serve(socket, sanitize_name(&name), last_seq)
+    conn.serve(socket, name, last_seq)
         .instrument(span)
         .await;
 }
@@ -187,6 +224,13 @@ struct Conn {
     board_id: String,
     client_id: ClientId,
     conn_id: u64,
+    user: Option<UserId>,
+}
+
+enum JoinErr {
+    /// The board actor couldn't be reached (shutting down, failed to load).
+    Unavailable,
+    Denied(Denied),
 }
 
 enum Flow {
@@ -200,10 +244,14 @@ impl Conn {
         &self,
         name: &str,
         last_seq: Option<u64>,
-    ) -> Option<(mpsc::Sender<BoardCmd>, PeerRx)> {
+    ) -> Result<(mpsc::Sender<BoardCmd>, PeerRx), JoinErr> {
         let cfg = self.state.config();
         for _ in 0..3 {
-            let board = self.state.registry().get_or_spawn(&self.board_id)?;
+            let board = self
+                .state
+                .registry()
+                .get_or_spawn(&self.board_id)
+                .ok_or(JoinErr::Unavailable)?;
             let (tx, rx) = peer_channel(cfg.peer_queue_frames, cfg.peer_queue_bytes);
             let (reply, done) = oneshot::channel();
             let cmd = BoardCmd::Join {
@@ -211,17 +259,20 @@ impl Conn {
                 client_id: self.client_id,
                 name: name.to_owned(),
                 last_seq,
+                user: self.user,
                 tx,
                 reply,
             };
             if board.send(cmd).await.is_err() {
                 continue;
             }
-            if done.await.is_ok() {
-                return Some((board, rx));
+            match done.await {
+                Ok(Ok(())) => return Ok((board, rx)),
+                Ok(Err(d)) => return Err(JoinErr::Denied(d)),
+                Err(_) => continue,
             }
         }
-        None
+        Err(JoinErr::Unavailable)
     }
 
     /// After the join, the socket is split: a reader (decode, validate, rate-limit, forward
@@ -230,10 +281,18 @@ impl Conn {
     /// client that sends too fast isn't also dropped for falling behind.
     async fn serve(self, mut socket: WebSocket, name: String, last_seq: Option<u64>) {
         let cfg = self.state.config().clone();
-        let Some((board, out)) = self.join(&name, last_seq).await else {
-            send_error(&mut socket, ErrorCode::Internal, "board unavailable").await;
-            close(&mut socket, CLOSE_RESTART, "board unavailable").await;
-            return;
+        let (board, out) = match self.join(&name, last_seq).await {
+            Ok(j) => j,
+            Err(JoinErr::Denied(d)) => {
+                send_error(&mut socket, d.error_code(), d.message()).await;
+                close(&mut socket, close_code(d), d.message()).await;
+                return;
+            }
+            Err(JoinErr::Unavailable) => {
+                send_error(&mut socket, ErrorCode::Internal, "board unavailable").await;
+                close(&mut socket, CLOSE_RESTART, "board unavailable").await;
+                return;
+            }
         };
         let (sink, stream) = socket.split();
         let (ctrl_tx, ctrl_rx) = mpsc::channel(CTRL_QUEUE);
