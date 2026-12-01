@@ -1,13 +1,18 @@
 //! HTTP routes: static client, health, board export, WS upgrade.
+//!
+//! Static files are served precompressed when a `.br`/`.gz` sibling exists (written by
+//! `scripts/dist-web.sh` in the Docker build), so there is no per-request compression CPU.
+//! Caching: `/pkg/<hash>/…` (content-hashed by the same script) is immutable for a year;
+//! every other static response is `no-cache`, so a deploy shows up on the next load.
 
 use crate::AppState;
 use crate::board::{self, BoardCmd, ExportData};
 use crate::validate::valid_board_id;
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::middleware;
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use tokio::sync::oneshot;
@@ -16,20 +21,64 @@ use tower_http::trace::TraceLayer;
 
 pub fn router(state: AppState) -> Router {
     let web_dir = state.config().web_dir.clone();
-    let index = ServeFile::new(web_dir.join("index.html"));
+    let index = ServeFile::new(web_dir.join("index.html"))
+        .precompressed_br()
+        .precompressed_gzip();
+    // No index fallback under /pkg: a stale hashed URL must 404, never cache index.html.
+    let pkg = ServeDir::new(web_dir.join("pkg"))
+        .precompressed_br()
+        .precompressed_gzip();
+    let files = ServeDir::new(&web_dir)
+        .precompressed_br()
+        .precompressed_gzip()
+        .fallback(index.clone());
+    let statics = Router::new()
+        .route_service("/b/{id}", index)
+        .nest_service("/pkg", pkg)
+        .fallback_service(files)
+        .layer(middleware::from_fn(cache_control));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/ws/{board_id}", get(crate::ws::upgrade))
         .route("/api/boards/{id}/export", get(export))
         .merge(crate::accounts::routes::router(state.config()))
-        .route_service("/b/{id}", index.clone())
-        .fallback_service(ServeDir::new(&web_dir).fallback(index))
+        .merge(statics)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::host::enforce,
         ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+const IMMUTABLE: HeaderValue = HeaderValue::from_static("public, max-age=31536000, immutable");
+const NO_CACHE: HeaderValue = HeaderValue::from_static("no-cache");
+
+/// Sets `Cache-Control` on static responses: immutable for content-hashed `/pkg/<hash>/…`
+/// files that were found, `no-cache` (revalidate via `Last-Modified`) for everything else.
+async fn cache_control(req: Request, next: Next) -> Response {
+    let hashed = is_hashed_asset(req.uri().path());
+    let mut res = next.run(req).await;
+    let ok = res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED;
+    let value = if hashed && ok { IMMUTABLE } else { NO_CACHE };
+    res.headers_mut().insert(header::CACHE_CONTROL, value);
+    res
+}
+
+/// Length of the hex build hash `scripts/dist-web.sh` puts in `/pkg/<hash>/`.
+pub const ASSET_HASH_LEN: usize = 16;
+
+/// `/pkg/<16 hex>/<file>`: a path whose bytes can never change.
+pub fn is_hashed_asset(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/pkg/") else {
+        return false;
+    };
+    let Some((hash, file)) = rest.split_once('/') else {
+        return false;
+    };
+    hash.len() == ASSET_HASH_LEN
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && !file.is_empty()
 }
 
 /// `GET /api/boards/{id}/export` → `{ board_id, seq, elements: [...] }` with live
