@@ -1,7 +1,8 @@
 //! Path geometry: Line / Arrow / Freehand tessellated with lyon into world-space triangles.
 //!
-//! Pure CPU code (unit-tested natively). Results are cached per element and only rebuilt when a
-//! cheap content hash (points, transform, stroke, colors, zoom bucket) changes.
+//! Pure CPU code (unit-tested natively). Results are cached per element and only rebuilt when the
+//! element's store version (or, without a store, a content hash), the theme or the zoom bucket
+//! changes. Crossing a zoom bucket is spread over several frames (see [`PathCache::get`]).
 
 use super::style::{self, Theme};
 use bytemuck::{Pod, Zeroable};
@@ -11,7 +12,8 @@ use lyon::tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, LineCap, LineJoin,
     StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers,
 };
-use std::collections::HashMap;
+use std::cell::RefCell;
+use crate::idmap::IdMap;
 use xtt_doc::{Color, Element, ElementId, ElementKind, Point, StrokeStyle};
 
 #[repr(C)]
@@ -56,6 +58,12 @@ pub fn with_opacity(c: Color, opacity: f32) -> [u8; 4] {
 // Low-level builders
 // ---------------------------------------------------------------------------------------------
 
+thread_local! {
+    // lyon tessellators keep internal buffers; reusing them avoids allocating per call.
+    static STROKER: RefCell<StrokeTessellator> = RefCell::new(StrokeTessellator::new());
+    static FILLER: RefCell<FillTessellator> = RefCell::new(FillTessellator::new());
+}
+
 /// Stroke an open/closed polyline with constant width.
 pub fn stroke_polyline(mesh: &mut Mesh, pts: &[Point], closed: bool, width: f32, cap: LineCap, color: [u8; 4], tol: f32) {
     if pts.is_empty() || color[3] == 0 {
@@ -77,11 +85,13 @@ pub fn stroke_polyline(mesh: &mut Mesh, pts: &[Point], closed: bool, width: f32,
         .with_line_cap(cap)
         .with_line_join(LineJoin::Round);
     let mut buf = mesh.buffers();
-    let _ = StrokeTessellator::new().tessellate_path(
-        &path,
-        &opts,
-        &mut BuffersBuilder::new(&mut buf, |v: StrokeVertex| PathVertex { pos: v.position().to_array(), color }),
-    );
+    STROKER.with_borrow_mut(|t| {
+        let _ = t.tessellate_path(
+            &path,
+            &opts,
+            &mut BuffersBuilder::new(&mut buf, |v: StrokeVertex| PathVertex { pos: v.position().to_array(), color }),
+        );
+    });
     mesh.restore(buf);
 }
 
@@ -122,11 +132,13 @@ fn fill_outline(mesh: &mut Mesh, pts: &[Point], smooth: bool, sharp: &[usize], c
     b.end(true);
     let path = b.build();
     let mut buf = mesh.buffers();
-    let _ = FillTessellator::new().tessellate_path(
-        &path,
-        &FillOptions::tolerance(tol).with_fill_rule(FillRule::NonZero),
-        &mut BuffersBuilder::new(&mut buf, |v: FillVertex| PathVertex { pos: v.position().to_array(), color }),
-    );
+    FILLER.with_borrow_mut(|t| {
+        let _ = t.tessellate_path(
+            &path,
+            &FillOptions::tolerance(tol).with_fill_rule(FillRule::NonZero),
+            &mut BuffersBuilder::new(&mut buf, |v: FillVertex| PathVertex { pos: v.position().to_array(), color }),
+        );
+    });
     mesh.restore(buf);
 }
 
@@ -480,7 +492,9 @@ impl Fx {
     }
 }
 
-pub fn geometry_key(el: &Element, tol_bucket: i32, theme: Theme) -> u64 {
+/// Content hash of everything that shapes an element's mesh except the zoom bucket. Used when
+/// the element has no store version (export, benchmarks, previews).
+pub fn geometry_key(el: &Element, theme: Theme) -> u64 {
     let mut h = Fx(0x9e37_79b9);
     h.add(el.kind as u64);
     let t = &el.transform;
@@ -490,7 +504,6 @@ pub fn geometry_key(el: &Element, tol_bucket: i32, theme: Theme) -> u64 {
     h.add(u32::from_le_bytes(el.stroke_color.0) as u64);
     h.add(u32::from_le_bytes(el.fill_color.0) as u64);
     h.add(el.stroke_style as u64);
-    h.add(tol_bucket as u64);
     h.add(theme as u64);
     h.add(el.points.len() as u64);
     for p in &el.points {
@@ -499,15 +512,38 @@ pub fn geometry_key(el: &Element, tol_bucket: i32, theme: Theme) -> u64 {
     h.0
 }
 
+/// Cache key for an element: its store version when known (O(1)), else [`geometry_key`].
+/// Opacity is mixed in because the eraser preview dims elements without changing their version.
+pub fn mesh_key(el: &Element, version: u64, theme: Theme) -> u64 {
+    if version == 0 {
+        return geometry_key(el, theme);
+    }
+    let mut h = Fx(0x51ed_270b);
+    h.add(version);
+    h.add(theme as u64);
+    h.f(el.opacity);
+    h.0
+}
+
 /// Tolerance in world units for a given zoom, bucketed to powers of two so zooming only
 /// re-tessellates when the zoom crosses a 2× boundary. Returns (bucket, tolerance).
 pub fn tolerance_for_zoom(zoom_px: f32) -> (i32, f32) {
     let bucket = zoom_px.max(1e-3).log2().ceil() as i32;
-    (bucket, 0.2 / 2f32.powi(bucket))
+    (bucket, tol_of_bucket(bucket))
 }
+
+fn tol_of_bucket(bucket: i32) -> f32 {
+    0.2 / 2f32.powi(bucket)
+}
+
+/// A mesh tessellated for a finer bucket is reused while zooming out by up to this many buckets.
+pub const MAX_FINER_BUCKETS: i32 = 2;
+/// Meshes refined per frame after crossing a zoom bucket (the rest keep their old mesh).
+pub const REFINE_PER_FRAME: u32 = 48;
 
 struct CacheEntry {
     key: u64,
+    bucket: i32,
     mesh: Mesh,
     last_used: u64,
 }
@@ -542,30 +578,39 @@ fn live_key(el: &Element, tol_bucket: i32, theme: Theme) -> u64 {
 
 #[derive(Default)]
 pub struct PathCache {
-    entries: HashMap<ElementId, CacheEntry>,
+    entries: IdMap<ElementId, CacheEntry>,
     live: Option<LiveEntry>,
+    /// `live` was used since the last [`Self::evict`].
     live_used: bool,
     frame: u64,
+    budget: u32,
     pub hits: u32,
     pub misses: u32,
+    /// Elements drawn this frame with a mesh from another zoom bucket, waiting for the budget.
+    pub pending: u32,
+    cursor: Option<(Mesh, Mesh)>,
 }
 
 impl PathCache {
-    pub fn begin_frame(&mut self) {
+    /// Start a frame that may refine at most `refine_budget` meshes from another zoom bucket.
+    pub fn begin_frame_with_budget(&mut self, refine_budget: u32) {
         self.frame += 1;
         self.hits = 0;
         self.misses = 0;
-        self.live_used = false;
+        self.pending = 0;
+        self.budget = refine_budget;
     }
 
     /// Mesh for a stroke that is still being drawn. Its points must be world space (identity
-    /// transform) and only ever grow at the end; anything else falls back to [`Self::get`].
-    pub fn get_live(&mut self, el: &Element, tol_bucket: i32, tol: f32, theme: Theme) -> &Mesh {
+    /// transform) and only ever grow at the end; anything else falls back to [`Self::get`]
+    /// (keyed by content, as the preview has no store version of its own).
+    pub fn get_live(&mut self, el: &Element, tol_bucket: i32, theme: Theme) -> &Mesh {
         let t = &el.transform;
         let identity = t.x == 0.0 && t.y == 0.0 && t.rotation == 0.0;
         if el.kind != ElementKind::Freehand || el.stroke_style != StrokeStyle::Solid || !identity || el.points.is_empty() {
-            return self.get(el, tol_bucket, tol, theme);
+            return self.get(el, 0, tol_bucket, theme);
         }
+        let tol = tol_of_bucket(tol_bucket);
         let key = live_key(el, tol_bucket, theme);
         let reuse = self.live.as_ref().is_some_and(|l| {
             l.id == el.id
@@ -613,13 +658,43 @@ impl PathCache {
         fill_outline(&mut l.mesh, &poly, true, &sharp, color, tol);
         &l.mesh
     }
-    pub fn get(&mut self, el: &Element, tol_bucket: i32, tol: f32, theme: Theme) -> &Mesh {
-        let key = geometry_key(el, tol_bucket, theme);
+
+    pub fn begin_frame(&mut self) {
+        self.begin_frame_with_budget(REFINE_PER_FRAME);
+    }
+
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    /// Mesh for `el` at `tol_bucket`. `version` is the element's store version (0 = unknown).
+    ///
+    /// Content changes always re-tessellate. A bucket change alone doesn't have to: a mesh up
+    /// to [`MAX_FINER_BUCKETS`] finer is kept as is (zooming out); otherwise at most the frame's
+    /// budget is refined, and the rest draw their old mesh and count as `pending`.
+    pub fn get(&mut self, el: &Element, version: u64, tol_bucket: i32, theme: Theme) -> &Mesh {
+        let key = mesh_key(el, version, theme);
         let frame = self.frame;
-        let e = self.entries.entry(el.id).or_insert_with(|| CacheEntry { key: !key, mesh: Mesh::default(), last_used: 0 });
-        if e.key != key {
-            e.mesh = tessellate_element(el, tol, theme);
+        let e = self
+            .entries
+            .entry(el.id)
+            .or_insert_with(|| CacheEntry { key: !key, bucket: tol_bucket, mesh: Mesh::default(), last_used: 0 });
+        let finer = e.bucket - tol_bucket;
+        let retess = if e.key != key {
+            true
+        } else if (0..=MAX_FINER_BUCKETS).contains(&finer) {
+            false
+        } else if self.budget > 0 {
+            self.budget -= 1;
+            true
+        } else {
+            self.pending += 1;
+            false
+        };
+        if retess {
+            e.mesh = tessellate_element(el, tol_of_bucket(tol_bucket), theme);
             e.key = key;
+            e.bucket = tol_bucket;
             self.misses += 1;
         } else {
             self.hits += 1;
@@ -627,13 +702,31 @@ impl PathCache {
         e.last_used = frame;
         &e.mesh
     }
-    /// Evict entries unused for `max_age` frames.
+
+    /// Remote-cursor arrow in CSS px with its tip at the origin: (white outline, fill). The fill
+    /// is tessellated white; callers recolor it.
+    pub fn cursor_mesh(&mut self, shape: &[(f32, f32)]) -> &(Mesh, Mesh) {
+        self.cursor.get_or_insert_with(|| {
+            let poly: Vec<Point> = shape.iter().map(|&(x, y)| Point { x, y }).collect();
+            let mut closed = poly.clone();
+            closed.push(poly[0]);
+            let (mut outline, mut fill) = (Mesh::default(), Mesh::default());
+            // 1.5 px visible outside the fill
+            stroke_polyline(&mut outline, &closed, true, 3.0, LineCap::Round, [255, 255, 255, 255], 0.05);
+            fill_polygon(&mut fill, &poly, false, [255, 255, 255, 255], 0.05);
+            (outline, fill)
+        })
+    }
+
+    /// Evict entries unused for `max_age` frames, and the live stroke if it wasn't used since
+    /// the previous call (it's drawn by the overlay, which runs outside content builds).
     pub fn evict(&mut self, max_age: u64) {
         let f = self.frame;
         self.entries.retain(|_, e| f - e.last_used <= max_age);
         if !self.live_used {
             self.live = None;
         }
+        self.live_used = false;
     }
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -641,6 +734,16 @@ impl PathCache {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+/// Append `src` to `out` mapped by `p → origin + p·scale`, optionally recolored.
+pub fn extend_transformed(out: &mut Mesh, src: &Mesh, origin: Point, scale: f32, color: Option<[u8; 4]>) {
+    let base = out.verts.len() as u32;
+    out.verts.extend(src.verts.iter().map(|v| PathVertex {
+        pos: [origin.x + v.pos[0] * scale, origin.y + v.pos[1] * scale],
+        color: color.unwrap_or(v.color),
+    }));
+    out.indices.extend(src.indices.iter().map(|i| i + base));
 }
 
 #[cfg(test)]
@@ -728,18 +831,22 @@ mod tests {
         let mut c = PathCache::default();
         let mut e = line(ElementKind::Arrow, &[(0.0, 0.0), (50.0, 10.0)]);
         c.begin_frame();
-        c.get(&e, 0, 0.1, Theme::Light);
+        c.get(&e, 0, 0, Theme::Light);
         c.begin_frame();
-        c.get(&e, 0, 0.1, Theme::Light);
+        c.get(&e, 0, 0, Theme::Light);
         assert_eq!((c.hits, c.misses), (1, 0));
         e.points[1].x = 60.0;
         c.begin_frame();
-        c.get(&e, 0, 0.1, Theme::Light);
+        c.get(&e, 0, 0, Theme::Light);
         assert_eq!(c.misses, 1);
-        // zoom bucket change also re-tessellates
+        // zooming in past the bucket re-tessellates
         c.begin_frame();
-        c.get(&e, 1, 0.05, Theme::Light);
+        c.get(&e, 0, 1, Theme::Light);
         assert_eq!(c.misses, 1);
+        // zooming back out reuses the finer mesh
+        c.begin_frame();
+        c.get(&e, 0, 0, Theme::Light);
+        assert_eq!((c.hits, c.misses), (1, 0));
         for _ in 0..5 {
             c.begin_frame();
         }
@@ -774,16 +881,18 @@ mod tests {
         for n in (1..=600).step_by(7).chain([600]) {
             e.points = full.points[..n].to_vec();
             c.begin_frame();
-            c.get_live(&e, 0, 0.1, Theme::Light);
+            c.get_live(&e, 0, Theme::Light);
         }
         let l = c.live.as_ref().unwrap();
         assert!(l.frozen_upto > 400, "body frozen, got {}", l.frozen_upto);
         let tail_pts = l.stroke.view().len() - l.frozen_upto;
         assert!(tail_pts < 80, "tail stays short: {tail_pts}");
         let live = area(&l.mesh);
-        let whole = area(&tessellate_element(&full, 0.1, Theme::Light));
+        let whole = area(&tessellate_element(&full, tol_of_bucket(0), Theme::Light));
         assert!((live - whole).abs() / whole < 0.01, "live {live} vs whole {whole}");
-        // An unused live entry is dropped.
+        // A live entry unused since the previous eviction is dropped.
+        c.evict(120);
+        assert!(c.live.is_some(), "used since the last eviction");
         c.begin_frame();
         c.evict(120);
         assert!(c.live.is_none());
@@ -794,20 +903,87 @@ mod tests {
         let mut c = PathCache::default();
         let mut e = live_stroke(300);
         c.begin_frame();
-        c.get_live(&e, 0, 0.1, Theme::Light);
+        c.get_live(&e, 0, Theme::Light);
         assert!(c.live.as_ref().unwrap().frozen_upto > 0);
         // Same id, rewritten history: start over rather than extend.
         e.points.truncate(100);
         e.points[50].y += 30.0;
         c.begin_frame();
-        let got = area(c.get_live(&e, 0, 0.1, Theme::Light));
-        let want = area(&tessellate_element(&e, 0.1, Theme::Light));
+        let got = area(c.get_live(&e, 0, Theme::Light));
+        let want = area(&tessellate_element(&e, tol_of_bucket(0), Theme::Light));
         assert!((got - want).abs() / want < 0.01);
         // A non-identity transform falls back to the regular cache.
         e.transform.x = 5.0;
         c.begin_frame();
-        c.get_live(&e, 0, 0.1, Theme::Light);
+        c.get_live(&e, 0, Theme::Light);
         assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn versioned_keys_skip_point_hashing() {
+        let mut c = PathCache::default();
+        let mut e = line(ElementKind::Line, &[(0.0, 0.0), (50.0, 10.0)]);
+        c.begin_frame();
+        c.get(&e, 7, 0, Theme::Light);
+        // same version: points are not looked at
+        e.points[1].x = 99.0;
+        c.begin_frame();
+        c.get(&e, 7, 0, Theme::Light);
+        assert_eq!(c.misses, 0);
+        c.begin_frame();
+        c.get(&e, 8, 0, Theme::Light);
+        assert_eq!(c.misses, 1);
+        // theme and opacity (eraser dimming) are part of the key
+        c.begin_frame();
+        c.get(&e, 8, 0, Theme::Dark);
+        assert_eq!(c.misses, 1);
+        e.opacity = 0.3;
+        c.begin_frame();
+        c.get(&e, 8, 0, Theme::Dark);
+        assert_eq!(c.misses, 1);
+    }
+
+    #[test]
+    fn zoom_in_refinement_is_budgeted() {
+        let els: Vec<Element> = (0..10).map(|i| line(ElementKind::Line, &[(0.0, i as f32), (50.0, 10.0)])).collect();
+        let mut c = PathCache::default();
+        c.begin_frame();
+        for e in &els {
+            c.get(e, 1, 0, Theme::Light);
+        }
+        assert_eq!(c.misses, 10, "first sight is never budgeted");
+        c.begin_frame_with_budget(4);
+        for e in &els {
+            assert!(!c.get(e, 1, 3, Theme::Light).is_empty(), "old mesh drawn meanwhile");
+        }
+        assert_eq!((c.misses, c.pending), (4, 6));
+        c.begin_frame_with_budget(4);
+        for e in &els {
+            c.get(e, 1, 3, Theme::Light);
+        }
+        assert_eq!((c.misses, c.pending), (4, 2));
+        c.begin_frame_with_budget(4);
+        for e in &els {
+            c.get(e, 1, 3, Theme::Light);
+        }
+        assert_eq!((c.misses, c.pending), (2, 0));
+        // far zoom-out: a mesh more than MAX_FINER_BUCKETS finer gets refined too
+        c.begin_frame_with_budget(100);
+        for e in &els {
+            c.get(e, 1, 3 - MAX_FINER_BUCKETS - 1, Theme::Light);
+        }
+        assert_eq!((c.misses, c.pending), (10, 0));
+    }
+
+    #[test]
+    fn cursor_mesh_is_cached_and_transformable() {
+        let mut c = PathCache::default();
+        let shape = [(0.0, 0.0), (0.0, 17.0), (13.0, 11.8)];
+        assert!(c.cursor_mesh(&shape).1.verts.len() >= 3);
+        let fill = c.cursor_mesh(&shape).1.clone();
+        let mut out = Mesh::default();
+        extend_transformed(&mut out, &fill, Point { x: 100.0, y: 50.0 }, 0.5, Some([1, 2, 3, 4]));
+        assert!(out.verts.iter().all(|v| v.color == [1, 2, 3, 4] && v.pos[0] >= 99.9 && v.pos[1] <= 50.0 + 8.6));
     }
 
     #[test]

@@ -46,30 +46,39 @@ fn run(spacing: f32, label: &str) {
     };
     let els = stress(5000, spacing);
     let refs: Vec<&Element> = els.iter().collect();
+    // Unchanging document: the renderer may keep its content across camera-only frames.
+    let source = SliceSource { elements: &refs, version: Some(1) };
     let side = (5000f32).sqrt().ceil() * spacing;
     let ov = Overlay { show_grid: true, ..Default::default() };
     let mut times = Vec::new();
+    let (mut build_sum, mut build_max, mut rebuilds) = (0.0f64, 0.0f32, 0u32);
     for f in 0..120 {
         // pan/zoom every frame: whole board visible, tolerance bucket fixed
         let zoom = 800.0 / side * (1.0 + 0.05 * (f as f32 * 0.1).sin());
         let cam = Camera { x: (f as f32).sin() * 20.0, y: 0.0, zoom, width: 1280.0, height: 800.0, dpr: 2.0 };
-        let scene = Scene { camera: &cam, elements: &refs, overlay: &ov, background: Color([250, 250, 248, 255]) };
+        let scene = Scene { camera: &cam, source: &source, overlay: &ov, background: Color([250, 250, 248, 255]) };
         let t = std::time::Instant::now();
         h.render_sync(&scene);
         if f >= 10 {
             times.push(t.elapsed().as_secs_f64() * 1000.0);
+            let s = &h.gpu.stats;
+            build_sum += s.build_ms as f64;
+            build_max = build_max.max(s.build_ms);
+            rebuilds += s.rebuilt as u32;
         }
     }
+    let n = times.len();
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let avg = times.iter().sum::<f64>() / times.len() as f64;
+    let avg = times.iter().sum::<f64>() / n as f64;
     let s = &h.gpu.stats;
     eprintln!(
-        "[{label}] 5000 elements @2560x1600 msaa{}: avg {avg:.2} ms, p50 {:.2}, p95 {:.2} (CPU encode {:.2} ms, build {:.2} ms) layers {} draws {} shapes {} tris {} texts {}",
+        "[{label}] 5000 elements @2560x1600 msaa{}: avg {avg:.2} ms, p50 {:.2}, p95 {:.2} (CPU encode {:.2} ms, build avg {:.3} max {:.2} ms, {rebuilds}/{n} rebuilds) layers {} draws {} shapes {} tris {} texts {}",
         h.gpu.samples,
-        times[times.len() / 2],
-        times[times.len() * 95 / 100],
+        times[n / 2],
+        times[n * 95 / 100],
         s.cpu_ms,
-        s.build_ms,
+        build_sum / n as f64,
+        build_max,
         s.layers,
         s.draw_calls,
         s.shape_instances,

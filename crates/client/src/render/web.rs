@@ -178,10 +178,9 @@ impl Renderer for WebRenderer {
         let Some((frame, suboptimal)) = self.acquire() else { return };
         let view = frame.texture.create_view(&Default::default());
         let (w, h) = (self.config.width, self.config.height);
-        let cmd = self.gpu.encode(scene, &view, w, h, self.dpr, true);
+        let cmd = self.gpu.encode(scene, &view, w, h, self.dpr, super::gpu::Target::Screen);
         self.gpu.queue.submit([cmd]);
         self.gpu.queue.present(frame);
-        self.gpu.end_frame();
         if suboptimal {
             self.reconfigure();
         }
@@ -193,6 +192,10 @@ impl Renderer for WebRenderer {
 
     fn stats(&self) -> RenderStats {
         self.gpu.stats.clone()
+    }
+
+    fn needs_redraw(&self) -> bool {
+        self.gpu.needs_redraw()
     }
 
     fn export_png(&mut self, elements: &[&Element], bounds: Rect, scale: f32, background: Color) -> PngFuture {

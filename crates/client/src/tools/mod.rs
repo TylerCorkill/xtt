@@ -186,6 +186,23 @@ const WHEEL_ZOOM_CLAMP: f32 = 50.0;
 
 // ───────────────────────────── outputs ─────────────────────────────
 
+/// See [`Tools::ui_key`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiKey {
+    version: u64,
+    tool: Tool,
+    tool_lock: bool,
+    show_grid: bool,
+    style: Style,
+    space_held: bool,
+    panning: bool,
+    state: std::mem::Discriminant<State>,
+    pointer: Option<Point>,
+    selection: usize,
+    can_undo: bool,
+    can_redo: bool,
+}
+
 /// Text editing session; the UI positions `#text-editor` from this + the camera.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextEdit {
@@ -583,6 +600,26 @@ impl Tools {
             }
         }
         None
+    }
+
+    /// Cheap fingerprint of the tool state the UI reflects (toolbar, style panel, cursor).
+    /// Together with the store version and the camera it changes whenever `sync_ui` could
+    /// show something different, so the app can skip `sync_ui` when it doesn't.
+    pub fn ui_key(&self) -> UiKey {
+        UiKey {
+            version: self.version,
+            tool: self.tool,
+            tool_lock: self.tool_lock,
+            show_grid: self.show_grid,
+            style: self.style,
+            space_held: self.space_held,
+            panning: self.pan.is_some(),
+            state: std::mem::discriminant(&self.state),
+            pointer: self.last_pointer.map(|p| p.world),
+            selection: self.selection.len(),
+            can_undo: self.editor.can_undo(),
+            can_redo: self.editor.can_redo(),
+        }
     }
 
     /// True while panning (space-drag / hand / middle) — `body[data-panning]`.

@@ -716,3 +716,31 @@ fn merged_wheel_matches_sequential_replay() {
     assert!(approx(seq.cam.zoom, merged.cam.zoom));
     assert!((seq.cam.x - merged.cam.x).abs() < 1e-2 && (seq.cam.y - merged.cam.y).abs() < 1e-2);
 }
+
+#[test]
+fn ui_key_tracks_ui_visible_state() {
+    // The app skips sync_ui while this key (plus store version and zoom) is unchanged, so
+    // everything the toolbar, style panel and canvas cursor reflect has to show up in it.
+    let mut h = H::new();
+    let k0 = h.tools.ui_key();
+    assert_eq!(h.tools.ui_key(), k0, "stable when nothing happens");
+    h.mv(10.0, 10.0, NONE);
+    let k1 = h.tools.ui_key();
+    assert_ne!(k1, k0, "pointer position (cursor over handles)");
+    h.cmd(Command::ToggleToolLock);
+    let k2 = h.tools.ui_key();
+    assert_ne!(k2, k1, "tool lock");
+    h.cmd(Command::ToggleToolLock);
+    h.cmd(Command::ToggleGrid);
+    let k3 = h.tools.ui_key();
+    assert_ne!(k3, k2, "grid");
+    h.ev(InputEvent::KeyDown { key: " ".into(), code: "Space".into(), mods: NONE, repeat: false });
+    let k4 = h.tools.ui_key();
+    assert_ne!(k4, k3, "space held → grab cursor");
+    h.ev(InputEvent::KeyUp { key: " ".into(), code: "Space".into(), mods: NONE });
+    h.rect(100.0, 100.0, 50.0, 50.0);
+    let k5 = h.tools.ui_key();
+    assert_ne!(k5, k4, "selection / undo stack");
+    h.cmd(Command::Undo);
+    assert_ne!(h.tools.ui_key(), k5, "undo");
+}

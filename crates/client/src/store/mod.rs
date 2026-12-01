@@ -1,19 +1,28 @@
 //! Local document replica + spatial index. OWNER: Eng 2.
 //!
 //! * Every change goes through [`Store::apply`] / [`Store::replace_with_snapshot`], which
-//!   keep an `rstar` R-tree of live element bounds in sync incrementally.
+//!   keep an `rstar` R-tree of live elements in sync incrementally. The tree holds the
+//!   renderer's box ([`crate::render::frame::element_aabb`]: stroke, shadow, text overflow,
+//!   arrowheads), so render culling is one query; selection queries filter candidates by the
+//!   exact `Element::bounds()`.
 //! * `store.doc` is public for reads and for the `xtt_doc::ops` builders (which only
 //!   bump the clock); never call `store.doc.apply` / `restore` directly or the index
 //!   goes stale (if you must, call [`Store::rebuild_index`]).
-//! * Cache invalidation for the renderer: `version` (any visible change),
-//!   [`Store::element_version`] (per element) and [`Store::take_dirty`].
+//! * Cache invalidation for the renderer: `version` (any visible change) and
+//!   [`Store::element_version`] (per element).
+//! * Paint order: each element has an integer rank (ascending = painted later), so sorting a
+//!   query result doesn't compare z strings. Bringing an element to the front (or creating one
+//!   on top) assigns the next rank in O(1); other z changes renumber lazily on the next query.
 
 pub mod hit;
 
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use crate::idmap::{IdMap, IdSet};
 
-use rstar::{AABB, RTree, RTreeObject};
-use xtt_doc::{Applied, Bindings, Document, Element, ElementId, ElementKind, Op, Point, paint_cmp};
+use crate::render::Visible;
+use crate::render::frame::element_aabb as render_box;
+use rstar::{AABB, Envelope, RTree, RTreeObject};
+use xtt_doc::{Applied, Bindings, Document, Element, ElementId, ElementKind, Field, Op, Point, paint_cmp};
 use xtt_protocol::Rect;
 
 pub use hit::hit_element;
@@ -31,18 +40,42 @@ impl RTreeObject for Entry {
     }
 }
 
-/// Elements changed since the last [`Store::take_dirty`].
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Dirty {
-    /// Everything may have changed (snapshot replaced the document).
-    pub all: bool,
-    /// Ids whose element changed (created, edited, deleted, restored).
-    pub ids: HashSet<ElementId>,
+/// Integer paint ranks (see module docs).
+#[derive(Default)]
+struct Ranks {
+    rank: IdMap<ElementId, u64>,
+    /// Topmost element in paint order and the next free rank above it.
+    top: Option<(String, ElementId)>,
+    next: u64,
+    stale: bool,
 }
 
-impl Dirty {
-    pub fn is_empty(&self) -> bool {
-        !self.all && self.ids.is_empty()
+impl Ranks {
+    fn rebuild(&mut self, doc: &Document) {
+        let mut all: Vec<&Element> = doc.all().collect();
+        all.sort_by(|a, b| paint_cmp(a, b));
+        self.rank = all.iter().enumerate().map(|(i, e)| (e.id, i as u64)).collect();
+        self.top = all.last().map(|e| (e.z.clone(), e.id));
+        self.next = all.len() as u64;
+        self.stale = false;
+    }
+
+    /// `e` was created or its z changed.
+    fn moved(&mut self, e: &Element) {
+        if self.stale {
+            return;
+        }
+        let above_top = match &self.top {
+            None => true,
+            Some((z, id)) => (e.z.as_str(), e.id) > (z.as_str(), *id),
+        };
+        if above_top {
+            self.rank.insert(e.id, self.next);
+            self.next += 1;
+            self.top = Some((e.z.clone(), e.id));
+        } else {
+            self.stale = true;
+        }
     }
 }
 
@@ -52,22 +85,27 @@ pub struct Store {
     /// Bumped whenever the document changes (renderer/ui dirty flag).
     pub version: u64,
     tree: RTree<Entry>,
-    boxes: HashMap<ElementId, AABB<[f32; 2]>>,
-    elem_versions: HashMap<ElementId, u64>,
-    dirty: Dirty,
+    boxes: IdMap<ElementId, AABB<[f32; 2]>>,
+    elem_versions: IdMap<ElementId, u64>,
+    ranks: RefCell<Ranks>,
     /// Bound element → live arrows bound to it (start or end).
-    arrows_by_target: HashMap<ElementId, HashSet<ElementId>>,
+    arrows_by_target: IdMap<ElementId, IdSet<ElementId>>,
     /// Live arrow → its bindings as indexed in `arrows_by_target`.
-    arrow_bindings: HashMap<ElementId, Bindings>,
+    arrow_bindings: IdMap<ElementId, Bindings>,
 }
 
+/// Normalized AABB of a (possibly negative-size) rect.
 fn rect_aabb(r: Rect) -> AABB<[f32; 2]> {
     AABB::from_corners([r.x, r.y], [r.x + r.w, r.y + r.h])
 }
 
 fn element_aabb(e: &Element) -> AABB<[f32; 2]> {
-    let (a, b) = e.bounds();
-    AABB::from_corners([a.x, a.y], [b.x, b.y])
+    let r = render_box(e);
+    if [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) {
+        rect_aabb(r)
+    } else {
+        bounds_aabb(e) // degenerate box at the origin for non-finite geometry
+    }
 }
 
 impl Store {
@@ -81,8 +119,11 @@ impl Store {
             self.version += 1;
             self.reindex(id);
             self.reindex_arrow(id);
-            self.dirty.ids.insert(id);
             self.elem_versions.insert(id, self.version);
+            let z_may_change = matches!(op, Op::Create { .. } | Op::Set { field: Field::Z(_), .. });
+            if z_may_change && let Some(e) = self.doc.get(id) {
+                self.ranks.get_mut().moved(e);
+            }
         }
         r
     }
@@ -98,8 +139,6 @@ impl Store {
         self.doc.restore(elements);
         self.version += 1;
         self.rebuild_index();
-        self.dirty.all = true;
-        self.dirty.ids.clear();
         let v = self.version;
         self.elem_versions = self.doc.all().map(|e| (e.id, v)).collect();
     }
@@ -114,6 +153,7 @@ impl Store {
             .collect();
         self.boxes = entries.iter().map(|e| (e.id, e.aabb)).collect();
         self.tree = RTree::bulk_load(entries);
+        self.ranks.get_mut().stale = true;
         self.arrows_by_target.clear();
         self.arrow_bindings.clear();
         let arrows: Vec<ElementId> = self.doc.all().filter(|e| e.kind == ElementKind::Arrow).map(|e| e.id).collect();
@@ -160,11 +200,16 @@ impl Store {
     }
 
     fn reindex(&mut self, id: ElementId) {
-        if let Some(old) = self.boxes.remove(&id) {
+        let new = self.doc.get_live(id).map(element_aabb);
+        let old = self.boxes.get(&id).copied();
+        if new == old {
+            return; // e.g. a color change: the box didn't move
+        }
+        if let Some(old) = old {
+            self.boxes.remove(&id);
             self.tree.remove(&Entry { id, aabb: old });
         }
-        if let Some(e) = self.doc.get_live(id) {
-            let aabb = element_aabb(e);
+        if let Some(aabb) = new {
             self.boxes.insert(id, aabb);
             self.tree.insert(Entry { id, aabb });
         }
@@ -179,9 +224,20 @@ impl Store {
         self.elem_versions.get(&id).copied().unwrap_or(0)
     }
 
-    /// Changes since the last call (single consumer — normally the app hands it to the renderer).
-    pub fn take_dirty(&mut self) -> Dirty {
-        std::mem::take(&mut self.dirty)
+    /// Sort `v` into paint order using cached integer ranks.
+    fn sort_paint<'s, T>(&self, v: &mut Vec<T>, el: impl Fn(&T) -> &'s Element) {
+        let mut ranks = self.ranks.borrow_mut();
+        if ranks.stale {
+            ranks.rebuild(&self.doc);
+        }
+        let mut keyed: Vec<(u64, T)> = v.drain(..).map(|t| (ranks.rank.get(&el(&t).id).copied().unwrap_or(u64::MAX), t)).collect();
+        keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| paint_cmp(el(&a.1), el(&b.1))));
+        v.extend(keyed.into_iter().map(|(_, t)| t));
+    }
+
+    /// Live elements whose index box meets `r` (unsorted).
+    fn candidates(&self, r: Rect) -> Vec<&Element> {
+        self.tree.locate_in_envelope_intersecting(rect_aabb(r)).filter_map(|en| self.doc.get_live(en.id)).collect()
     }
 
     /// Topmost live element under `p` (world), with `tolerance` in world units.
@@ -199,33 +255,45 @@ impl Store {
             .filter_map(|en| self.doc.get_live(en.id))
             .filter(|e| hit_element(e, p, t))
             .collect();
-        hits.sort_by(|a, b| paint_cmp(b, a));
-        hits.into_iter().map(|e| e.id).collect()
+        self.sort_paint(&mut hits, |e| e);
+        hits.into_iter().rev().map(|e| e.id).collect()
     }
 
-    /// Live elements whose bounds intersect `r`, in paint order (culling, "touch" marquee).
+    /// Live elements whose bounds intersect `r`, in paint order ("touch" marquee).
     pub fn query(&self, r: Rect) -> Vec<&Element> {
         self.query_intersecting(r)
     }
 
     pub fn query_intersecting(&self, r: Rect) -> Vec<&Element> {
-        let mut v: Vec<&Element> = self
-            .tree
-            .locate_in_envelope_intersecting(rect_aabb(r))
-            .filter_map(|en| self.doc.get_live(en.id))
-            .collect();
-        v.sort_by(|a, b| paint_cmp(a, b));
+        let q = rect_aabb(r);
+        let mut v = self.candidates(r);
+        v.retain(|e| q.intersects(&bounds_aabb(e)));
+        self.sort_paint(&mut v, |e| e);
         v
     }
 
     /// Live elements whose bounds lie fully inside `r`, in paint order (marquee selection).
     pub fn query_contained(&self, r: Rect) -> Vec<&Element> {
-        let mut v: Vec<&Element> = self
+        let q = rect_aabb(r);
+        let mut v = self.candidates(r);
+        v.retain(|e| q.contains_envelope(&bounds_aabb(e)));
+        self.sort_paint(&mut v, |e| e);
+        v
+    }
+
+    /// Live elements whose render box meets `r`, in paint order, with that box and their
+    /// version (render culling; the box comes from the index, not recomputed).
+    pub fn query_visible(&self, r: Rect) -> Vec<Visible<'_>> {
+        let mut v: Vec<Visible> = self
             .tree
-            .locate_in_envelope(rect_aabb(r))
-            .filter_map(|en| self.doc.get_live(en.id))
+            .locate_in_envelope_intersecting(rect_aabb(r))
+            .filter_map(|en| {
+                let el = self.doc.get_live(en.id)?;
+                let ([x0, y0], [x1, y1]) = (en.aabb.lower(), en.aabb.upper());
+                Some(Visible { el, aabb: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, version: self.element_version(en.id) })
+            })
             .collect();
-        v.sort_by(|a, b| paint_cmp(a, b));
+        self.sort_paint(&mut v, |v| v.el);
         v
     }
 
@@ -249,6 +317,23 @@ impl Store {
     /// Number of live elements in the index.
     pub fn live_count(&self) -> usize {
         self.tree.size()
+    }
+}
+
+fn bounds_aabb(e: &Element) -> AABB<[f32; 2]> {
+    let (a, b) = e.bounds();
+    AABB::from_corners([a.x, a.y], [b.x, b.y])
+}
+
+impl crate::render::SceneSource for Store {
+    fn query(&self, r: Rect) -> Vec<Visible<'_>> {
+        self.query_visible(r)
+    }
+    fn get(&self, id: ElementId) -> Option<&Element> {
+        self.doc.get_live(id)
+    }
+    fn content_version(&self) -> Option<u64> {
+        Some(self.version)
     }
 }
 
@@ -309,17 +394,13 @@ mod tests {
     }
 
     #[test]
-    fn dirty_and_versions() {
+    fn versions() {
         let mut s = Store::new();
         let a = rect(&mut s, 0.0, 0.0, 1.0, 1.0);
         let v1 = s.element_version(a);
         assert!(v1 > 0);
-        let d = s.take_dirty();
-        assert!(d.ids.contains(&a) && !d.all);
-        assert!(s.take_dirty().is_empty());
         let snap = s.doc.snapshot();
         s.replace_with_snapshot(snap);
-        assert!(s.take_dirty().all);
         assert!(s.element_version(a) > v1);
         assert_eq!(s.live_count(), 1);
         // duplicate op: no version bump
@@ -353,6 +434,58 @@ mod tests {
         let snap = s.doc.snapshot();
         s.replace_with_snapshot(snap);
         assert_eq!(bound(&s, a), vec![arrow], "rebuilt from a snapshot");
+    }
+
+    fn ids(v: Vec<&Element>) -> Vec<ElementId> {
+        v.into_iter().map(|e| e.id).collect()
+    }
+
+    #[test]
+    fn paint_ranks_follow_z_changes() {
+        let mut s = Store::new();
+        let a = rect(&mut s, 0.0, 0.0, 50.0, 50.0);
+        let b = rect(&mut s, 10.0, 10.0, 50.0, 50.0);
+        let c = rect(&mut s, 20.0, 20.0, 50.0, 50.0);
+        let all = r(-10.0, -10.0, 100.0, 100.0);
+        assert_eq!(ids(s.query(all)), vec![a, b, c]);
+        // bring a to front: O(1) path
+        let top = xtt_doc::zindex::between(Some(&s.doc.get(c).unwrap().z), None);
+        let op = ops::set(&mut s.doc, 1, a, Field::Z(top));
+        s.apply(&op);
+        assert!(!s.ranks.borrow().stale);
+        assert_eq!(ids(s.query(all)), vec![b, c, a]);
+        // send c to back: lazy renumber
+        let bottom = xtt_doc::zindex::between(None, Some(&s.doc.get(b).unwrap().z));
+        let op = ops::set(&mut s.doc, 1, c, Field::Z(bottom));
+        s.apply(&op);
+        assert!(s.ranks.borrow().stale);
+        assert_eq!(ids(s.query(all)), vec![c, b, a]);
+        assert_eq!(s.hit_test_all(Point { x: 30.0, y: 30.0 }, 0.0), vec![a, b, c]);
+        let want: Vec<ElementId> = s.doc.visible_sorted().iter().map(|e| e.id).collect();
+        let vis = s.query_visible(all);
+        assert_eq!(vis.iter().map(|v| v.el.id).collect::<Vec<_>>(), want);
+        assert!(vis.iter().all(|v| v.version == s.element_version(v.el.id) && v.aabb.w > 50.0));
+    }
+
+    #[test]
+    fn visible_query_uses_render_box() {
+        let mut s = Store::new();
+        let op = ops::create(
+            &mut s.doc,
+            1,
+            ElementKind::Sticky,
+            vec![Field::Transform(Transform { x: 0.0, y: 0.0, w: 100.0, h: 100.0, rotation: 0.0 })],
+        );
+        s.apply(&op);
+        // just right of the sticky: only its shadow reaches here
+        let q = r(105.0, 50.0, 5.0, 5.0);
+        assert!(s.query(q).is_empty(), "selection semantics use exact bounds");
+        assert_eq!(s.query_visible(q).len(), 1, "culling keeps the shadow");
+        // a color change doesn't touch the index; a move does
+        let before = s.boxes.clone();
+        let op = ops::set(&mut s.doc, 1, op.id(), Field::FillColor(Color([1, 2, 3, 255])));
+        s.apply(&op);
+        assert_eq!(s.boxes, before);
     }
 
     proptest! {

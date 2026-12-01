@@ -3,9 +3,11 @@
 //! Per frame:
 //!   1. net.poll()      → apply remote ops / snapshots to store, update peers
 //!   2. input events    → tools → local ops → store.apply + net.send_ops (+ undo stack)
-//!   3. presence        → net.set_presence (throttled inside Net)
-//!   4. ui sync         → reflect tool/style/selection/peers/conn state in DOM
-//!   5. if dirty        → renderer.render(Scene { culled elements via store.query(camera.view_rect()) })
+//!   3. presence        → net.set_presence when it changed (throttled inside Net)
+//!   4. ui sync         → reflect tool/style/selection/peers/conn state in DOM (skipped
+//!      unless a cheap UI key changed)
+//!   5. if dirty        → renderer.render(Scene { source: &store, … }) (the renderer culls
+//!      and keeps its content across camera-only frames)
 //!
 //! DOM listeners never borrow the app: they push [`AppEvent`]s into a shared queue
 //! that the frame drains (focus/blur can fire synchronously inside our own calls).
@@ -70,6 +72,17 @@ mod imp {
 
     type Queue = Rc<RefCell<Vec<AppEvent>>>;
 
+    /// Everything `sync_ui` reflects; when unchanged, `sync_ui` is skipped.
+    #[derive(Clone, Copy, PartialEq)]
+    struct UiKey {
+        store: u64,
+        tools: tools::UiKey,
+        zoom: f32,
+        conn: ConnState,
+        ever_online: bool,
+        pending: usize,
+    }
+
     struct PeerState {
         peer: Peer,
         /// Smoothed cursor position actually drawn.
@@ -92,6 +105,8 @@ mod imp {
         last_flush_ms: f64,
         last_frame_ms: f64,
         last_render_key: Option<(u64, Camera, u64, u64, bool)>,
+        last_ui_key: Option<UiKey>,
+        last_peers_synced: Option<u64>,
         last_presence: Presence,
         ever_online: bool,
         dark: bool,
@@ -168,6 +183,8 @@ mod imp {
             last_flush_ms: 0.0,
             last_frame_ms: now(),
             last_render_key: None,
+            last_ui_key: None,
+            last_peers_synced: None,
             last_presence: Presence::default(),
             ever_online: false,
             dark: is_dark(),
@@ -588,6 +605,7 @@ mod imp {
             self.camera.dpr = dpr;
             self.last_dpr = dpr;
             self.renderer.resize(w, h, dpr);
+            self.ui.invalidate_layout();
             self.last_render_key = None;
         }
 
@@ -653,14 +671,13 @@ mod imp {
                 self.last_flush_ms = t;
             }
 
-            // 3. presence
-            let presence = Presence {
-                cursor: self.tools.cursor_world().map(|p| [p.x, p.y]),
-                selection: self.tools.selection.clone(),
-                viewport: Some(self.camera.view_rect()),
-                tool: Some(self.tools.tool.name().to_string()),
-            };
-            if presence != self.last_presence {
+            // 3. presence: compare in place, build (and clone the selection) only on change
+            let cursor = self.tools.cursor_world().map(|p| [p.x, p.y]);
+            let viewport = Some(self.camera.view_rect());
+            let tool = self.tools.tool.name();
+            let lp = &self.last_presence;
+            if lp.cursor != cursor || lp.viewport != viewport || lp.tool.as_deref() != Some(tool) || lp.selection != self.tools.selection {
+                let presence = Presence { cursor, selection: self.tools.selection.clone(), viewport, tool: Some(tool.to_string()) };
                 self.net.set_presence(presence.clone());
                 self.last_presence = presence;
             }
@@ -684,7 +701,7 @@ mod imp {
 
             // 5. render when dirty
             let key = (self.store.version, self.camera, self.tools.version, self.peers_version, self.dark);
-            if animating || self.last_render_key != Some(key) {
+            if animating || self.last_render_key != Some(key) || self.renderer.needs_redraw() {
                 self.last_render_key = Some(key);
                 self.render();
             }
@@ -709,12 +726,10 @@ mod imp {
                     self.overlay.remote_cursors.push(RemoteCursor { world: w, color: c, name });
                 }
             }
-            let view = self.camera.view_rect();
-            let visible: Vec<&DocElement> = self.store.query(view);
             let theme = if self.dark { render::Theme::Dark } else { render::Theme::Light };
             self.overlay.theme = theme;
             let background = theme.background();
-            self.renderer.render(&Scene { camera: &self.camera, elements: &visible, overlay: &self.overlay, background });
+            self.renderer.render(&Scene { camera: &self.camera, source: &self.store, overlay: &self.overlay, background });
             if self.stats {
                 self.publish_stats();
             }
@@ -970,6 +985,35 @@ mod imp {
         }
 
         fn sync_ui(&mut self) {
+            if self.net.state == ConnState::Online {
+                self.ever_online = true;
+            }
+            if self.last_peers_synced != Some(self.peers_version) {
+                self.last_peers_synced = Some(self.peers_version);
+                let peers: Vec<PeerView> = self
+                    .peers
+                    .values()
+                    .map(|ps| PeerView {
+                        id: ps.peer.client_id,
+                        name: ps.peer.name.clone(),
+                        color: ps.peer.color,
+                        tool: ps.peer.presence.tool.clone(),
+                    })
+                    .collect();
+                self.ui.sync_peers(peers);
+            }
+            let key = UiKey {
+                store: self.store.version,
+                tools: self.tools.ui_key(),
+                zoom: self.camera.zoom,
+                conn: self.net.state,
+                ever_online: self.ever_online,
+                pending: self.net.pending(),
+            };
+            if self.last_ui_key == Some(key) {
+                return;
+            }
+            self.last_ui_key = Some(key);
             let sel = self.tools.selected_elements(&self.store);
             let (style, mixed) = selection_style(&sel, self.tools.style);
             // Distinct kinds (few) — not one entry per element, which grows with a big selection.
@@ -986,10 +1030,9 @@ mod imp {
             }
             let has_selection = !sel.is_empty();
             let sel_len = sel.len();
-            let announce = match sel.as_slice() {
-                [] => None,
-                [one] => Some(format!("{} selected", format::kind_label(one.kind))),
-                many => Some(format!("{} elements selected", many.len())),
+            let one_kind = match sel.as_slice() {
+                [one] => Some(one.kind),
+                _ => None,
             };
             let element_count = self.store.live_count();
             let conn = format::conn_state_attr(self.net.state, self.ever_online);
@@ -1013,24 +1056,15 @@ mod imp {
             self.ui.sync(&view);
             if sel_len != self.last_selection_len {
                 self.last_selection_len = sel_len;
+                let announce = match (sel_len, one_kind) {
+                    (0, _) => None,
+                    (_, Some(k)) => Some(format!("{} selected", format::kind_label(k))),
+                    (n, None) => Some(format!("{n} elements selected")),
+                };
                 if let Some(a) = announce {
                     self.ui.announce(&a);
                 }
             }
-            if self.net.state == ConnState::Online {
-                self.ever_online = true;
-            }
-            let peers: Vec<PeerView> = self
-                .peers
-                .values()
-                .map(|ps| PeerView {
-                    id: ps.peer.client_id,
-                    name: ps.peer.name.clone(),
-                    color: ps.peer.color,
-                    tool: ps.peer.presence.tool.clone(),
-                })
-                .collect();
-            self.ui.sync_peers(&peers);
         }
     }
 

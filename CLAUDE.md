@@ -44,19 +44,22 @@ The design doc is `docs/ARCHITECTURE.md`. The UX spec and DOM contract (ids, `da
 3. Ops → net (throttled while dragging)
 4. Presence (throttled to ~30 Hz inside `net/engine.rs`)
 5. `sync_ui`
-6. Render only when the key `(store.version, camera, tools.version, peers_version, dark)` changes.
+6. Render only when the key `(store.version, camera, tools.version, peers_version, dark)` changes, or when `renderer.needs_redraw()` (snapped text settling after a zoom, path meshes still being refined).
+
+`sync_ui` and the presence rebuild are skipped unless a cheap key changes (`Tools::ui_key()` plus store version, zoom and net state). Anything new that the DOM reflects must be part of that key.
 
 - DOM listeners never borrow the app. They push `AppEvent`s onto a queue that the frame drains.
 - `tools/` is pure Rust with no web-sys, and is unit-tested natively (`tools/tests.rs` drives it with synthetic pointer events through an `H` harness). It turns `InputEvent`/`Command` into ops via `edit::Editor`, which stamps them, applies them optimistically and records inverses for per-user undo. Undo emits new ops; it never rewinds. Call `tools.touch()` whenever overlay-visible state changes, otherwise nothing re-renders.
-- `store/` wraps `xtt_doc::Document` with an `rstar` R-tree for culling, hit testing and marquee queries.
+- `store/` wraps `xtt_doc::Document` with an `rstar` R-tree for culling, hit testing and marquee queries. The tree holds the renderer's box (`render::frame::element_aabb`); selection queries filter by the exact `Element::bounds()`. Query results are sorted by cached integer paint ranks. `Store` implements `render::SceneSource`.
 - `net/` keeps a pending queue until `Ack` and re-sends after reconnect. `Hello{last_seq}` gets back a `Sync::Delta` or a `Snapshot`.
 - `render/`:
-  - `frame.rs` (pure, tested) turns a `Scene` into instances, meshes, texts and paint-order layers. It rebuilds the whole scene on every dirty frame.
-  - `gpu.rs` holds the wgpu pipelines: SDF quads for shapes, `lyon` meshes for paths, `glyphon` text.
+  - `frame.rs` (pure, tested) turns a `Scene` into element `Content` (instances, meshes, texts, paint-order layers) and a small `OverlayData`.
+  - `gpu.rs` holds the wgpu pipelines: SDF quads for shapes, `lyon` meshes for paths, `glyphon` text. It keeps the built content and its GPU buffers across camera-only frames: it rebuilds only when the content key (store version, theme, eraser preview, edited text, preview id), the zoom bucket or dpr changes, or the view leaves the overscanned cull rect (the view grown by 50% on each side). The overlay is rebuilt every rendered frame.
+  - Caches key on `store.element_version`: path meshes (plus zoom bucket and theme; refinement after a bucket change is budgeted per frame) and text shaping (falls back to a content hash so moves don't re-shape). Text glyphs are rasterized at 2^(k/4) steps while zooming.
   - The overlay (selection, handles, marquee, remote cursors) is drawn as a final layer.
 - `ui/` binds the designer-owned DOM shell in `web/index.html` and `web/style.css`. `format.rs` holds the pure, testable helpers. `dom.rs` diffs state into the DOM.
 - Text editing uses a positioned DOM `<textarea>` over the canvas.
 
 **Performance:** per-pointer-move work in tools has to stay O(n) in the selection size. A big marquee can select thousands of elements, and the dev wasm build is unoptimized. `drain_events` merges runs of queued input with `tools::merge_input`: a pointer move is dropped when the next queued event is a move from the same pointer with the same buttons (except while drawing freehand or erasing, `Tools::can_coalesce_moves`), and consecutive wheel pans/zooms are summed. Pointer handlers read a cached canvas origin, not `getBoundingClientRect`.
-- The live pen stroke lives in `State::DrawPath` and is drawn through `Overlay::preview` (world-space points, identity transform), which hides the store copy with the same id. `PathCache::get_live` keeps the finished part of its tessellation and redoes only the tail. The store, and so peers, get a simplified copy at most every `LIVE_STROKE_SYNC_MS` (150 ms) and the final points on pointer-up.
+- The live pen stroke lives in `State::DrawPath` and is drawn through `Overlay::preview` (world-space points, identity transform), which hides the store copy with the same id. The preview is drawn first in the per-frame overlay (not the cached content), so drawing doesn't rebuild the content. `PathCache::get_live` keeps the finished part of its tessellation and redoes only the tail. The store, and so peers, get a simplified copy at most every `LIVE_STROKE_SYNC_MS` (150 ms) and the final points on pointer-up.
 - Arrow re-routing finds bound arrows through `Store::arrows_bound_to` (a reverse index kept in `Store::apply`), never by scanning the document.

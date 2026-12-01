@@ -1,12 +1,18 @@
 //! Text via glyphon (cosmic-text shaping + wgpu glyph atlas).
 //!
 //! Text is shaped once per element at its world font size and cached; zoom is applied through
-//! `TextArea::scale`, so pan/zoom never re-shapes. One glyphon `TextRenderer` per layer keeps
-//! text correctly interleaved with shapes/paths in paint order.
+//! `TextArea::scale`, so pan/zoom never re-shapes. Shaping happens while the frame is built (the
+//! frame builder hands each item's `&str` to [`TextSink::shape`]), keyed on a cheap signature
+//! (element version, font size, wrap, align), so text is neither copied nor hashed per frame.
+//!
+//! One glyphon `TextRenderer` per content layer keeps text interleaved with shapes/paths in
+//! paint order; the overlay (cursor labels) has its own. `prepare` (which rebuilds glyph
+//! vertices) is skipped for content layers when neither the content nor the camera changed,
+//! and for the overlay when its items didn't change either.
 //!
 //! Font: Inter Regular (SIL Open Font License 1.1), embedded from crates/client/assets/.
 
-use super::frame::{Align, Layer, TextItem};
+use super::frame::{Align, Layer, TextItem, TextSink};
 use super::paths::Fx;
 use super::style::LINE_HEIGHT;
 use crate::camera::Camera;
@@ -14,6 +20,7 @@ use glyphon::{
     Attrs, Buffer, Cache, Color as GColor, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
+use crate::idmap::IdMap;
 use std::collections::HashMap;
 
 pub static FONT_BYTES: &[u8] = include_bytes!("../../assets/Inter-Regular.ttf");
@@ -26,8 +33,45 @@ pub fn new_font_system() -> FontSystem {
     FontSystem::new_with_locale_and_db("en-US".to_string(), db)
 }
 
+/// Text raster scale while a zoom gesture is running: the next lower 2^(k/4) step, so glyphs
+/// are rasterized at a handful of sizes instead of a new size every frame.
+pub fn snap_scale(scale: f32) -> f32 {
+    if !(scale.is_finite() && scale > 0.0) {
+        return scale;
+    }
+    2f32.powf((scale.log2() * 4.0).floor() / 4.0)
+}
+
+/// Shaping signature of a text: everything that changes its layout, but not its position or
+/// color. `version` is the element's store version (0 = unknown → hash the text itself).
+pub fn text_sig(text: &str, version: u64, font_size: f32, wrap: Option<f32>, align: Align) -> u64 {
+    let mut h = Fx(3);
+    if version == 0 {
+        h.add(text.len() as u64);
+        for c in text.as_bytes().chunks(8) {
+            let mut w = [0u8; 8];
+            w[..c.len()].copy_from_slice(c);
+            h.add(u64::from_le_bytes(w));
+        }
+    } else {
+        h.add(version);
+    }
+    h.f(font_size);
+    h.f(wrap.unwrap_or(-1.0));
+    h.add(align as u64);
+    h.0
+}
+
+fn str_hash(s: &str) -> u64 {
+    text_sig(s, 0, 0.0, None, Align::Left)
+}
+
 struct Cached {
-    hash: u64,
+    /// Signature the item was last seen with (version-based when the element has a version).
+    sig: u64,
+    /// Content signature of what's shaped: a changed `sig` (e.g. the element only moved)
+    /// re-shapes only if this differs too. None = never shaped.
+    content: Option<u64>,
     buffer: Buffer,
     height: f32,
     last_used: u64,
@@ -36,8 +80,8 @@ struct Cached {
 /// CPU-side text layout cache (no GPU), usable natively for tests.
 pub struct TextLayout {
     pub font_system: FontSystem,
-    entries: HashMap<u128, Cached>,
-    measure_cache: HashMap<(String, u32), f32>,
+    entries: IdMap<u128, Cached>,
+    measure_cache: HashMap<(u64, u32), (String, f32)>,
     frame: u64,
     pub reshaped: u32,
 }
@@ -50,65 +94,44 @@ impl Default for TextLayout {
 
 impl TextLayout {
     pub fn new() -> Self {
-        Self { font_system: new_font_system(), entries: HashMap::new(), measure_cache: HashMap::new(), frame: 0, reshaped: 0 }
+        Self { font_system: new_font_system(), entries: IdMap::default(), measure_cache: HashMap::new(), frame: 0, reshaped: 0 }
     }
 
-    fn item_hash(t: &TextItem) -> u64 {
-        let mut h = Fx(3);
-        for b in t.text.bytes() {
-            h.add(b as u64);
-        }
-        h.f(t.font_size);
-        h.f(t.wrap.unwrap_or(-1.0));
-        h.add(t.align as u64);
-        h.0
-    }
-
-    /// Ensure every item has an up-to-date shaped buffer.
-    pub fn update(&mut self, items: &[TextItem]) {
+    /// Start a content build: entries not shaped for 120 builds become evictable.
+    pub fn begin_frame(&mut self) {
         self.frame += 1;
-        self.reshaped = 0;
-        for t in items {
-            let hash = Self::item_hash(t);
-            let fs = &mut self.font_system;
-            let e = self.entries.entry(t.key).or_insert_with(|| Cached {
-                hash: !hash,
-                buffer: Buffer::new(fs, Metrics::new(t.font_size.max(1.0), t.font_size.max(1.0) * LINE_HEIGHT)),
-                height: 0.0,
-                last_used: 0,
-            });
-            e.last_used = self.frame;
-            if e.hash == hash {
-                continue;
-            }
-            self.reshaped += 1;
-            e.hash = hash;
-            let fsz = t.font_size.max(0.5);
-            let mut b = e.buffer.borrow_with(fs);
-            b.set_metrics_and_size(Metrics::new(fsz, fsz * LINE_HEIGHT), t.wrap, None);
-            let align = match t.align {
-                Align::Left => None,
-                Align::Center => Some(glyphon::cosmic_text::Align::Center),
-            };
-            b.set_text(&t.text, &Attrs::new().family(Family::Name(FONT_FAMILY)), Shaping::Advanced, align);
-            b.shape_until_scroll(false);
-            let lines = b.layout_runs().count().max(1);
-            e.height = lines as f32 * fsz * LINE_HEIGHT;
-        }
-        if self.entries.len() > items.len() * 2 + 64 {
+    }
+
+    /// Drop stale entries once there are many more than `live` items.
+    pub fn evict(&mut self, live: usize) {
+        if self.entries.len() > live * 2 + 64 {
             let f = self.frame;
             self.entries.retain(|_, e| f - e.last_used < 120);
         }
     }
 
+    /// Shape `items` (each paired with its text). Convenience for tests.
+    pub fn update(&mut self, items: &[(TextItem, &str)]) {
+        self.begin_frame();
+        self.reshaped = 0;
+        for (t, s) in items {
+            self.shape(t, s);
+        }
+        self.evict(items.len());
+    }
+
     pub fn height(&self, key: u128) -> Option<f32> {
         self.entries.get(&key).map(|e| e.height)
     }
+}
 
+impl TextSink for TextLayout {
     /// Width (world units) of a single line of text at `font_size`.
-    pub fn measure(&mut self, text: &str, font_size: f32) -> f32 {
-        let k = (text.to_string(), font_size.to_bits());
-        if let Some(w) = self.measure_cache.get(&k) {
+    fn measure(&mut self, text: &str, font_size: f32) -> f32 {
+        let k = (str_hash(text), font_size.to_bits());
+        if let Some((s, w)) = self.measure_cache.get(&k)
+            && s == text
+        {
             return *w;
         }
         let fs = &mut self.font_system;
@@ -119,21 +142,85 @@ impl TextLayout {
         if self.measure_cache.len() > 512 {
             self.measure_cache.clear();
         }
-        self.measure_cache.insert(k, w);
+        self.measure_cache.insert(k, (text.to_owned(), w));
         w
+    }
+
+    /// Ensure `t` has an up-to-date shaped buffer. Unchanged `sig` → nothing to do (no text
+    /// bytes touched); changed `sig` → hash the content and re-shape only if that changed.
+    fn shape(&mut self, t: &TextItem, text: &str) {
+        let fs = &mut self.font_system;
+        let e = self.entries.entry(t.key).or_insert_with(|| Cached {
+            sig: !t.sig,
+            content: None,
+            buffer: Buffer::new(fs, Metrics::new(t.font_size.max(1.0), t.font_size.max(1.0) * LINE_HEIGHT)),
+            height: 0.0,
+            last_used: 0,
+        });
+        e.last_used = self.frame;
+        if e.sig == t.sig {
+            return;
+        }
+        e.sig = t.sig;
+        let content = text_sig(text, 0, t.font_size, t.wrap, t.align);
+        if e.content == Some(content) {
+            return;
+        }
+        e.content = Some(content);
+        self.reshaped += 1;
+        let fsz = t.font_size.max(0.5);
+        let mut b = e.buffer.borrow_with(fs);
+        b.set_metrics_and_size(Metrics::new(fsz, fsz * LINE_HEIGHT), t.wrap, None);
+        let align = match t.align {
+            Align::Left => None,
+            Align::Center => Some(glyphon::cosmic_text::Align::Center),
+        };
+        b.set_text(text, &Attrs::new().family(Family::Name(FONT_FAMILY)), Shaping::Advanced, align);
+        b.shape_until_scroll(false);
+        let lines = b.layout_runs().count().max(1);
+        e.height = lines as f32 * fsz * LINE_HEIGHT;
     }
 }
 
-/// GPU side: atlas + one TextRenderer per layer.
+/// Where and how big text is drawn this frame.
+#[derive(Clone, Copy, Debug)]
+pub struct TextView<'a> {
+    pub camera: &'a Camera,
+    /// Physical px per world unit used for positions.
+    pub scale: f32,
+    /// Physical px per world unit used for glyph rasterization (snapped while zooming).
+    pub raster_scale: f32,
+    pub px_w: u32,
+    pub px_h: u32,
+}
+
+impl TextView<'_> {
+    fn sig(&self) -> Fx {
+        let mut h = Fx(11);
+        for v in [self.camera.x, self.camera.y, self.scale, self.raster_scale] {
+            h.f(v);
+        }
+        h.add(((self.px_w as u64) << 32) | self.px_h as u64);
+        h
+    }
+}
+
+/// GPU side: atlas + one TextRenderer per content layer + one for the overlay.
 pub struct TextGpu {
     pub layout: TextLayout,
     swash: SwashCache,
     viewport: Viewport,
     atlas: TextAtlas,
     renderers: Vec<TextRenderer>,
+    overlay: TextRenderer,
     multisample: wgpu::MultisampleState,
-    /// Per-layer: whether that renderer has prepared content this frame.
+    /// Per content layer: whether that renderer holds prepared content.
     active: Vec<bool>,
+    overlay_active: bool,
+    content_sig: Option<u64>,
+    overlay_sig: Option<u64>,
+    /// Layers prepared by the last `prepare` call (0 = skipped), for stats.
+    pub prepared: u32,
 }
 
 impl TextGpu {
@@ -141,82 +228,93 @@ impl TextGpu {
         let cache = Cache::new(device);
         let viewport = Viewport::new(device, &cache);
         let mode = if format.is_srgb() { ColorMode::Accurate } else { ColorMode::Web };
-        let atlas = TextAtlas::with_color_mode(device, queue, &cache, format, mode);
+        let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, mode);
+        let multisample = wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false };
+        let overlay = TextRenderer::new(&mut atlas, device, multisample, None);
         Self {
             layout: TextLayout::new(),
             swash: SwashCache::new(),
             viewport,
             atlas,
             renderers: Vec::new(),
-            multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+            overlay,
+            multisample,
             active: Vec::new(),
+            overlay_active: false,
+            content_sig: None,
+            overlay_sig: None,
+            prepared: 0,
         }
     }
 
-    /// Prepare all layers' text for the given camera. `px_w/px_h` = target size in physical px.
+    /// Forget what was prepared (e.g. after an offscreen export reused the renderers).
+    pub fn invalidate(&mut self) {
+        self.content_sig = None;
+        self.overlay_sig = None;
+    }
+
+    /// Prepare text for drawing. `content_gen` changes whenever `content`/`layers` changed.
+    /// Content layers are re-prepared only when the content or the view changed; the overlay
+    /// also when its own items changed. `trim` (which lets the atlas evict glyphs) only runs
+    /// before a full re-prepare, so glyphs of layers that were skipped stay resident.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        items: &[TextItem],
+        content: &[TextItem],
         layers: &[Layer],
-        cam: &Camera,
-        dpr: f32,
-        px_w: u32,
-        px_h: u32,
+        overlay: &[TextItem],
+        content_gen: u64,
+        view: &TextView,
     ) {
-        self.layout.update(items);
-        self.viewport.update(queue, Resolution { width: px_w, height: px_h });
-        let scale = cam.zoom * dpr;
-        while self.renderers.len() < layers.len() {
-            self.renderers.push(TextRenderer::new(&mut self.atlas, device, self.multisample, None));
+        self.prepared = 0;
+        let vsig = view.sig();
+        let mut c = vsig;
+        c.add(content_gen);
+        let mut o = vsig;
+        for t in overlay {
+            o.add(t.key as u64);
+            o.add(t.sig);
+            o.f(t.x);
+            o.f(t.y);
+            o.add(u32::from_le_bytes(t.color) as u64);
         }
-        self.active.clear();
-        self.active.resize(layers.len(), false);
-        let bounds = TextBounds { left: 0, top: 0, right: px_w as i32, bottom: px_h as i32 };
-        for (li, layer) in layers.iter().enumerate() {
-            if layer.texts.is_empty() {
-                continue;
+        let full = self.content_sig != Some(c.0);
+        let do_overlay = full || self.overlay_sig != Some(o.0);
+        if !do_overlay {
+            return;
+        }
+        self.viewport.update(queue, Resolution { width: view.px_w, height: view.px_h });
+        if full {
+            self.atlas.trim();
+            while self.renderers.len() < layers.len() {
+                self.renderers.push(TextRenderer::new(&mut self.atlas, device, self.multisample, None));
             }
-            let entries = &self.layout.entries;
-            let areas = items[layer.texts.clone()].iter().filter_map(|t| {
-                let e = entries.get(&t.key)?;
-                let voff = t.vcenter.map_or(0.0, |h| ((h - e.height) * 0.5).max(0.0));
-                let left = (t.x - cam.x) * scale;
-                let top = (t.y + voff - cam.y) * scale;
-                // cull fully off-screen text cheaply
-                let w_px = t.wrap.unwrap_or(f32::MAX / 4.0) * scale;
-                if top > px_h as f32 || top + e.height * scale < 0.0 || left > px_w as f32 || left + w_px < 0.0 {
-                    return None;
+            self.active.clear();
+            self.active.resize(layers.len(), false);
+            self.content_sig = Some(c.0);
+            for (li, layer) in layers.iter().enumerate() {
+                if layer.texts.is_empty() {
+                    continue;
                 }
-                let [r, g, b, a] = t.color;
-                Some(TextArea {
-                    buffer: &e.buffer,
-                    left,
-                    top,
-                    scale,
-                    bounds,
-                    default_color: GColor::rgba(r, g, b, a),
-                    custom_glyphs: &[],
-                })
-            });
-            let res = self.renderers[li].prepare(
-                device,
-                queue,
-                &mut self.layout.font_system,
-                &mut self.atlas,
-                &self.viewport,
-                areas,
-                &mut self.swash,
-            );
-            if res.is_err() {
-                // Atlas full (e.g. huge zoom). Trim and skip this layer's text for one frame.
-                self.atlas.trim();
-                continue;
+                let items = &content[layer.texts.clone()];
+                let l = &mut self.layout;
+                let ok = prepare_one(&mut self.renderers[li], &l.entries, &mut l.font_system, &mut self.atlas, &self.viewport, &mut self.swash, device, queue, items, view);
+                self.active[li] = ok;
+                self.prepared += 1;
+                if !ok {
+                    // Atlas full (e.g. huge zoom): skip this layer's text and retry next frame.
+                    self.atlas.trim();
+                    self.content_sig = None;
+                }
             }
-            self.active[li] = true;
         }
+        let l = &mut self.layout;
+        self.overlay_active = !overlay.is_empty()
+            && prepare_one(&mut self.overlay, &l.entries, &mut l.font_system, &mut self.atlas, &self.viewport, &mut self.swash, device, queue, overlay, view);
+        self.overlay_sig = (overlay.is_empty() || self.overlay_active).then_some(o.0);
+        self.prepared += !overlay.is_empty() as u32;
     }
 
     pub fn render(&self, layer: usize, pass: &mut wgpu::RenderPass<'_>) {
@@ -225,9 +323,47 @@ impl TextGpu {
         }
     }
 
-    pub fn end_frame(&mut self) {
-        self.atlas.trim();
+    pub fn render_overlay(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.overlay_active {
+            let _ = self.overlay.render(&self.atlas, &self.viewport, pass);
+        }
     }
+}
+
+/// Prepare one renderer with `items`. Returns false when the atlas is full.
+#[allow(clippy::too_many_arguments)]
+fn prepare_one(
+    r: &mut TextRenderer,
+    entries: &IdMap<u128, Cached>,
+    font_system: &mut FontSystem,
+    atlas: &mut TextAtlas,
+    viewport: &Viewport,
+    swash: &mut SwashCache,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    items: &[TextItem],
+    view: &TextView,
+) -> bool {
+    let cam = view.camera;
+    let (scale, raster) = (view.scale, view.raster_scale);
+    let (px_w, px_h) = (view.px_w as f32, view.px_h as f32);
+    let bounds = TextBounds { left: 0, top: 0, right: view.px_w as i32, bottom: view.px_h as i32 };
+    let areas = items.iter().filter_map(|t| {
+        let e = entries.get(&t.key)?;
+        let voff = t.vcenter.map_or(0.0, |h| ((h - e.height) * 0.5).max(0.0));
+        let left = (t.x - cam.x) * scale;
+        let top = (t.y + voff - cam.y) * scale;
+        // cull fully off-screen text cheaply
+        let w_px = t.wrap.unwrap_or(f32::MAX / 4.0) * scale;
+        if top > px_h || top + e.height * scale < 0.0 || left > px_w || left + w_px < 0.0 {
+            return None;
+        }
+        let [r, g, b, a] = t.color;
+        Some(TextArea { buffer: &e.buffer, left, top, scale: raster, bounds, default_color: GColor::rgba(r, g, b, a), custom_glyphs: &[] })
+    });
+    // FontSystem is only needed to rasterize glyphs not yet in the atlas; layout owns it, so
+    // borrow it mutably through a raw split: entries (shared) and font_system are disjoint.
+    r.prepare(device, queue, font_system, atlas, viewport, areas, swash).is_ok()
 }
 
 #[cfg(test)]
@@ -235,21 +371,57 @@ mod tests {
     use super::*;
 
     fn item(key: u128, text: &str, wrap: Option<f32>) -> TextItem {
-        TextItem { key, text: text.into(), x: 0.0, y: 0.0, font_size: 20.0, wrap, align: Align::Left, vcenter: None, color: [0, 0, 0, 255] }
+        TextItem {
+            key,
+            sig: text_sig(text, 0, 20.0, wrap, Align::Left),
+            x: 0.0,
+            y: 0.0,
+            font_size: 20.0,
+            wrap,
+            align: Align::Left,
+            vcenter: None,
+            color: [0, 0, 0, 255],
+        }
     }
 
     #[test]
     fn wraps_to_width_and_caches() {
         let mut l = TextLayout::new();
         let long = "the quick brown fox jumps over the lazy dog again and again";
-        l.update(&[item(1, long, Some(120.0)), item(2, long, None)]);
+        l.update(&[(item(1, long, Some(120.0)), long), (item(2, long, None), long)]);
         assert_eq!(l.reshaped, 2);
         let wrapped = l.height(1).unwrap();
         let single = l.height(2).unwrap();
         assert!(wrapped > single * 3.0, "wrapped={wrapped} single={single}");
-        l.update(&[item(1, long, Some(120.0)), item(2, long, None)]);
+        l.update(&[(item(1, long, Some(120.0)), long), (item(2, long, None), long)]);
         assert_eq!(l.reshaped, 0);
+        // a new version with the same content (the element moved) doesn't re-shape
+        let moved = TextItem { sig: text_sig(long, 9, 20.0, Some(120.0), Align::Left), ..item(1, long, Some(120.0)) };
+        l.update(&[(moved.clone(), long)]);
+        assert_eq!(l.reshaped, 0);
+        let edited = TextItem { sig: text_sig("x", 10, 20.0, Some(120.0), Align::Left), ..moved };
+        l.update(&[(edited, "x")]);
+        assert_eq!(l.reshaped, 1);
         let w = l.measure("hello", 20.0);
         assert!(w > 30.0 && w < 80.0, "{w}");
+        assert_eq!(l.measure("hello", 20.0), w);
+        assert!(l.measure("hello!", 20.0) > w);
+    }
+
+    #[test]
+    fn versioned_sig_ignores_text_and_snap_is_monotone() {
+        assert_eq!(text_sig("a", 5, 20.0, None, Align::Left), text_sig("b", 5, 20.0, None, Align::Left));
+        assert_ne!(text_sig("a", 0, 20.0, None, Align::Left), text_sig("b", 0, 20.0, None, Align::Left));
+        assert_ne!(text_sig("a", 5, 20.0, None, Align::Left), text_sig("a", 6, 20.0, None, Align::Left));
+        assert_ne!(text_sig("abcdefgh", 0, 1.0, None, Align::Left), text_sig("abcdefgh\0", 0, 1.0, None, Align::Left));
+        assert_eq!(snap_scale(2.0), 2.0);
+        assert!((snap_scale(1.1) - 1.0).abs() < 1e-6);
+        assert!((snap_scale(1.2) - 2f32.powf(0.25)).abs() < 1e-6);
+        let mut last = 0.0;
+        for i in 1..200 {
+            let s = snap_scale(i as f32 * 0.05);
+            assert!(s >= last && s <= i as f32 * 0.05 + 1e-6);
+            last = s;
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! web-sys side of the DOM contract (docs/DESIGN.md §DOM contract). Every write is
-//! diffed against the last reflected value so the per-frame `sync` is cheap.
+//! diffed against the value last written, which is kept on the Rust side, so `sync` doesn't
+//! read the DOM back (each read crosses the JS boundary).
 
 use super::format::*;
 use super::Mixed;
@@ -8,7 +9,7 @@ use crate::tools::{Style, TextEdit, Tool};
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
-use xtt_doc::{ClientId, ElementKind};
+use xtt_doc::{ClientId, Color, ElementKind, Point};
 
 pub fn window() -> web_sys::Window {
     web_sys::window().expect("window")
@@ -102,11 +103,56 @@ pub struct View<'a> {
     pub panning: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct PeerView {
     pub id: ClientId,
     pub name: String,
     pub color: [u8; 4],
     pub tool: Option<String>,
+}
+
+/// Values last written by [`Ui::sync`] (None = not written yet).
+#[derive(Default)]
+struct Reflected {
+    tool_lock: Option<bool>,
+    zoom: Option<f32>,
+    can_undo: Option<bool>,
+    can_redo: Option<bool>,
+    show_grid: Option<bool>,
+    conn: Option<&'static str>,
+    pending: Option<(usize, bool)>,
+    empty: Option<bool>,
+    panning: Option<bool>,
+}
+
+/// Set `slot` to `v`; true when it changed.
+fn changed<T: PartialEq>(slot: &mut Option<T>, v: T) -> bool {
+    if slot.as_ref() == Some(&v) {
+        return false;
+    }
+    *slot = Some(v);
+    true
+}
+
+/// Where the text editor was last placed.
+#[derive(Clone, Debug, PartialEq)]
+struct EditorPos {
+    camera: Camera,
+    origin: Point,
+    size: Point,
+    font_size: f32,
+    rotation: f32,
+    kind: ElementKind,
+    color: Color,
+}
+
+fn px(v: f32) -> String {
+    format!("{v}px")
+}
+
+/// Parse an inline `"123.4px"` style value.
+fn parse_px(s: &str) -> Option<f32> {
+    s.strip_suffix("px")?.trim().parse().ok()
 }
 
 struct Swatch {
@@ -130,8 +176,11 @@ pub struct Ui {
     last_tool: Option<Tool>,
     last_style: Option<(Style, Mixed, bool, Vec<ElementKind>, bool)>,
     last_cursor: Option<Option<&'static str>>,
-    peers_key: String,
-    editor_key: String,
+    reflected: Reflected,
+    last_peers: Option<Vec<PeerView>>,
+    editor_pos: Option<EditorPos>,
+    /// Canvas top-left in client px (reading it forces layout; cleared on resize).
+    canvas_origin: Option<(f32, f32)>,
     last_announce: String,
 }
 
@@ -185,10 +234,25 @@ impl Ui {
             last_tool: None,
             last_style: None,
             last_cursor: None,
-            peers_key: String::new(),
-            editor_key: String::new(),
+            reflected: Reflected::default(),
+            last_peers: None,
+            editor_pos: None,
+            canvas_origin: None,
             last_announce: String::new(),
         }
+    }
+
+    /// The canvas may have moved or resized: re-read its position on next use.
+    pub fn invalidate_layout(&mut self) {
+        self.canvas_origin = None;
+        self.editor_pos = None;
+    }
+
+    fn canvas_origin(&mut self) -> (f32, f32) {
+        *self.canvas_origin.get_or_insert_with(|| {
+            let r = self.canvas.get_bounding_client_rect();
+            (r.left() as f32, r.top() as f32)
+        })
     }
 
     fn get(&self, id: &str) -> Option<&Element> {
@@ -259,32 +323,53 @@ impl Ui {
             set_attr(&self.body, "data-tool", v.tool.name());
             self.last_tool = Some(v.tool);
         }
-        if let Some(b) = self.get("tool-lock") {
-            set_attr(b, "aria-pressed", if v.tool_lock { "true" } else { "false" });
+        let tf = |b: bool| if b { "true" } else { "false" };
+        let (r, el) = (&mut self.reflected, &self.el);
+        if changed(&mut r.tool_lock, v.tool_lock)
+            && let Some(b) = el.get("tool-lock")
+        {
+            set_attr(b, "aria-pressed", tf(v.tool_lock));
         }
-        if let Some(z) = self.get("zoom-level") {
+        if changed(&mut r.zoom, v.zoom)
+            && let Some(z) = el.get("zoom-level")
+        {
             set_text(z, &zoom_label(v.zoom));
         }
-        if let Some(b) = self.get("btn-undo") {
+        if changed(&mut r.can_undo, v.can_undo)
+            && let Some(b) = el.get("btn-undo")
+        {
             set_disabled(b, !v.can_undo);
         }
-        if let Some(b) = self.get("btn-redo") {
+        if changed(&mut r.can_redo, v.can_redo)
+            && let Some(b) = el.get("btn-redo")
+        {
             set_disabled(b, !v.can_redo);
         }
-        if let Some(b) = self.get("btn-grid") {
-            set_attr(b, "aria-pressed", if v.show_grid { "true" } else { "false" });
+        if changed(&mut r.show_grid, v.show_grid)
+            && let Some(b) = el.get("btn-grid")
+        {
+            set_attr(b, "aria-pressed", tf(v.show_grid));
         }
-        if let Some(c) = self.get("conn-status") {
+        if changed(&mut r.conn, v.conn)
+            && let Some(c) = el.get("conn-status")
+        {
             set_attr(c, "data-state", v.conn);
         }
-        if let Some(p) = self.get("conn-pending") {
+        let pending_hidden = v.pending == 0 || v.conn == "online";
+        if changed(&mut r.pending, (v.pending, pending_hidden))
+            && let Some(p) = el.get("conn-pending")
+        {
             set_text(p, &v.pending.to_string());
-            set_hidden(p, v.pending == 0 || v.conn == "online");
+            set_hidden(p, pending_hidden);
         }
-        if let Some(e) = self.get("empty-state") {
+        if changed(&mut r.empty, v.element_count > 0)
+            && let Some(e) = el.get("empty-state")
+        {
             set_hidden(e, v.element_count > 0);
         }
-        set_attr(&self.body, "data-panning", if v.panning { "true" } else { "false" });
+        if changed(&mut r.panning, v.panning) {
+            set_attr(&self.body, "data-panning", tf(v.panning));
+        }
         if self.last_cursor != Some(v.cursor) {
             let _ = self.canvas.style().set_property("cursor", v.cursor.unwrap_or(""));
             self.last_cursor = Some(v.cursor);
@@ -347,15 +432,12 @@ impl Ui {
     }
 
     /// Rebuild presence avatars when membership / names / tools change.
-    pub fn sync_peers(&mut self, peers: &[PeerView]) {
-        let key: String = peers
-            .iter()
-            .map(|p| format!("{}:{}:{:?}:{:?};", p.id, p.name, p.color, p.tool))
-            .collect();
-        if key == self.peers_key {
+    pub fn sync_peers(&mut self, peers: Vec<PeerView>) {
+        if self.last_peers.as_ref() == Some(&peers) {
             return;
         }
-        self.peers_key = key;
+        self.last_peers = Some(peers.clone());
+        let peers = &peers[..];
         let (Some(list), Some(tpl)) = (self.get("presence").cloned(), self.get("tpl-avatar").cloned()) else { return };
         list.set_inner_html("");
         const MAX: usize = 5;
@@ -420,7 +502,7 @@ impl Ui {
         let Some(ta) = self.text_editor.clone() else { return };
         ta.set_value(&edit.text);
         let _ = ta.set_attribute("data-kind", if edit.kind == ElementKind::Sticky { "sticky" } else { "text" });
-        self.editor_key.clear();
+        self.editor_pos = None;
         self.position_text_editor(edit, camera);
         ta.set_hidden(false);
         let _ = ta.focus();
@@ -430,28 +512,61 @@ impl Ui {
         autosize(&ta, edit.kind == ElementKind::Sticky);
     }
 
-    /// Keep the editor glued to the element as the camera moves.
+    /// Keep the editor glued to the element as the camera moves. Called every frame while
+    /// editing, so it does nothing unless something changed, and a camera change only moves
+    /// (and, on zoom, rescales) the textarea without reading layout back. A full placement
+    /// (new session, or the edit itself changed) also autosizes the text editor once; while
+    /// typing the `input` listener autosizes.
     pub fn position_text_editor(&mut self, edit: &TextEdit, camera: &Camera) {
-        let Some(ta) = &self.text_editor else { return };
-        let key = format!("{:?}{:?}{}{}{}", camera, edit.origin, edit.size.x, edit.size.y, edit.font_size);
-        if key == self.editor_key {
-            return;
-        }
-        self.editor_key = key;
-        let rect = self.canvas.get_bounding_client_rect();
+        let Some(ta) = self.text_editor.clone() else { return };
+        let pos = EditorPos {
+            camera: *camera,
+            origin: edit.origin,
+            size: edit.size,
+            font_size: edit.font_size,
+            rotation: edit.rotation,
+            kind: edit.kind,
+            color: edit.color,
+        };
+        let prev = self.editor_pos.replace(pos.clone());
+        let camera_only = match &prev {
+            Some(p) if *p == pos => return,
+            Some(p) => EditorPos { camera: *camera, ..p.clone() } == pos,
+            None => false,
+        };
+        let (cx, cy) = self.canvas_origin();
         let p = camera.world_to_screen(edit.origin);
         let z = camera.zoom;
         let s = ta.style();
-        let _ = s.set_property("left", &format!("{}px", rect.left() as f32 + p.x));
-        let _ = s.set_property("top", &format!("{}px", rect.top() as f32 + p.y));
-        let _ = s.set_property("font-size", &format!("{}px", edit.font_size * z));
+        let _ = s.set_property("left", &px(cx + p.x));
+        let _ = s.set_property("top", &px(cy + p.y));
+        let old_zoom = prev.as_ref().map_or(z, |p| p.camera.zoom);
+        if camera_only && old_zoom == z {
+            return;
+        }
+        let sticky = edit.kind == ElementKind::Sticky;
+        let _ = s.set_property("font-size", &px(edit.font_size * z));
+        if sticky {
+            let _ = s.set_property("width", &px(edit.size.x * z));
+            let _ = s.set_property("min-height", &px(edit.size.y * z));
+            let _ = s.set_property("height", &px(edit.size.y * z));
+            let _ = s.set_property("padding", &px(16.0 * z));
+        }
+        if camera_only {
+            if !sticky {
+                // Scale the autosized box with the zoom instead of measuring it again.
+                let k = z / old_zoom;
+                for prop in ["width", "height"] {
+                    if let Some(v) = s.get_property_value(prop).ok().as_deref().and_then(parse_px) {
+                        let _ = s.set_property(prop, &px(v * k));
+                    }
+                }
+            }
+            return;
+        }
         let _ = s.set_property("transform", &format!("rotate({}rad)", edit.rotation));
         let _ = s.set_property("text-align", "left");
-        if edit.kind == ElementKind::Sticky {
-            let _ = s.set_property("width", &format!("{}px", edit.size.x * z));
-            let _ = s.set_property("min-height", &format!("{}px", edit.size.y * z));
-            let _ = s.set_property("height", &format!("{}px", edit.size.y * z));
-            let _ = s.set_property("padding", &format!("{}px", 16.0 * z));
+        if sticky {
             let _ = s.set_property("white-space", "pre-wrap");
             let _ = s.set_property("box-sizing", "border-box");
             let _ = s.set_property("color", "#1e1e1e");
@@ -467,7 +582,7 @@ impl Ui {
             } else {
                 let _ = s.set_property("color", &css_rgba(c));
             }
-            autosize(ta, false);
+            autosize(&ta, false);
         }
     }
 
@@ -476,7 +591,7 @@ impl Ui {
             ta.set_hidden(true);
             ta.set_value("");
         }
-        self.editor_key.clear();
+        self.editor_pos = None;
     }
 
     /// Current text + measured world size of the editor contents.

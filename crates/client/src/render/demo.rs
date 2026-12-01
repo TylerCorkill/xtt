@@ -176,7 +176,8 @@ pub async fn render_demo(canvas_id: String, count: u32) -> Result<String, JsValu
             s.camera.y = (s.t * 0.2).cos() as f32 * 40.0;
         }
         let refs: Vec<&Element> = s.elements.iter().collect();
-        let scene = Scene { camera: &s.camera, elements: &refs, overlay: &s.overlay, background: s.overlay.theme.background() };
+        let source = super::SliceSource { elements: &refs, version: Some(0) };
+        let scene = Scene { camera: &s.camera, source: &source, overlay: &s.overlay, background: s.overlay.theme.background() };
         s.renderer.render(&scene);
         let st = s.renderer.stats();
         let json = st.to_json(s.renderer.backend_name(), ts, "");
