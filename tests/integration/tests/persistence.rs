@@ -83,11 +83,10 @@ async fn presence_is_relayed_but_not_persisted() {
     };
     a.presence(p.clone());
     let got = b
-        .wait_event("PeerPresence", STEP, |m| matches!(m, ServerMsg::PeerPresence { client_id: 1, .. }))
+        .wait_event("PeerPresenceBatch", STEP, |m| matches!(m, ServerMsg::PeerPresenceBatch(v) if v.iter().any(|(c, _)| *c == 1)))
         .await;
-    if let ServerMsg::PeerPresence { presence, .. } = got {
-        assert_eq!(presence, p);
-    }
+    let ServerMsg::PeerPresenceBatch(v) = got else { unreachable!() };
+    assert_eq!(v, vec![(1, p)], "only A changed, and B doesn't get its own presence");
     let seq = b.seq;
     for i in 0..50 {
         a.presence(Presence { cursor: Some([i as f32, 0.0]), ..Default::default() });
@@ -125,7 +124,7 @@ async fn presence_rate_is_throttled_or_tolerated() {
     a.send_ops(vec![op]);
     a.pump_until("ack after presence flood", STEP, |c| c.pending.is_empty() || c.closed).await;
     b.pump_until("op after presence flood", STEP, |c| c.doc.get(id).is_some()).await;
-    let n = b.events.iter().filter(|m| matches!(m, ServerMsg::PeerPresence { .. })).count();
+    let n: usize = b.events.iter().map(|m| if let ServerMsg::PeerPresenceBatch(v) = m { v.len() } else { 0 }).sum();
     eprintln!("B received {n}/1000 presence updates");
     assert!(!b.closed);
 }

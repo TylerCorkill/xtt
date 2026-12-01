@@ -4,17 +4,27 @@
 //!  * **document ops** — durable, server-sequenced (`seq`), persisted, replayed on reconnect;
 //!  * **presence** — ephemeral (cursor/selection/viewport), throttled, never persisted.
 //!
+//! Server frames of at least [`COMPRESS_MIN_BYTES`] are sent lz4-compressed (wrapped in
+//! [`ServerMsg::Compressed`]) when that saves enough; [`decode_server_msg`] unwraps them.
+//!
+//! Version history:
+//!  * 1 — initial.
+//!  * 2 — `Element` stamps are packed (see `xtt_doc` `stamps.rs`), presence is fanned out
+//!    in [`ServerMsg::PeerPresenceBatch`] ticks, and large server frames are compressed.
+//!
 //! OWNER: Eng 2. Changes here must be announced to Eng 1 (server) and QA.
 
 use serde::{Deserialize, Serialize};
 pub use xtt_doc::{ClientId, Element, ElementId, Op};
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 /// Server rejects client frames larger than this.
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 /// Client accepts server frames up to this size (a `Welcome` snapshot of a big board
-/// can exceed [`MAX_FRAME_BYTES`]).
+/// can exceed [`MAX_FRAME_BYTES`]). Applies to a compressed frame's contents too.
 pub const MAX_SERVER_FRAME_BYTES: usize = 64 << 20;
+/// Server frames smaller than this are never compressed.
+pub const COMPRESS_MIN_BYTES: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
@@ -95,6 +105,7 @@ pub enum ServerMsg {
     RemoteOps { from: ClientId, seq: u64, ops: Vec<Op> },
     PeerJoined(Peer),
     PeerLeft(ClientId),
+    /// Unused by protocol 2 servers, which send [`ServerMsg::PeerPresenceBatch`].
     PeerPresence { client_id: ClientId, presence: Presence },
     PeerRenamed { client_id: ClientId, name: String },
     Error { code: ErrorCode, message: String },
@@ -103,6 +114,42 @@ pub enum ServerMsg {
     /// connection stays open. The client drops it from its pending queue.
     /// (Appended last so earlier variant indices are unchanged.)
     Nack { batch_id: u64, code: ErrorCode, message: String },
+    /// The latest presence of every peer that changed during the last tick. One shared frame
+    /// goes to every peer, so it can include the receiver's own entry: ignore it.
+    PeerPresenceBatch(Vec<(ClientId, Presence)>),
+    /// Another `ServerMsg`, postcard-encoded and lz4-compressed (block format, uncompressed
+    /// size prepended). Produced by [`encode_server_msg`], unwrapped by [`decode_server_msg`];
+    /// never nested.
+    Compressed(Blob),
+}
+
+/// Bytes encoded as one length-prefixed run (not element by element).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blob(pub Vec<u8>);
+
+impl Serialize for Blob {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Blob {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Blob;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("bytes")
+            }
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Blob, E> {
+                Ok(Blob(v.to_vec()))
+            }
+            fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Blob, E> {
+                Ok(Blob(v))
+            }
+        }
+        d.deserialize_byte_buf(V)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -111,6 +158,8 @@ pub enum CodecError {
     Postcard(#[from] postcard::Error),
     #[error("frame too large: {0} bytes")]
     TooLarge(usize),
+    #[error("bad compressed frame: {0}")]
+    Compression(String),
 }
 
 pub fn encode<T: Serialize>(msg: &T) -> Result<Vec<u8>, CodecError> {
@@ -129,9 +178,38 @@ pub fn decode_with_limit<'a, T: Deserialize<'a>>(bytes: &'a [u8], limit: usize) 
     Ok(postcard::from_bytes(bytes)?)
 }
 
-/// Client side: decode a server frame (limit [`MAX_SERVER_FRAME_BYTES`]).
+/// Server side: encode a frame, compressing it when it is at least [`COMPRESS_MIN_BYTES`]
+/// and lz4 shrinks it by at least an eighth.
+pub fn encode_server_msg(msg: &ServerMsg) -> Result<Vec<u8>, CodecError> {
+    let raw = encode(msg)?;
+    if raw.len() < COMPRESS_MIN_BYTES {
+        return Ok(raw);
+    }
+    let packed = lz4_flex::compress_prepend_size(&raw);
+    if packed.len() > raw.len() - raw.len() / 8 {
+        return Ok(raw);
+    }
+    encode(&ServerMsg::Compressed(Blob(packed)))
+}
+
+/// Client side: decode a server frame (limit [`MAX_SERVER_FRAME_BYTES`], before and after
+/// decompression). Never returns [`ServerMsg::Compressed`].
 pub fn decode_server_msg(bytes: &[u8]) -> Result<ServerMsg, CodecError> {
-    decode_with_limit(bytes, MAX_SERVER_FRAME_BYTES)
+    match decode_with_limit(bytes, MAX_SERVER_FRAME_BYTES)? {
+        ServerMsg::Compressed(Blob(packed)) => {
+            let bad = |e: &dyn std::fmt::Display| CodecError::Compression(e.to_string());
+            let (size, _) = lz4_flex::block::uncompressed_size(&packed).map_err(|e| bad(&e))?;
+            if size > MAX_SERVER_FRAME_BYTES {
+                return Err(CodecError::TooLarge(size));
+            }
+            let raw = lz4_flex::decompress_size_prepended(&packed).map_err(|e| bad(&e))?;
+            match decode_with_limit(&raw, MAX_SERVER_FRAME_BYTES)? {
+                ServerMsg::Compressed(_) => Err(bad(&"nested")),
+                m => Ok(m),
+            }
+        }
+        m => Ok(m),
+    }
 }
 
 /// Encoded size of a value (for splitting batches under the frame limit).
@@ -220,6 +298,7 @@ mod tests {
             (arb_code(), ".{0,20}").prop_map(|(code, message)| ServerMsg::Error { code, message }),
             any::<u64>().prop_map(ServerMsg::Pong),
             (any::<u64>(), arb_code(), ".{0,20}").prop_map(|(batch_id, code, message)| ServerMsg::Nack { batch_id, code, message }),
+            proptest::collection::vec((any::<u64>(), arb_presence()), 0..4).prop_map(ServerMsg::PeerPresenceBatch),
         ]
     }
 
@@ -234,6 +313,8 @@ mod tests {
         #[test]
         fn server_msg_roundtrip(m in arb_server_msg()) {
             let bytes = encode(&m).unwrap();
+            prop_assert_eq!(decode_server_msg(&bytes).unwrap(), m.clone());
+            let bytes = encode_server_msg(&m).unwrap();
             prop_assert_eq!(decode_server_msg(&bytes).unwrap(), m);
         }
 
@@ -242,6 +323,44 @@ mod tests {
             let _ = decode::<ClientMsg>(&bytes);
             let _ = decode_server_msg(&bytes);
         }
+    }
+
+    fn big_welcome() -> ServerMsg {
+        let mut doc = xtt_doc::Document::new();
+        for i in 0..200 {
+            let op = xtt_doc::ops::create(&mut doc, 7, xtt_doc::ElementKind::Text, vec![xtt_doc::Field::Text(format!("item {i}"))]);
+            doc.apply(&op);
+        }
+        ServerMsg::Welcome { client_id: 1, color: [0; 4], seq: 9, sync: Sync::Snapshot(doc.snapshot()), peers: vec![] }
+    }
+
+    #[test]
+    fn large_frames_compress() {
+        let m = big_welcome();
+        let raw = encode(&m).unwrap();
+        let sent = encode_server_msg(&m).unwrap();
+        assert!(sent.len() < raw.len() / 2, "{} vs {}", sent.len(), raw.len());
+        assert!(matches!(decode::<ServerMsg>(&sent).unwrap(), ServerMsg::Compressed(_)));
+        assert_eq!(decode_server_msg(&sent).unwrap(), m);
+        // Small frames go out as is.
+        let pong = ServerMsg::Pong(1);
+        assert_eq!(encode_server_msg(&pong).unwrap(), encode(&pong).unwrap());
+    }
+
+    #[test]
+    fn bad_compressed_frames_rejected() {
+        let wrap = |b: Vec<u8>| encode(&ServerMsg::Compressed(Blob(b))).unwrap();
+        // Garbage, a truncated block, and a declared size over the limit.
+        assert!(decode_server_msg(&wrap(vec![1, 2, 3])).is_err());
+        let mut packed = lz4_flex::compress_prepend_size(&encode(&big_welcome()).unwrap());
+        packed.truncate(packed.len() / 2);
+        assert!(decode_server_msg(&wrap(packed)).is_err());
+        let mut huge = ((MAX_SERVER_FRAME_BYTES + 1) as u32).to_le_bytes().to_vec();
+        huge.extend([0u8; 8]);
+        assert!(matches!(decode_server_msg(&wrap(huge)), Err(CodecError::TooLarge(_))));
+        // Never nested.
+        let inner = encode(&ServerMsg::Compressed(Blob(vec![]))).unwrap();
+        assert!(decode_server_msg(&wrap(lz4_flex::compress_prepend_size(&inner))).is_err());
     }
 
     #[test]

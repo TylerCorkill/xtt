@@ -33,10 +33,10 @@ make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu 
 The design doc is `docs/ARCHITECTURE.md`. The UX spec and DOM contract (ids, `data-*` attributes, shortcuts) are in `docs/DESIGN.md`. The bug tracker is `docs/notes/bugs.md`.
 
 **Shared crates (compiled for both targets):**
-- `xtt-doc` is the I/O-free document model. Each element field is an LWW register stamped `(lamport, client_id)`. `Document::apply` is commutative and idempotent, so replicas converge in any order. Deletion is a tombstone field. Z-order uses fractional-index strings (`zindex::between`), with ties broken by id; `paint_cmp` is the canonical order.
+- `xtt-doc` is the I/O-free document model. Each element field is an LWW register stamped `(lamport, client_id)`, kept in a fixed `Stamps` table (packed on the wire by `stamps.rs`). `Document::apply` is commutative and idempotent, so replicas converge in any order. Deletion is a tombstone field. Z-order uses fractional-index strings (`zindex::between`), with ties broken by id; `paint_cmp` is the canonical order.
 - `xtt-protocol` defines `ClientMsg`/`ServerMsg` with the postcard codec. It is the source of truth for the wire format.
 
-**Server (`crates/server`):** `BoardRegistry` spawns one `BoardActor` per board. The actor is the single writer: it validates, applies, assigns `seq`, persists to SQLite (an op log plus periodic snapshots) and fans out through bounded per-peer channels. A slow peer gets dropped and resyncs. The server is authoritative only for ordering. Presence is rate-limited and dropped silently when it's over the limit or invalid.
+**Server (`crates/server`):** `BoardRegistry` spawns one `BoardActor` per board. The actor is the single writer: it validates, applies, assigns `seq`, persists to SQLite (an op log plus periodic snapshots) and fans out through bounded per-peer channels. A slow peer gets dropped and resyncs. The server is authoritative only for ordering. Presence is rate-limited and dropped silently when it's over the limit or invalid; the actor fans it out as one shared `PeerPresenceBatch` per tick (`presence_tick`). Large server frames are lz4-compressed (`encode_server_msg` / `decode_server_msg`). `snapshots.format` versions stored snapshots (`legacy.rs` decodes old ones).
 
 **Client (`crates/client`):** `app.rs` owns everything and runs a rAF loop:
 1. `net.poll()`

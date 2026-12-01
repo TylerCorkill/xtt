@@ -127,7 +127,7 @@ Exit (release go):
 
 ## 8. Automated test inventory (current)
 
-Integration tests live in `tests/integration/tests/`. There are 32 tests; `soak` and `soak_freehand` are ignored by default. Under `--release` the harness builds and spawns a release server (`XTT_SERVER_BIN` still overrides it).
+Integration tests live in `tests/integration/tests/`. There are 33 tests; `soak` and `soak_freehand` are ignored by default. Under `--release` the harness builds and spawns a release server (`XTT_SERVER_BIN` still overrides it).
 
 | file | tests |
 |---|---|
@@ -136,7 +136,8 @@ Integration tests live in `tests/integration/tests/`. There are 32 tests; `soak`
 | persistence.rs | SIGKILL + restart preserves the board and seq never goes backwards; 300 batches with snapshot_every=50 and retain=100 survive a restart, last_seq outside retention gets a Snapshot; presence is relayed, not persisted and doesn't consume seq; presence flood is tolerated; HTTP routes and bad ids |
 | edge.rs | duplicate client_id (duplicated tab); conflicting Create kinds; last_seq ahead of server gets a Snapshot; delete vs concurrent move; reconnect storm |
 | soak.rs | mini_soak and mini_soak_freehand (5×3 s, always on); soak (20×30 s random batches, `--ignored`) and soak_freehand (20×30 s, each client streams a growing pen stroke as `Set Points` every 40 ms, `--ignored`); all print latency p50/p95/p99 and upload volume |
-| cold_join.rs | seed 5k elements, time a fresh Hello → Welcome snapshot with the board loaded and after a server restart (500 ms target asserted under `--release`) |
+| cold_join.rs | seed 5k elements, time a fresh Hello → Welcome snapshot with the board loaded and after a server restart (500 ms target asserted under `--release`); prints the Welcome size on the wire and uncompressed |
+| presence.rs | N clients move cursors at 30 Hz; prints frames, bytes and presence updates per receiver per second and cursor latency; every receiver ends on each sender's last cursor |
 
 E2E specs live in `tests/e2e/specs/`. There are 16, each run under the `webgpu` and `webgl2` projects.
 

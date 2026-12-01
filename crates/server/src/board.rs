@@ -5,6 +5,11 @@
 //! queued for the store. Its `Ack` (to the sender) and `RemoteOps` (to everyone else) are
 //! released only once the store reports the batch committed, so a seq that any client has
 //! observed is never reused after a crash.
+//!
+//! Presence is coalesced: an update only replaces the peer's stored presence and marks it
+//! dirty. At most once per `presence_tick` the actor encodes ONE `PeerPresenceBatch` with each
+//! dirty peer's latest presence and sends that shared frame to every peer, instead of one
+//! frame per update per receiver. An update arriving after a quiet tick goes out at once.
 
 use crate::config::Config;
 use crate::registry::Registry;
@@ -90,6 +95,8 @@ struct PeerState {
     name: String,
     color: [u8; 4],
     presence: Presence,
+    /// `presence` changed since the last batch went out.
+    presence_dirty: bool,
     tx: PeerTx,
     /// Board seq at join; the Welcome already covered every batch ≤ this.
     joined_seq: u64,
@@ -123,10 +130,13 @@ pub struct Materialized {
     pub log: VecDeque<(u64, Arc<Vec<Op>>)>,
     /// The log holds every batch in `(log_base, seq]`.
     pub log_base: u64,
+    /// The snapshot was in an older storage format: write a current one.
+    pub stale_snapshot: bool,
 }
 
 /// Latest snapshot + replay of later ops; keeps the contiguous tail of ops as the delta log.
 pub fn materialize(loaded: Loaded, retain: u64) -> Materialized {
+    let stale_snapshot = loaded.stale_snapshot;
     let (snapshot_seq, mut doc) = loaded.snapshot.unwrap_or_default();
     let mut seq = snapshot_seq;
     let mut log: VecDeque<(u64, Arc<Vec<Op>>)> = VecDeque::new();
@@ -165,6 +175,7 @@ pub fn materialize(loaded: Loaded, retain: u64) -> Materialized {
         snapshot_seq,
         log,
         log_base,
+        stale_snapshot,
     }
 }
 
@@ -186,6 +197,10 @@ pub struct BoardActor {
     durable_rx: watch::Receiver<u64>,
     durable_seq: u64,
     idle_since: Option<Instant>,
+    /// When the pending presence batch goes out (Some while any peer is dirty).
+    presence_due: Option<Instant>,
+    /// When the last presence batch went out.
+    presence_sent: Option<Instant>,
 }
 
 /// Spawn the actor task; returns its inbox. Loading happens inside the task, so commands
@@ -212,7 +227,8 @@ pub fn spawn(
             let m = materialize(loaded, cfg.retain_ops);
             tracing::info!(seq = m.seq, elements = m.doc.len(), "board loaded");
             let (durable_tx, durable_rx) = watch::channel(m.seq);
-            let actor = BoardActor {
+            let stale_snapshot = m.stale_snapshot;
+            let mut actor = BoardActor {
                 id,
                 generation,
                 cfg,
@@ -230,7 +246,15 @@ pub fn spawn(
                 durable_rx,
                 durable_seq: m.seq,
                 idle_since: Some(Instant::now()),
+                presence_due: None,
+                presence_sent: None,
             };
+            if stale_snapshot {
+                // Rewrite it in the current format (same seq), so the legacy decoder is
+                // needed at most once per board.
+                tracing::info!(seq = actor.snapshot_seq, "migrating snapshot to the current format");
+                actor.snapshot();
+            }
             actor.run(rx).await;
         }
         .instrument(span),
@@ -240,7 +264,7 @@ pub fn spawn(
 
 fn encode(msg: &ServerMsg) -> Outbound {
     // ServerMsg contains only plain data; postcard serialization cannot fail.
-    Bytes::from(xtt_protocol::encode(msg).expect("encode ServerMsg"))
+    Bytes::from(xtt_protocol::encode_server_msg(msg).expect("encode ServerMsg"))
 }
 
 impl BoardActor {
@@ -263,6 +287,9 @@ impl BoardActor {
                 Ok(()) = self.durable_rx.changed() => {
                     self.durable_seq = *self.durable_rx.borrow_and_update();
                     self.release();
+                }
+                _ = tokio::time::sleep_until(self.presence_due.unwrap_or_else(Instant::now)), if self.presence_due.is_some() => {
+                    self.flush_presence();
                 }
                 _ = tick.tick() => {
                     if self.idle_since.is_some_and(|t| t.elapsed() >= self.cfg.board_idle_evict) {
@@ -315,12 +342,13 @@ impl BoardActor {
                 let Some(p) = self.peers.get_mut(&conn_id) else {
                     return;
                 };
-                p.presence = presence.clone();
-                let msg = encode(&ServerMsg::PeerPresence {
-                    client_id: p.client_id,
-                    presence,
-                });
-                self.broadcast(&msg, Some(conn_id));
+                p.presence = presence;
+                p.presence_dirty = true;
+                if self.presence_due.is_none() {
+                    let now = Instant::now();
+                    let next = self.presence_sent.map_or(now, |t| t + self.cfg.presence_tick);
+                    self.presence_due = Some(next.max(now));
+                }
             }
             BoardCmd::Rename { conn_id, name } => {
                 let Some(p) = self.peers.get_mut(&conn_id) else {
@@ -415,6 +443,7 @@ impl BoardActor {
             name,
             color,
             presence: Presence::default(),
+            presence_dirty: false,
             tx,
             joined_seq: self.seq,
         };
@@ -550,6 +579,29 @@ impl BoardActor {
         }
     }
 
+    /// Send one `PeerPresenceBatch` with every dirty peer's latest presence. A peer that was
+    /// the only one to change doesn't get its own presence back; otherwise everyone gets the
+    /// same frame.
+    fn flush_presence(&mut self) {
+        self.presence_due = None;
+        self.presence_sent = Some(Instant::now());
+        let mut changed = Vec::new();
+        let mut only = None;
+        for (conn, p) in self.peers.iter_mut().filter(|(_, p)| p.presence_dirty) {
+            p.presence_dirty = false;
+            changed.push((p.client_id, p.presence.clone()));
+            only = Some(*conn);
+        }
+        if changed.is_empty() {
+            return;
+        }
+        let except = if changed.len() == 1 { only } else { None };
+        // Deterministic order (HashMap iteration isn't).
+        changed.sort_by_key(|(c, _)| *c);
+        let msg = encode(&ServerMsg::PeerPresenceBatch(changed));
+        self.broadcast(&msg, except);
+    }
+
     /// Send to all peers except `except`; peers with a full queue are dropped.
     fn broadcast(&mut self, msg: &Outbound, except: Option<u64>) {
         let dead: Vec<u64> = self
@@ -619,6 +671,7 @@ mod tests {
             d
         };
         let loaded = Loaded {
+            stale_snapshot: false,
             snapshot: Some((2, snap)),
             ops: vec![
                 (1, vec![pre.clone()]),
@@ -635,6 +688,7 @@ mod tests {
 
         let m = materialize(
             Loaded {
+                stale_snapshot: false,
                 snapshot: None,
                 ops: vec![
                     (1, vec![create(1)]),
@@ -653,6 +707,7 @@ mod tests {
         assert_eq!((m.seq, m.log_base), (0, 0));
         let m = materialize(
             Loaded {
+                stale_snapshot: false,
                 snapshot: Some((7, Document::new())),
                 ops: vec![],
             },

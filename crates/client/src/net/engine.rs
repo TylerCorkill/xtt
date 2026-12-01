@@ -322,6 +322,19 @@ impl SyncEngine {
             ServerMsg::PeerPresence { client_id, presence } => {
                 self.events.push(NetEvent::PeerPresence { client_id, presence })
             }
+            ServerMsg::PeerPresenceBatch(batch) => {
+                // The shared batch may carry our own entry; the app ignores unknown peers,
+                // but drop it here so it never counts as a change.
+                let me = self.client_id;
+                self.events.extend(
+                    batch
+                        .into_iter()
+                        .filter(|(c, _)| *c != me)
+                        .map(|(client_id, presence)| NetEvent::PeerPresence { client_id, presence }),
+                );
+            }
+            // decode_server_msg unwraps these.
+            ServerMsg::Compressed(_) => {}
             ServerMsg::PeerRenamed { client_id, name } => {
                 self.events.push(NetEvent::PeerRenamed { client_id, name })
             }
@@ -499,6 +512,28 @@ mod tests {
         srv(&mut e, ServerMsg::Ack { batch_id: *batch_id, seq: 4 }, 2.0);
         assert_eq!(e.pending_ops(), 0);
         assert_eq!(e.last_seq(), Some(4));
+    }
+
+    #[test]
+    fn presence_batches_and_compressed_frames() {
+        let mut e = SyncEngine::new("b", "n", 7, 3);
+        online(&mut e, 0.0, Sync::Snapshot(vec![]), 0);
+        e.take_events();
+        let at = |x: f32| Presence { cursor: Some([x, 0.0]), ..Default::default() };
+        // Our own entry (7) is dropped; the rest become one event each.
+        srv(&mut e, ServerMsg::PeerPresenceBatch(vec![(3, at(1.0)), (7, at(2.0)), (9, at(3.0))]), 1.0);
+        let ev = e.take_events();
+        assert_eq!(ev.len(), 2);
+        assert!(matches!(&ev[0], NetEvent::PeerPresence { client_id: 3, presence } if presence.cursor == Some([1.0, 0.0])));
+        assert!(matches!(&ev[1], NetEvent::PeerPresence { client_id: 9, .. }));
+
+        // A large frame arrives compressed and is unwrapped before handling.
+        let ops = some_ops(200);
+        let frame = xtt_protocol::encode_server_msg(&ServerMsg::RemoteOps { from: 3, seq: 5, ops: ops.clone() }).unwrap();
+        assert!(matches!(decode::<ServerMsg>(&frame).unwrap(), ServerMsg::Compressed(_)));
+        e.on_message(&frame, 2.0);
+        assert!(matches!(&e.take_events()[..], [NetEvent::RemoteOps(got)] if *got == ops));
+        assert_eq!(e.last_seq(), Some(5));
     }
 
     #[test]

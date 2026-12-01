@@ -293,7 +293,7 @@ pub fn encode(msg: &ClientMsg) -> Message {
 
 pub fn decode(m: &Message) -> Option<ServerMsg> {
     match m {
-        Message::Binary(b) => Some(xtt_protocol::decode(b).unwrap_or_else(|e| panic!("undecodable server frame: {e}"))),
+        Message::Binary(b) => Some(xtt_protocol::decode_server_msg(b).unwrap_or_else(|e| panic!("undecodable server frame: {e}"))),
         _ => None,
     }
 }
@@ -822,6 +822,16 @@ pub async fn seed_board(c: &mut Client, n: usize, mix: SeedMix, verbose: bool) {
         if let Op::Create { fields, .. } = &mut op {
             fields.retain(|f| !matches!(f, Field::Z(_)));
             fields.push(Field::Z(zs[i].clone()));
+            // The style fields every tool-made element carries (client `tools::Style::fields`),
+            // each with its own stamp, so snapshot sizes are realistic.
+            fields.extend([
+                Field::StrokeColor(xtt_doc::Color::BLACK),
+                Field::FillColor(xtt_doc::Color::TRANSPARENT),
+                Field::StrokeWidth(2.0),
+                Field::StrokeStyle(xtt_doc::StrokeStyle::Solid),
+                Field::Opacity(1.0),
+                Field::FontSize(20.0),
+            ]);
             match kind {
                 ElementKind::Freehand => fields.push(Field::Points(
                     (0..40).map(|k| Point { x: k as f32 * 2.5, y: (k as f32 * 0.4).sin() * 25.0 + 30.0 }).collect(),

@@ -517,12 +517,10 @@ async fn presence_and_rename_are_relayed() {
         ..Default::default()
     };
     a.send(&ClientMsg::Presence(p.clone())).await;
+    // Coalesced into the next presence tick, without A's own entry echoed to A.
     assert_eq!(
         b.recv().await,
-        ServerMsg::PeerPresence {
-            client_id: 1,
-            presence: p.clone()
-        }
+        ServerMsg::PeerPresenceBatch(vec![(1, p.clone())])
     );
     a.send(&ClientMsg::Rename("Ada".into())).await;
     assert_eq!(
@@ -639,7 +637,16 @@ async fn slow_consumer_is_dropped_without_stalling_others() {
     let (_slow, _) = join(&srv, "slow", 2, "Slow").await; // never reads again
     let _ = fast.recv().await; // PeerJoined(Slow)
 
-    let big = "x".repeat(19_000);
+    // Incompressible, so frames stay big on the wire and the slow peer's buffers fill.
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    let big: String = (0..19_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (b'!' + (x % 90) as u8) as char
+        })
+        .collect();
     let mut dropped = false;
     for i in 1..=3000u64 {
         let op = Op::Create {
@@ -675,5 +682,38 @@ async fn slow_consumer_is_dropped_without_stalling_others() {
             m => panic!("unexpected {m:?}"),
         }
     }
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn presence_is_coalesced_per_tick() {
+    let (_d, db) = temp_db();
+    let mut cfg = test_config(&db);
+    cfg.presence_tick = Duration::from_millis(200);
+    let srv = TestServer::start_with(cfg).await;
+    let (mut a, _) = join(&srv, "p", 1, "A").await;
+    let (mut b, _) = join(&srv, "p", 2, "B").await;
+    let (mut c, _) = join(&srv, "p", 3, "C").await;
+    let _ = (a.recv().await, a.recv().await, b.recv().await); // PeerJoined
+    let at = |x: f32| Presence {
+        cursor: Some([x, 0.0]),
+        ..Default::default()
+    };
+    // After a quiet spell an update goes out at once; A alone moved, so A gets nothing back.
+    a.send(&ClientMsg::Presence(at(0.0))).await;
+    let first = ServerMsg::PeerPresenceBatch(vec![(1, at(0.0))]);
+    assert_eq!(c.recv().await, first);
+    assert_eq!(b.recv().await, first);
+    // Within the next tick: one frame with only the latest presence of each peer that moved.
+    for i in 1..5 {
+        a.send(&ClientMsg::Presence(at(i as f32))).await;
+    }
+    b.send(&ClientMsg::Presence(at(100.0))).await;
+    let want = ServerMsg::PeerPresenceBatch(vec![(1, at(4.0)), (2, at(100.0))]);
+    assert_eq!(c.recv().await, want);
+    // Several changed, so all peers share the frame (each ignores its own entry).
+    assert_eq!(a.recv().await, want);
+    assert_eq!(b.recv().await, want);
+    c.expect_silence(Duration::from_millis(400)).await;
     srv.stop().await;
 }

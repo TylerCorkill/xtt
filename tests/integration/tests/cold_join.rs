@@ -9,12 +9,15 @@ use xtt_doc::Document;
 use xtt_integration_tests::*;
 use xtt_protocol::{ServerMsg, Sync};
 
+const SEEDER_ID: u64 = 0x19_79B9_7F4A_7C15;
+
 fn env(k: &str, d: u64) -> u64 {
     std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
 }
 
-/// One fresh join (no `last_seq`): returns Hello → Welcome latency and the snapshot size.
-async fn time_join(server: &TestServer, board: &str, client_id: u64) -> (Duration, usize) {
+/// One fresh join (no `last_seq`): returns Hello → Welcome latency, the snapshot's element
+/// count, and the Welcome frame's size on the wire and uncompressed.
+async fn time_join(server: &TestServer, board: &str, client_id: u64) -> (Duration, usize, (usize, usize)) {
     let mut ws = raw_connect(&server.ws_url(board)).await;
     let t = Instant::now();
     futures::SinkExt::send(&mut ws, encode(&hello(board, client_id, "cold-join", None))).await.unwrap();
@@ -24,13 +27,15 @@ async fn time_join(server: &TestServer, board: &str, client_id: u64) -> (Duratio
             .expect("no Welcome in 30s")
             .expect("socket closed before Welcome")
             .expect("ws error before Welcome");
-        if let Some(ServerMsg::Welcome { sync, .. }) = decode(&m) {
+        if let Some(msg @ ServerMsg::Welcome { .. }) = decode(&m) {
             let dt = t.elapsed();
+            let raw = xtt_protocol::encode(&msg).unwrap().len();
+            let ServerMsg::Welcome { sync, .. } = msg else { unreachable!() };
             let n = match sync {
                 Sync::Snapshot(els) => els.len(),
                 Sync::Delta(_) => panic!("fresh join (no last_seq) should get a Snapshot"),
             };
-            return (dt, n);
+            return (dt, n, (m.len(), raw));
         }
     }
 }
@@ -43,30 +48,37 @@ async fn cold_join_5k() {
     let board = unique_board("coldjoin");
     let t = Instant::now();
     {
-        let mut seeder = Client::join_with(server.ws_url(&board), &board, 0x5EED, None, Document::new()).await;
+        // A full-width id like a browser's (53 random bits): every stamp carries it, so a
+        // tiny id would understate the snapshot size.
+        let mut seeder = Client::join_with(server.ws_url(&board), &board, SEEDER_ID, None, Document::new()).await;
         seed_board(&mut seeder, n, SeedMix::Mixed, false).await;
     }
     let seed_time = t.elapsed();
 
     // Board actor still loaded (the seeder only just left): the common "open a link" case.
     let mut warm = Vec::new();
+    let mut welcome_bytes = (0, 0);
     for i in 0..runs {
-        let (dt, got) = time_join(&server, &board, 2000 + i).await;
+        let (dt, got, bytes) = time_join(&server, &board, 2000 + i).await;
         assert_eq!(got, n, "snapshot should hold every seeded element");
         warm.push(dt);
+        welcome_bytes = bytes;
     }
     warm.sort();
 
     // Server restarted: the board is loaded from SQLite on this join.
     server.restart().await;
-    let (cold, got) = time_join(&server, &board, 3000).await;
+    let (cold, got, _) = time_join(&server, &board, 3000).await;
     assert_eq!(got, n, "snapshot after restart should hold every seeded element");
 
     let ms = |d: Duration| format!("{:.1}ms", d.as_secs_f64() * 1e3);
     println!(
-        "COLD-JOIN elements={n} server={} seeded in {}\n  warm (actor loaded) runs={runs} p50={} max={}\n  cold (after restart, load from SQLite) {}",
+        "COLD-JOIN elements={n} server={} seeded in {} welcome={}B on the wire ({:.1}B/element), {}B uncompressed\n  warm (actor loaded) runs={runs} p50={} max={}\n  cold (after restart, load from SQLite) {}",
         if RELEASE { "release" } else { "debug" },
         ms(seed_time),
+        welcome_bytes.0,
+        welcome_bytes.0 as f64 / n as f64,
+        welcome_bytes.1,
         ms(percentile(&warm, 0.5)),
         ms(percentile(&warm, 1.0)),
         ms(cold),
