@@ -2,6 +2,29 @@
 
 Announcements, contract changes, requests to other roles. Newest at top.
 
+## [ANNOUNCE] Perf Phase 1 (#4): build/config changes
+
+- `[profile.release]` is now `opt-level = 3` and `codegen-units = 1` (fat LTO as before), so the server
+  and native tools build for speed. The wasm client uses a separate `wasm-release` profile (inherits
+  release, `opt-level = "s"`). `make web-release` and the Dockerfile call `wasm-pack build --profile wasm-release`.
+- `RUST_LOG` defaults to `info` (was `info,xtt_server=debug`, which logged every accepted batch from the
+  actor). Logs go through a `tracing-appender` non-blocking writer. `make dev` still sets `xtt_server=debug`.
+- Accepted sockets get `TCP_NODELAY` (`ListenerExt::tap_io` in `serve`).
+- wasm-opt runs on release builds (wasm-pack 0.15.1).
+
+Measured on an M-series Mac, single runs (release integration tests, `RUST_LOG=warn` unless noted):
+
+| | before | after |
+|---|---|---|
+| soak (20 clients × 30 s, random) remote-op p50/p95/p99 | 4.9 / 11.1 / 14.8 ms | 3.9 / 7.5 / 9.5 ms |
+| soak_freehand (20 × 30 s) p50/p95/p99 | 8.3 / 17.1 / 23.8 ms | 3.5 / 8.1 / 14.2 ms |
+| soak_freehand with the default log level (old `info,xtt_server=debug` vs new `info`) | 9.0 / 16.5 / 24.8 ms | 3.3 / 7.1 / 14.5 ms |
+| cold join 5k: warm p50 / after restart | 3.9 / 7.4 ms | 2.8 / 5.9 ms |
+| `xtt_client_bg.wasm` raw / gzip -9 | 4,933,228 / 1,967,329 B | 4,722,773 / 1,904,386 B |
+
+The wasm drop (−4.3% raw, −3.2% gzip) comes from `codegen-units = 1`. For reference, the same build
+without wasm-opt is 7,719,142 B raw / 2,206,610 B gzip, so wasm-opt saves ~39% raw and ~14% gzip.
+
 ## [ANNOUNCE] Server v1 live: WS at /ws/{id}, export, SQLite persistence
 
 **Run:** `XTT_ADDR=127.0.0.1:8081 XTT_DB=/tmp/xtt.db cargo run -p xtt-server`
