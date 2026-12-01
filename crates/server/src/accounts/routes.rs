@@ -17,7 +17,8 @@ pub fn router(config: &Config) -> Router<AppState> {
         .route("/api/me", get(me))
         .route("/api/auth/config", get(auth_config))
         .route("/auth/logout", post(logout))
-        .merge(super::oauth::router());
+        .merge(super::oauth::router())
+        .merge(super::totp::router());
     if config.dev_login {
         r = r.route("/auth/dev", post(dev_login));
     }
@@ -32,8 +33,13 @@ fn internal(e: sqlx::Error) -> Response {
 /// `GET /api/me`: the signed-in user, linked and enabled providers, TOTP state. 401 if
 /// not signed in.
 async fn me(State(state): State<AppState>, RequireUser(s): RequireUser) -> Response {
-    let providers = match db::identities(state.store().pool(), s.user.id).await {
+    let pool = state.store().pool();
+    let providers = match db::identities(pool, s.user.id).await {
         Ok(p) => p,
+        Err(e) => return internal(e),
+    };
+    let totp = match db::totp_enabled(pool, s.user.id).await {
+        Ok(t) => t,
         Err(e) => return internal(e),
     };
     let cfg = state.config();
@@ -42,8 +48,7 @@ async fn me(State(state): State<AppState>, RequireUser(s): RequireUser) -> Respo
         "providers": providers,
         "enabled_providers": cfg.enabled_providers(),
         "allow_signup": cfg.allow_signup,
-        // TOTP arrives in a later phase.
-        "totp": false,
+        "totp": totp,
     }))
     .into_response()
 }
@@ -80,7 +85,8 @@ struct DevLogin {
 const MAX_NAME_CHARS: usize = 64;
 
 /// `POST /auth/dev {name}` (only with `XTT_DEV_LOGIN`): sign in as `name`, creating the
-/// user on first use unless account creation is disabled.
+/// user on first use unless account creation is disabled. 204 when signed in; 200
+/// `{mfa_required: true}` when the user has TOTP on and the session waits on `/auth/2fa`.
 async fn dev_login(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -119,9 +125,21 @@ async fn dev_login(
     if let Err(e) = session::revoke(&state, &headers).await {
         return internal(e);
     }
-    let cookie = match session::issue(&state, user_id, false).await {
+    let mfa = match db::totp_enabled(pool, user_id).await {
+        Ok(m) => m,
+        Err(e) => return internal(e),
+    };
+    let cookie = match session::issue(&state, user_id, mfa).await {
         Ok(c) => c,
         Err(e) => return internal(e),
     };
-    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+    if mfa {
+        (
+            [(header::SET_COOKIE, cookie)],
+            Json(json!({ "mfa_required": true })),
+        )
+            .into_response()
+    } else {
+        (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+    }
 }

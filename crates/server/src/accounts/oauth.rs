@@ -134,7 +134,7 @@ async fn start(
     let link = match q.intent.as_deref() {
         None | Some("login") => None,
         Some("link") => match user {
-            Some(u) if !u.mfa_pending => Some(URL_SAFE_NO_PAD.encode(u.token_hash)),
+            Some(u) => Some(URL_SAFE_NO_PAD.encode(u.token_hash)),
             _ => return fail(true, "not_signed_in"),
         },
         Some(_) => return (StatusCode::BAD_REQUEST, "bad intent").into_response(),
@@ -328,8 +328,8 @@ async fn sign_in(
         Ok(c) => c,
         Err(e) => return internal("oauth sign-in", e),
     };
-    // With TOTP on, this is only the first factor: the session stays `mfa_pending` until the
-    // code is entered at `/login#2fa` (#23).
+    // With TOTP on, this is only the first factor: the session stays `mfa_pending` until a
+    // code is posted to `/auth/2fa` from `/login#2fa`.
     let to = if mfa { "/login#2fa" } else { next };
     let mut r = Redirect::to(to).into_response();
     r.headers_mut().append(header::SET_COOKIE, cookie);

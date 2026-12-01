@@ -71,7 +71,7 @@ pub async fn upgrade(
     if !valid_board_id(&board_id) {
         return (StatusCode::BAD_REQUEST, "invalid board id").into_response();
     }
-    let account = session.filter(|s| !s.mfa_pending).map(|s| Account {
+    let account = session.map(|s| Account {
         id: s.user.id,
         name: s.user.display_name,
     });

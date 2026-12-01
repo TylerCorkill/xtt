@@ -188,9 +188,136 @@ pub async fn unlink_identity(
 }
 
 /// Whether signing in as this user needs a TOTP code after the first factor.
-// TODO(#23): read the user's TOTP enrollment once it exists.
-pub async fn totp_enabled(_pool: &SqlitePool, _user_id: i64) -> sqlx::Result<bool> {
-    Ok(false)
+pub async fn totp_enabled(pool: &SqlitePool, user_id: i64) -> sqlx::Result<bool> {
+    Ok(totp(pool, user_id).await?.is_some_and(|t| t.enabled))
+}
+
+/// A user's TOTP row: set up (`enabled == false`) or on.
+#[derive(Clone, Debug)]
+pub struct TotpRow {
+    pub secret_enc: Vec<u8>,
+    pub enabled: bool,
+    pub last_step: i64,
+}
+
+pub async fn totp(pool: &SqlitePool, user_id: i64) -> sqlx::Result<Option<TotpRow>> {
+    sqlx::query("SELECT secret_enc, enabled, last_step FROM totp WHERE user_id = ?")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?
+        .map(|r| {
+            Ok(TotpRow {
+                secret_enc: r.try_get(0)?,
+                enabled: r.try_get::<i64, _>(1)? != 0,
+                last_step: r.try_get(2)?,
+            })
+        })
+        .transpose()
+}
+
+/// Store a new, not yet enabled secret, replacing an earlier unfinished setup. False (and
+/// nothing changed) if TOTP is already on.
+pub async fn set_pending_totp(
+    pool: &SqlitePool,
+    user_id: i64,
+    secret_enc: &[u8],
+) -> sqlx::Result<bool> {
+    let n = sqlx::query(
+        "INSERT INTO totp (user_id, secret_enc, enabled, last_step) VALUES (?, ?, 0, 0)
+         ON CONFLICT (user_id) DO UPDATE SET secret_enc = excluded.secret_enc, last_step = 0
+         WHERE totp.enabled = 0",
+    )
+    .bind(user_id)
+    .bind(secret_enc)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// Record `step` as used if it's later than the last one. False means it was already used
+/// (or is older), so the code must be refused.
+pub async fn claim_totp_step(pool: &SqlitePool, user_id: i64, step: i64) -> sqlx::Result<bool> {
+    let n = sqlx::query(
+        "UPDATE totp SET last_step = ? WHERE user_id = ? AND enabled = 1 AND last_step < ?",
+    )
+    .bind(step)
+    .bind(user_id)
+    .bind(step)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// Turn on a set-up TOTP with its first code's `step`, replacing any recovery codes with
+/// `recovery_hashes`. False if it wasn't pending or `step` was already used.
+pub async fn enable_totp(
+    pool: &SqlitePool,
+    user_id: i64,
+    step: i64,
+    recovery_hashes: &[[u8; 32]],
+) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let n = sqlx::query(
+        "UPDATE totp SET enabled = 1, last_step = ?
+         WHERE user_id = ? AND enabled = 0 AND last_step < ?",
+    )
+    .bind(step)
+    .bind(user_id)
+    .bind(step)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if n != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query("DELETE FROM recovery_codes WHERE user_id = ?")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    for h in recovery_hashes {
+        sqlx::query("INSERT INTO recovery_codes (user_id, code_hash) VALUES (?, ?)")
+            .bind(user_id)
+            .bind(&h[..])
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Mark an unused recovery code used; false if the user has no such unused code.
+pub async fn use_recovery_code(
+    pool: &SqlitePool,
+    user_id: i64,
+    code_hash: &[u8; 32],
+    now: i64,
+) -> sqlx::Result<bool> {
+    let n = sqlx::query(
+        "UPDATE recovery_codes SET used_at = ?
+         WHERE user_id = ? AND code_hash = ? AND used_at IS NULL",
+    )
+    .bind(now)
+    .bind(user_id)
+    .bind(&code_hash[..])
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// Remove the user's TOTP and recovery codes.
+pub async fn disable_totp(pool: &SqlitePool, user_id: i64) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    for q in [
+        "DELETE FROM totp WHERE user_id = ?",
+        "DELETE FROM recovery_codes WHERE user_id = ?",
+    ] {
+        sqlx::query(q).bind(user_id).execute(&mut *tx).await?;
+    }
+    tx.commit().await
 }
 
 pub async fn identities(pool: &SqlitePool, user_id: i64) -> sqlx::Result<Vec<Identity>> {

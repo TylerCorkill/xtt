@@ -5,6 +5,10 @@
 //! last activity: each request that finds `last_seen` at least `TOUCH_EVERY` old moves
 //! `last_seen` and `expires_at` forward. The DB is authoritative for expiry, so the cookie
 //! itself is given a long `Max-Age` and never needs re-sending to slide.
+//!
+//! A session issued to a user with TOTP on starts `mfa_pending`: it lasts `PENDING_TTL`,
+//! doesn't slide, and counts as signed out everywhere except `POST /auth/2fa`, which swaps
+//! it for a full session (`upgrade`).
 
 use super::db::{self, User};
 use crate::AppState;
@@ -19,6 +23,8 @@ use sha2::{Digest, Sha256};
 pub const COOKIE: &str = "xtt_session";
 /// Sliding session lifetime: 30 days.
 pub const TTL: i64 = 30 * 24 * 3600;
+/// An `mfa_pending` session's lifetime: time to fetch the phone, not to come back tomorrow.
+pub const PENDING_TTL: i64 = 10 * 60;
 /// `last_seen` is written at most this often per session.
 pub const TOUCH_EVERY: i64 = 60;
 /// Browsers cap cookie lifetimes at 400 days; the DB expiry is what actually applies.
@@ -123,11 +129,19 @@ pub async fn issue(state: &AppState, user_id: i64, mfa_pending: bool) -> sqlx::R
     let pool = state.store().pool();
     let now = now_secs();
     let token = Token::generate();
-    db::insert_session(pool, &token.hash(), user_id, mfa_pending, now, now + TTL).await?;
+    let ttl = if mfa_pending { PENDING_TTL } else { TTL };
+    db::insert_session(pool, &token.hash(), user_id, mfa_pending, now, now + ttl).await?;
     if let Err(e) = db::delete_expired_sessions(pool, now).await {
         tracing::warn!(error = %e, "expired session cleanup failed");
     }
     Ok(set_cookie(&token, state.config().secure_cookies()))
+}
+
+/// Replace a pending session with a full one (a new token, so whoever saw the pending
+/// cookie doesn't get the signed-in one); returns the `Set-Cookie` value.
+pub async fn upgrade(state: &AppState, pending: &SessionUser) -> sqlx::Result<HeaderValue> {
+    db::delete_session(state.store().pool(), &pending.token_hash).await?;
+    issue(state, pending.user.id, false).await
 }
 
 /// Delete the request's session, if it has one.
@@ -154,8 +168,10 @@ pub async fn current(state: &AppState, headers: &HeaderMap) -> sqlx::Result<Opti
             db::delete_session(pool, &hash).await?;
             return Ok(None);
         }
-        Liveness::Live { touch: true } => db::touch_session(pool, &hash, now, now + TTL).await?,
-        Liveness::Live { touch: false } => {}
+        Liveness::Live { touch: true } if !row.mfa_pending => {
+            db::touch_session(pool, &hash, now, now + TTL).await?
+        }
+        Liveness::Live { .. } => {}
     }
     Ok(Some(SessionUser {
         user: row.user,
@@ -169,7 +185,7 @@ fn db_error(e: sqlx::Error) -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
 
-/// The session's user, if any (including one still waiting on TOTP).
+/// The fully signed-in user, if any. A session still waiting on TOTP counts as signed out.
 pub struct MaybeUser(pub Option<SessionUser>);
 
 impl FromRequestParts<AppState> for MaybeUser {
@@ -178,7 +194,7 @@ impl FromRequestParts<AppState> for MaybeUser {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
         current(state, &parts.headers)
             .await
-            .map(MaybeUser)
+            .map(|s| MaybeUser(s.filter(|s| !s.mfa_pending)))
             .map_err(db_error)
     }
 }
