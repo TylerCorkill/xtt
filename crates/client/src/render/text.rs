@@ -10,7 +10,8 @@
 //! vertices) is skipped for content layers when neither the content nor the camera changed,
 //! and for the overlay when its items didn't change either.
 //!
-//! Font: Inter Regular (SIL Open Font License 1.1), embedded from crates/client/assets/.
+//! Font: a Latin subset of Inter Regular (SIL Open Font License 1.1), embedded from
+//! crates/client/assets/ (see its README for the ranges and how to regenerate it).
 
 use super::frame::{Align, Layer, TextItem, TextSink};
 use super::paths::Fx;

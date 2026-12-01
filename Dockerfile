@@ -8,7 +8,10 @@ WORKDIR /src
 
 COPY rust-toolchain.toml .
 # wasm-pack fetches matching wasm-bindgen / wasm-opt itself during the build.
-RUN rustup toolchain install \
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends brotli \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup toolchain install \
  && cargo install wasm-pack --version 0.15.1 --locked
 
 COPY . .
@@ -16,6 +19,7 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     wasm-pack build crates/client --profile wasm-release --target web --out-dir ../../web/pkg --no-typescript \
+ && scripts/dist-web.sh web /src/dist \
  && cargo build --release --locked -p xtt-server \
  && cp target/release/xtt-server /usr/local/bin/xtt-server
 
@@ -27,7 +31,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build /usr/local/bin/xtt-server /usr/local/bin/xtt-server
-COPY --from=build /src/web /app/web
+COPY --from=build /src/dist /app/web
 
 ENV XTT_ADDR=0.0.0.0:8080 \
     XTT_DB=/data/xtt.db \
