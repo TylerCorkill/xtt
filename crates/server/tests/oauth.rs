@@ -514,6 +514,69 @@ async fn link_refuses_an_identity_owned_by_another_user() {
 }
 
 #[tokio::test]
+async fn link_from_the_account_page_returns_there() {
+    let (_d, db) = temp_db();
+    let (mock, maddr) = start_mock().await;
+    let srv = TestServer::start_with(config(&db, maddr)).await;
+    let ann = dev_login(&srv, "Ann").await;
+    let s = begin(&srv, Some(&ann), "intent=link&next=/account").await;
+    grant(&mock, "c1", &s, "g-ann", None);
+    let r = callback(&srv, &s.flow_cookie, "c1", &s.state).await;
+    assert_eq!(r.location.as_deref(), Some("/account"));
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn totp_users_go_to_the_code_step_keeping_next() {
+    let (_d, db) = temp_db();
+    let (mock, maddr) = start_mock().await;
+    let srv = TestServer::start_with(config(&db, maddr)).await;
+    let session = google_login(&srv, &mock, "g-ann", "c1").await;
+
+    let setup = req(&srv, "POST", "/api/me/totp/setup", Some(&session), None).await;
+    assert_eq!(setup.status, 200, "{}", setup.body);
+    let v: Value = serde_json::from_str(&setup.body).unwrap();
+    let secret = totp_rs::Secret::try_from_base32(v["secret"].as_str().unwrap())
+        .unwrap()
+        .to_vec();
+    let step = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 30;
+    let body = format!(
+        r#"{{"code":"{}"}}"#,
+        xtt_server::accounts::totp::code_at(&secret, step)
+    );
+    let enabled = req(
+        &srv,
+        "POST",
+        "/api/me/totp/enable",
+        Some(&session),
+        Some(("application/json", &body)),
+    )
+    .await;
+    assert_eq!(enabled.status, 200, "{}", enabled.body);
+
+    for (i, (next, to)) in [
+        ("next=/b/abc", "/login?next=/b/abc#2fa"),
+        ("next=/i/tok", "/login?next=/i/tok#2fa"),
+        ("", "/login#2fa"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = begin(&srv, None, next).await;
+        let code = format!("c{}", i + 2);
+        grant(&mock, &code, &s, "g-ann", None);
+        let r = callback(&srv, &s.flow_cookie, &code, &s.state).await;
+        assert_eq!(r.location.as_deref(), Some(to));
+        assert!(r.session().is_some(), "a pending session is issued");
+    }
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn unlink_keeps_at_least_one_identity() {
     let (_d, db) = temp_db();
     let (mock, maddr) = start_mock().await;

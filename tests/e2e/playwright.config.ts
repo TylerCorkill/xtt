@@ -2,7 +2,8 @@
 // `cargo build -p xtt-server` first — or just `make e2e` from the repo root.
 //
 // Env:
-//   XTT_E2E_URL   use an already-running server (e.g. http://127.0.0.1:8085) instead of spawning one
+//   XTT_E2E_URL   use an already-running server (e.g. http://127.0.0.1:8085) instead of spawning one;
+//                 accounts.spec.ts needs it started with XTT_DEV_LOGIN=1 (and XTT_SECRET_KEY)
 //   XTT_E2E_PORT  port for the spawned server (default 8086)
 //   XTT_SERVER_BIN path to the server binary (default ../../target/debug/xtt-server)
 import { defineConfig, devices } from '@playwright/test';
@@ -41,6 +42,9 @@ export default defineConfig({
           XTT_DB: path.join(dbDir, 'xtt.db'),
           XTT_WEB_DIR: path.join(root, 'web'),
           RUST_LOG: 'warn',
+          // accounts.spec.ts signs in with `POST /auth/dev`, which needs a secret key.
+          XTT_DEV_LOGIN: '1',
+          XTT_SECRET_KEY: Buffer.alloc(32, 7).toString('base64'),
         },
         url: `${baseURL}/healthz`,
         reuseExistingServer: !process.env.CI,

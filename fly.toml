@@ -23,8 +23,19 @@ primary_region = "iad"
   # Flip it without editing this file: `fly secrets set XTT_ALLOW_SIGNUP=0`
   # (a secret overrides this value; `fly secrets unset XTT_ALLOW_SIGNUP` reverts).
   XTT_ALLOW_SIGNUP = "1"
-  # XTT_SECRET_KEY is a secret, needed once a sign-in provider is on:
+  # Sign-in secrets: set with `fly secrets set` (each restarts the machine), never here.
+  # XTT_SECRET_KEY is needed once any provider is on. Keep it stable: changing it signs
+  # in-flight OAuth flows out and makes stored TOTP secrets unreadable.
   #   fly secrets set XTT_SECRET_KEY=$(openssl rand -base64 32)
+  # Each provider is on only when all of its values are set:
+  #   fly secrets set XTT_GITHUB_CLIENT_ID=… XTT_GITHUB_CLIENT_SECRET=…
+  #   fly secrets set XTT_GOOGLE_CLIENT_ID=… XTT_GOOGLE_CLIENT_SECRET=…
+  #   fly secrets set XTT_APPLE_CLIENT_ID=<services id> XTT_APPLE_TEAM_ID=… XTT_APPLE_KEY_ID=…
+  # Apple's key is a file: put the .p8 on the volume (e.g. `fly ssh sftp shell`, then
+  # `put AuthKey_XXXX.p8 /data/apple.p8`) and `fly secrets set XTT_APPLE_KEY_PATH=/data/apple.p8`.
+  # Redirect URIs to register with each provider: https://xtt.me/auth/{github,google,apple}/callback
+  # (XTT_AUTH_BASE_URL defaults to XTT_PUBLIC_ORIGIN). Never set XTT_DEV_LOGIN here: the
+  # server refuses to start with it on an https origin.
 
 [mounts]
   source = "xtt_data"

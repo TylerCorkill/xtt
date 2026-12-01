@@ -138,6 +138,24 @@
     <button type="button" class="btn btn--primary share-btn" data-action="share" aria-haspopup="dialog" title="Share board">
       <svg class="icon"><use href="#i-share"/></svg><span class="btn-label">Share</span>
     </button>
+    <!-- Account chip (web/account.js): "Sign in" when signed out, else an avatar menu -->
+    <div id="account" class="account" data-state="unknown">
+      <a id="account-signin" class="btn island--pill account-signin" href="/login" hidden>Sign in</a>
+      <button type="button" id="account-btn" class="avatar account-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu" hidden>
+        <span class="avatar-initials" id="account-initials">?</span>
+      </button>
+      <div id="account-menu" class="menu island account-menu" role="menu" aria-label="Account" hidden>
+        <div class="account-menu-head" role="presentation">
+          <span id="account-name" class="account-name"></span>
+          <span id="account-email" class="account-email"></span>
+        </div>
+        <div class="menu-sep" role="separator"></div>
+        <a role="menuitem" href="/account#boards" data-account-item="boards"><span>My boards</span></a>
+        <a role="menuitem" href="/account" data-account-item="account"><span>Account</span></a>
+        <div class="menu-sep" role="separator"></div>
+        <button type="button" role="menuitem" data-account-item="sign-out"><span>Sign out</span></button>
+      </div>
+    </div>
   </div>
   <template id="tpl-avatar">
     <li class="avatar-item" data-client-id=""><button type="button" class="avatar" data-slot="button" title="" aria-label=""><span class="avatar-initials" data-slot="initials"></span></button></li>
@@ -629,6 +647,7 @@
   };
 })();
 </script>
+<script src="/auth.js" defer></script>
 <script src="/account.js" defer></script>
 <script type="module">
   import init from '/pkg/xtt_client.js';

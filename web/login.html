@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>Sign in — xtt</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script>
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem('xtt:theme'); } catch (e) {}
+    if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+  })();
+</script>
+</head>
+<!-- Served at /login?next=<path>. Steps (one <section> shown at a time, body[data-step]):
+     providers → the sign-in buttons from /api/auth/config; 2fa (#2fa) → the TOTP or
+     recovery code for an mfa_pending session; done → already signed in. -->
+<body class="page auth-page" data-step="loading">
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M5 16c2-6 4-9 6-9s1 7 3 7 3-5 5-7" stroke-width="2.4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z" stroke-linejoin="round"/><path d="M9 12l2 2 4-4"/></symbol>
+  </defs>
+</svg>
+<main class="auth-card">
+  <a class="auth-brand" href="/"><svg class="icon"><use href="#i-logo"/></svg><span>xtt</span></a>
+
+  <section id="login-providers" class="auth-step" aria-labelledby="login-title" hidden>
+    <h1 id="login-title">Sign in</h1>
+    <p class="auth-sub">Sign in to keep boards private and invite people to them. You don’t need an account to draw on a public board.</p>
+    <p id="login-error" class="auth-error" role="alert" hidden></p>
+    <div id="login-buttons" class="auth-buttons">
+      <a class="btn auth-provider" data-provider="github" href="/auth/github/start" hidden>Continue with GitHub</a>
+      <a class="btn auth-provider" data-provider="google" href="/auth/google/start" hidden>Continue with Google</a>
+      <a class="btn auth-provider" data-provider="apple" href="/auth/apple/start" hidden>Continue with Apple</a>
+    </div>
+    <!-- XTT_DEV_LOGIN only: sign in as any name (tests and local development). -->
+    <form id="login-dev" class="auth-dev" data-provider="dev" hidden>
+      <label for="login-dev-name">Dev sign-in <span class="auth-hint">(testing only: no password)</span></label>
+      <div class="field-row">
+        <input id="login-dev-name" class="input" type="text" maxlength="64" autocomplete="username" required>
+        <button type="submit" class="btn btn--primary">Sign in</button>
+      </div>
+    </form>
+    <p id="login-none" class="auth-sub" hidden>Sign-in isn’t set up on this server.</p>
+  </section>
+
+  <section id="login-2fa" class="auth-step" aria-labelledby="login-2fa-title" hidden>
+    <svg class="icon auth-icon"><use href="#i-shield"/></svg>
+    <h1 id="login-2fa-title">Enter your code</h1>
+    <p class="auth-sub">Open your authenticator app and enter the 6-digit code for xtt. Lost your device? Enter one of your recovery codes instead.</p>
+    <p id="login-2fa-error" class="auth-error" role="alert" hidden></p>
+    <form id="login-2fa-form">
+      <label for="login-2fa-code" class="sr-only">Code or recovery code</label>
+      <div class="field-row">
+        <input id="login-2fa-code" class="input auth-code" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="40" required placeholder="123456">
+        <button type="submit" class="btn btn--primary">Verify</button>
+      </div>
+    </form>
+    <p class="auth-foot"><button type="button" id="login-2fa-cancel" class="link-btn">Sign in with a different account</button></p>
+  </section>
+
+  <section id="login-done" class="auth-step" aria-labelledby="login-done-title" hidden>
+    <h1 id="login-done-title">You’re signed in</h1>
+    <p class="auth-sub">Signed in as <strong id="login-done-name"></strong>.</p>
+    <div class="auth-buttons">
+      <a id="login-done-continue" class="btn btn--primary" href="/">Continue</a>
+      <a class="btn" href="/account">Account settings</a>
+      <button type="button" id="login-done-signout" class="btn">Sign out</button>
+    </div>
+  </section>
+</main>
+<script src="/auth.js"></script>
+<script src="/login.js"></script>
+</body>
+</html>

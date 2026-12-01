@@ -1,13 +1,88 @@
-/* Board management in #share-dialog (owner only): visibility, invite links, members,
- * delete. Plain JS over the JSON API in crates/server/src/accounts/boards.rs; it never
- * touches canvas state, so it stays out of the wasm client. Non-owners see the dialog
- * unchanged apart from the description line. */
+/* Board page account UI: the top-right account chip, and board management in
+ * #share-dialog (owner only): visibility, invite links, members, delete. Plain JS over the
+ * JSON API in crates/server/src/accounts/ (helpers in web/auth.js); it never touches canvas
+ * state, so it stays out of the wasm client. Non-owners see the share dialog unchanged
+ * apart from the description line. */
+
+/* ---- Account chip: "Sign in" when signed out, else an avatar menu ---- */
+(function () {
+  'use strict';
+  var A = window.xttAuth;
+  var $ = function (id) { return document.getElementById(id); };
+  var root = $('account'), btn = $('account-btn'), menu = $('account-menu');
+  if (!root || !A) return;
+
+  function items() { return Array.prototype.slice.call(menu.querySelectorAll('[role=menuitem]')); }
+
+  function setOpen(open, focusFirst) {
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    if (open && focusFirst) items()[0].focus();
+  }
+
+  function render(user) {
+    root.dataset.state = user ? 'signed-in' : 'signed-out';
+    $('account-signin').hidden = !!user;
+    btn.hidden = !user;
+    if (!user) { setOpen(false); return; }
+    $('account-initials').textContent = A.initials(user.display_name);
+    $('account-name').textContent = user.display_name;
+    $('account-email').textContent = user.email || '';
+    $('account-email').hidden = !user.email;
+    btn.title = user.display_name + ' — account';
+    btn.setAttribute('aria-label', 'Account: ' + user.display_name);
+  }
+
+  /* Sign-in comes back to this board. */
+  var signin = $('account-signin');
+  if (/^\/b\/[^/]+$/.test(location.pathname)) {
+    signin.href = '/login?next=' + encodeURIComponent(location.pathname);
+  }
+
+  A.api('GET', '/api/auth/config').then(function (res) {
+    render(res.ok && res.data ? res.data.user : null);
+  }, function () { render(null); });
+
+  btn.addEventListener('click', function (e) {
+    setOpen(menu.hidden, e.detail === 0 /* keyboard */);
+  });
+  document.addEventListener('pointerdown', function (e) {
+    if (!menu.hidden && !root.contains(e.target)) setOpen(false);
+  }, true);
+
+  /* Arrow keys move between items; Escape closes. Keys stay out of the canvas shortcuts. */
+  root.addEventListener('keydown', function (e) {
+    if (menu.hidden) {
+      if (e.target === btn && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault(); e.stopPropagation(); setOpen(true, true);
+      }
+      return;
+    }
+    if (e.key === 'Escape') { setOpen(false); btn.focus(); e.preventDefault(); e.stopPropagation(); return; }
+    if (e.key === 'Tab') { setOpen(false); return; }
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].indexOf(e.key) < 0) return;
+    var bs = items(), i = bs.indexOf(document.activeElement);
+    var n = e.key === 'Home' ? 0 : e.key === 'End' ? bs.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + bs.length) % bs.length;
+    bs[n].focus(); e.preventDefault(); e.stopPropagation();
+  });
+
+  menu.querySelector('[data-account-item="sign-out"]').addEventListener('click', function () {
+    setOpen(false);
+    /* Reload: the board's access (and this tab's socket) depends on who is signed in. */
+    A.signOut().then(function () { location.reload(); }, function () {
+      if (window.xtt && window.xtt.toast) window.xtt.toast('Couldn’t sign out. Try again.', 'error');
+    });
+  });
+})();
+
+/* ---- Share dialog: owner controls ---- */
 (function () {
   'use strict';
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var dialog = $('#share-dialog');
   var owner = $('#share-owner');
-  if (!dialog || !owner) return;
+  if (!dialog || !owner || !window.xttAuth) return;
+  var api = window.xttAuth.api;
 
   var DESC_PUBLIC = 'Anyone with the link can view and edit. Changes sync live.';
   var DESC_PRIVATE = 'Only the owner and members can open this board. Changes sync live.';
@@ -17,22 +92,6 @@
   function boardId() {
     var m = /^\/b\/([^/]+)$/.exec(location.pathname);
     return m ? decodeURIComponent(m[1]) : null;
-  }
-
-  /* fetch → {ok, status, data}. Same-origin requests carry the session cookie, and
-   * non-GET ones an Origin header, which the server's CSRF check requires. */
-  function api(method, path, body) {
-    var init = { method: method, credentials: 'same-origin', headers: { 'Accept': 'application/json' } };
-    if (body !== undefined) {
-      init.headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(body);
-    }
-    return fetch(path, init).then(function (r) {
-      if (r.status === 204) return { ok: true, status: 204, data: null };
-      return r.json().catch(function () { return null; }).then(function (d) {
-        return { ok: r.ok, status: r.status, data: d };
-      });
-    });
   }
 
   function failed(what, res) {

@@ -18,6 +18,14 @@ fn web_dir() -> tempfile::TempDir {
     std::fs::write(p.join("index.html.br"), "BR-INDEX").unwrap();
     std::fs::write(p.join("index.html.gz"), "GZ-INDEX").unwrap();
     std::fs::write(p.join("style.css"), "body{}").unwrap();
+    for page in ["login", "account", "invite"] {
+        std::fs::write(
+            p.join(format!("{page}.html")),
+            format!("<html>{page}</html>"),
+        )
+        .unwrap();
+    }
+    std::fs::write(p.join("login.html.br"), "BR-LOGIN").unwrap();
     std::fs::write(pkg.join("xtt_client_bg.wasm"), "\0asm").unwrap();
     std::fs::write(pkg.join("xtt_client_bg.wasm.br"), "BR-WASM").unwrap();
     dir
@@ -97,6 +105,26 @@ async fn precompressed_variants_follow_accept_encoding() {
     // No .gz sibling: falls back to identity.
     let r = get(&srv, "/style.css", Some("gzip, br")).await;
     assert_eq!((r.body.as_str(), r.header("content-encoding")), ("body{}", None));
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn account_pages_have_their_own_routes() {
+    let (_d, db) = temp_db();
+    let web = web_dir();
+    let srv = start(web.path(), &db).await;
+    for (path, body) in [
+        ("/login", "<html>login</html>"),
+        ("/login?next=/b/x", "<html>login</html>"),
+        ("/account", "<html>account</html>"),
+        ("/i/sometoken", "<html>invite</html>"),
+    ] {
+        let r = get(&srv, path, None).await;
+        assert_eq!((r.status, r.body.as_str()), (200, body), "{path}");
+        assert_eq!(r.header("cache-control"), Some("no-cache"), "{path}");
+    }
+    let r = get(&srv, "/login", Some("br")).await;
+    assert_eq!(r.body, "BR-LOGIN");
     srv.stop().await;
 }
 

@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub fn router(config: &Config) -> Router<AppState> {
     let mut r = Router::new()
@@ -54,13 +54,24 @@ async fn me(State(state): State<AppState>, RequireUser(s): RequireUser) -> Respo
     .into_response()
 }
 
-/// `GET /api/auth/config`: what the sign-in UI should offer, for signed-out visitors too.
-async fn auth_config(State(state): State<AppState>) -> Json<Value> {
+/// `GET /api/auth/config`: what the sign-in UI should offer, and who is signed in. Always
+/// 200, so pages can ask without logging a 401: `user` is null when signed out, and while
+/// a session waits on its second factor, `mfa_pending` is true and `user` is null.
+async fn auth_config(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let session = match session::current(&state, &headers).await {
+        Ok(s) => s,
+        Err(e) => return internal(e),
+    };
+    let mfa_pending = session.as_ref().is_some_and(|s| s.mfa_pending);
+    let user = session.filter(|s| !s.mfa_pending).map(|s| s.user);
     let cfg = state.config();
     Json(json!({
         "enabled_providers": cfg.enabled_providers(),
         "allow_signup": cfg.allow_signup,
+        "user": user,
+        "mfa_pending": mfa_pending,
     }))
+    .into_response()
 }
 
 /// `POST /auth/logout`: delete the session and clear the cookie. Always 204.
