@@ -50,6 +50,8 @@ struct Inner {
     store: Store,
     shutdown: watch::Sender<bool>,
     next_conn: AtomicU64,
+    /// Wrong TOTP codes per session (`accounts::totp`).
+    mfa_failures: ratelimit::KeyedLimiter<[u8; 32]>,
 }
 
 impl AppState {
@@ -64,6 +66,9 @@ impl AppState {
     }
     pub(crate) fn next_conn_id(&self) -> u64 {
         self.inner.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+    pub(crate) fn mfa_failures(&self) -> &ratelimit::KeyedLimiter<[u8; 32]> {
+        &self.inner.mfa_failures
     }
     pub(crate) fn shutdown_rx(&self) -> watch::Receiver<bool> {
         self.inner.shutdown.subscribe()
@@ -97,6 +102,7 @@ pub async fn build_app(config: Config) -> anyhow::Result<(Router, AppState)> {
             store,
             shutdown,
             next_conn: AtomicU64::new(1),
+            mfa_failures: accounts::totp::failure_limiter(),
         }),
     };
     Ok((http::router(state.clone()), state))

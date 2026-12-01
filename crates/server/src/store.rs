@@ -65,6 +65,22 @@ const SCHEMA: &[&str] = &[
         last_seen INTEGER NOT NULL
     )",
     "CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)",
+    // TOTP (see `accounts/totp.rs`). `secret_enc` is sealed with `XTT_SECRET_KEY`; the row
+    // exists but is `enabled = 0` between setup and the first good code. `last_step` is the
+    // last accepted time step, so a code can't be used twice.
+    "CREATE TABLE IF NOT EXISTS totp (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        secret_enc BLOB NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        last_step INTEGER NOT NULL DEFAULT 0
+    )",
+    // sha256 of each normalized code; they're random enough not to need a slow hash.
+    "CREATE TABLE IF NOT EXISTS recovery_codes (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        code_hash BLOB NOT NULL,
+        used_at INTEGER NULL,
+        PRIMARY KEY (user_id, code_hash)
+    )",
     // Board ownership (see `acl.rs`). No row: unowned and public.
     "CREATE TABLE IF NOT EXISTS boards (
         board_id TEXT PRIMARY KEY,

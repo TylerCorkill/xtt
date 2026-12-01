@@ -96,7 +96,7 @@ async fn export(
     if !valid_board_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid board id").into_response();
     }
-    let user = session.filter(|s| !s.mfa_pending).map(|s| s.user.id);
+    let user = session.map(|s| s.user.id);
     let res = match from_actor(&state, &id, user).await {
         Some(r) => r,
         None => match board::load(state.store(), &id, 0, 0).await {

@@ -26,6 +26,11 @@ impl Sealer {
     }
 
     pub fn seal(&self, aad: &[u8], plaintext: &[u8]) -> String {
+        URL_SAFE_NO_PAD.encode(self.seal_raw(aad, plaintext))
+    }
+
+    /// `seal` without the base64: `nonce || ciphertext+tag`, for storing in a BLOB.
+    pub fn seal_raw(&self, aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
         let mut nonce = [0u8; NONCE_LEN];
         getrandom::fill(&mut nonce).expect("OS random source unavailable");
         let ct = self
@@ -40,12 +45,16 @@ impl Sealer {
             .expect("AES-GCM encryption cannot fail for small inputs");
         let mut out = nonce.to_vec();
         out.extend_from_slice(&ct);
-        URL_SAFE_NO_PAD.encode(out)
+        out
     }
 
     /// `None` if `sealed` is malformed, was tampered with, or was sealed for other `aad`.
     pub fn open(&self, aad: &[u8], sealed: &str) -> Option<Vec<u8>> {
-        let raw = URL_SAFE_NO_PAD.decode(sealed).ok()?;
+        self.open_raw(aad, &URL_SAFE_NO_PAD.decode(sealed).ok()?)
+    }
+
+    /// `open` for a value from `seal_raw`.
+    pub fn open_raw(&self, aad: &[u8], raw: &[u8]) -> Option<Vec<u8>> {
         if raw.len() < NONCE_LEN {
             return None;
         }

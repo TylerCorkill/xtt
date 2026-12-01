@@ -1,5 +1,8 @@
-//! Per-connection token bucket.
+//! Token buckets: one per connection, and [`KeyedLimiter`] for one per key.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::Mutex;
 use tokio::time::Instant;
 
 #[derive(Debug)]
@@ -41,6 +44,18 @@ impl TokenBucket {
         }
     }
 
+    /// No whole token left.
+    pub fn is_empty(&mut self) -> bool {
+        self.refill(Instant::now());
+        self.tokens < 1.0
+    }
+
+    /// Refilled back to its burst, so as good as a fresh bucket.
+    pub fn is_full(&mut self) -> bool {
+        self.refill(Instant::now());
+        self.tokens >= self.burst
+    }
+
     fn refill(&mut self, now: Instant) {
         let dt = now.saturating_duration_since(self.last).as_secs_f64();
         self.last = now;
@@ -58,10 +73,84 @@ impl TokenBucket {
     }
 }
 
+/// Counts failures per key in a token bucket each (`burst` failures, refilling at `rate`
+/// per second) and reports when a key has used them all up.
+pub struct KeyedLimiter<K> {
+    rate: f64,
+    burst: f64,
+    buckets: Mutex<HashMap<K, TokenBucket>>,
+}
+
+/// Above this many tracked keys, buckets that have refilled completely are dropped.
+const PRUNE_ABOVE: usize = 4096;
+
+impl<K: Hash + Eq + Clone> KeyedLimiter<K> {
+    pub fn new(rate_per_sec: f64, burst: f64) -> Self {
+        Self {
+            rate: rate_per_sec,
+            burst,
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Record a failure for `key`; true when that exhausts its allowance. The key is then
+    /// forgotten, so the caller is expected to revoke whatever it stands for.
+    pub fn fail(&self, key: &K) -> bool {
+        let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= PRUNE_ABOVE && !map.contains_key(key) {
+            map.retain(|_, b| !b.is_full());
+        }
+        let bucket = map
+            .entry(key.clone())
+            .or_insert_with(|| TokenBucket::new(self.rate, self.burst));
+        let exhausted = !bucket.try_take() || bucket.is_empty();
+        if exhausted {
+            map.remove(key);
+        }
+        exhausted
+    }
+
+    /// Forget `key`'s failures (after a success).
+    pub fn clear(&self, key: &K) {
+        self.buckets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.buckets.lock().unwrap().len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn keyed_limiter_exhausts_per_key() {
+        let l = KeyedLimiter::new(1.0 / 600.0, 5.0);
+        for _ in 0..4 {
+            assert!(!l.fail(&1));
+        }
+        // Another key is independent.
+        assert!(!l.fail(&2));
+        // The fifth failure exhausts key 1, which is then forgotten.
+        assert!(l.fail(&1));
+        assert_eq!(l.len(), 1);
+        assert!(!l.fail(&1));
+        // A success clears the count.
+        for _ in 0..3 {
+            assert!(!l.fail(&2));
+        }
+        l.clear(&2);
+        for _ in 0..4 {
+            assert!(!l.fail(&2));
+        }
+        assert!(l.fail(&2));
+    }
 
     #[test]
     fn burst_then_refill() {
