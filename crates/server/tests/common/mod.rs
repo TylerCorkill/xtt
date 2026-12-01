@@ -88,6 +88,60 @@ impl TestServer {
     }
 }
 
+/// Raw HTTP/1.1 request with a same-site `Origin`; returns (status, `name=value` of any
+/// Set-Cookie, body).
+pub async fn http(
+    srv: &TestServer,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    json: Option<&str>,
+) -> (u16, Option<String>, String) {
+    let mut s = TcpStream::connect(srv.addr).await.unwrap();
+    let mut r = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nConnection: close\r\n",
+        srv.addr
+    );
+    if let Some(c) = cookie {
+        r += &format!("Cookie: {c}\r\n");
+    }
+    let body = json.unwrap_or("");
+    if json.is_some() {
+        r += "Content-Type: application/json\r\n";
+    }
+    r += &format!("Content-Length: {}\r\n\r\n{body}", body.len());
+    s.write_all(r.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let set_cookie = head.lines().find_map(|l| {
+        l.strip_prefix("set-cookie: ")
+            .and_then(|v| v.split(';').next())
+            .map(str::to_string)
+    });
+    (
+        head.split(' ').nth(1).unwrap().parse().unwrap(),
+        set_cookie,
+        body.to_string(),
+    )
+}
+
+/// Sign in as `name` with dev login (needs `Config::dev_login`); returns the session
+/// cookie (`xtt_session=...`).
+pub async fn login(srv: &TestServer, name: &str) -> String {
+    let (status, cookie, body) = http(
+        srv,
+        "POST",
+        "/auth/dev",
+        None,
+        Some(&format!(r#"{{"name":"{name}"}}"#)),
+    )
+    .await;
+    assert_eq!(status, 204, "dev login: {body}");
+    cookie.expect("session cookie")
+}
+
 pub struct Client {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
 }

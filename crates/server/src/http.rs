@@ -34,8 +34,13 @@ pub fn router(state: AppState) -> Router {
         .precompressed_br()
         .precompressed_gzip()
         .fallback(index.clone());
+    // Invite landing page; it redeems the token with a POST (accounts/boards.rs).
+    let invite = ServeFile::new(web_dir.join("invite.html"))
+        .precompressed_br()
+        .precompressed_gzip();
     let statics = Router::new()
         .route_service("/b/{id}", index)
+        .route_service("/i/{token}", invite)
         .nest_service("/pkg", pkg)
         .fallback_service(files)
         .layer(middleware::from_fn(cache_control));

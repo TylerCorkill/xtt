@@ -20,6 +20,8 @@
 //! is on) sets the ACL at once and queues a `boards` row on the store; the claimer's
 //! Welcome, and that of anyone allowed in meanwhile, waits until the row is committed.
 //! Being the single writer, the actor decides a second joiner against the new ACL.
+//! `AclChanged` (after an owner's HTTP change) reloads the ACL and revokes peers it no
+//! longer allows; `Delete` closes everyone, deletes the board's rows and stops the actor.
 
 use crate::acl::{self, Acl, Decision, Denied, UserId};
 use crate::config::Config;
@@ -29,8 +31,8 @@ use crate::store::{Loaded, Store};
 use anyhow::Context;
 use axum::body::Bytes;
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -70,28 +72,38 @@ pub struct PeerTx {
     tx: mpsc::Sender<Outbound>,
     queued: Arc<AtomicUsize>,
     max_bytes: usize,
+    revoked: Arc<OnceLock<Denied>>,
 }
 
 /// Receiving half of a peer's outbound queue (owned by the connection's writer).
 pub struct PeerRx {
     rx: mpsc::Receiver<Outbound>,
     queued: Arc<AtomicUsize>,
+    revoked: Arc<OnceLock<Denied>>,
 }
 
 pub fn peer_channel(max_frames: usize, max_bytes: usize) -> (PeerTx, PeerRx) {
     let (tx, rx) = mpsc::channel(max_frames.max(1));
     let queued = Arc::new(AtomicUsize::new(0));
+    let revoked = Arc::new(OnceLock::new());
     (
         PeerTx {
             tx,
             queued: queued.clone(),
             max_bytes,
+            revoked: revoked.clone(),
         },
-        PeerRx { rx, queued },
+        PeerRx { rx, queued, revoked },
     )
 }
 
 impl PeerTx {
+    /// Mark the peer's access as revoked, so that when the actor drops this sender the
+    /// connection closes with `d`'s terminal code instead of "fell behind; reconnect".
+    pub fn revoke(&self, d: Denied) {
+        let _ = self.revoked.set(d);
+    }
+
     /// Queue a frame; false if the queue is over budget or closed.
     pub fn try_send(&self, frame: Outbound) -> bool {
         let n = frame.len();
@@ -115,6 +127,11 @@ impl PeerRx {
         let f = self.rx.try_recv().ok()?;
         self.queued.fetch_sub(f.len(), Ordering::AcqRel);
         Some(f)
+    }
+
+    /// Why the board closed this queue, if it revoked the peer's access.
+    pub fn revoked(&self) -> Option<Denied> {
+        self.revoked.get().copied()
     }
 }
 
@@ -152,6 +169,15 @@ pub enum BoardCmd {
         user: Option<UserId>,
         reply: oneshot::Sender<Result<ExportData, Denied>>,
     },
+    /// The board's `boards`/`board_members` rows changed: reload the ACL and close
+    /// connected peers who are no longer allowed (4401/4403). Sent by the management
+    /// endpoints after their write commits.
+    AclChanged,
+    /// Delete the board: close every peer with 4403, flush, delete all its rows, and
+    /// stop. The caller has checked ownership. `reply` gets whether the delete committed.
+    Delete {
+        reply: oneshot::Sender<bool>,
+    },
     Shutdown {
         reply: oneshot::Sender<()>,
     },
@@ -163,6 +189,7 @@ struct JoinReq {
     client_id: ClientId,
     name: String,
     last_seq: Option<u64>,
+    user: Option<UserId>,
     tx: PeerTx,
     reply: oneshot::Sender<Result<(), Denied>>,
 }
@@ -189,6 +216,8 @@ pub struct ExportData {
 
 struct PeerState {
     client_id: ClientId,
+    /// The signed-in user (re-checked whenever the ACL changes).
+    user: Option<UserId>,
     name: String,
     color: [u8; 4],
     presence: Presence,
@@ -487,6 +516,19 @@ impl BoardActor {
                         let _ = reply.send(());
                         return;
                     }
+                    Some(BoardCmd::AclChanged) => {
+                        if !self.reload_acl().await {
+                            // Couldn't read the new ACL: stop rather than keep a stale one.
+                            // Peers reconnect (1013) and join against a fresh load.
+                            self.close(&mut rx).await;
+                            return;
+                        }
+                    }
+                    Some(BoardCmd::Delete { reply }) => {
+                        let ok = self.delete(&mut rx).await;
+                        let _ = reply.send(ok);
+                        return;
+                    }
                     Some(cmd) => self.handle(cmd).await,
                     None => break,
                 },
@@ -558,10 +600,11 @@ impl BoardActor {
                     client_id,
                     name,
                     last_seq,
+                    user,
                     tx,
                     reply,
                 };
-                self.join(j, user).await
+                self.join(j).await
             }
             BoardCmd::Leave { conn_id } => self.drop_peers(vec![conn_id], "left"),
             BoardCmd::Ops {
@@ -599,8 +642,102 @@ impl BoardActor {
                 });
                 let _ = reply.send(res);
             }
-            BoardCmd::Shutdown { .. } => unreachable!("handled in run"),
+            BoardCmd::Shutdown { .. } | BoardCmd::AclChanged | BoardCmd::Delete { .. } => {
+                unreachable!("handled in run")
+            }
         }
+    }
+
+    /// Re-read the ACL from the DB and close peers it no longer allows. False if the read
+    /// failed.
+    async fn reload_acl(&mut self) -> bool {
+        if self.claim.is_some() {
+            // Only an unowned board is claimed, and management needs an owner; the claim
+            // in flight sets the ACL itself.
+            tracing::warn!("ACL change while a claim is pending; ignored");
+            return true;
+        }
+        match self.store.board_acl(&self.id).await {
+            Ok(acl) => self.acl = acl,
+            Err(e) => {
+                tracing::error!(error = %e, "ACL reload failed");
+                return false;
+            }
+        }
+        let revoked: Vec<(u64, Denied)> = self
+            .peers
+            .iter()
+            // Never `Claim` here: the board has peers.
+            .filter_map(|(c, p)| {
+                acl::decide(self.acl.as_ref(), p.user, self.seq, false)
+                    .as_read()
+                    .err()
+                    .map(|d| (*c, d))
+            })
+            .collect();
+        tracing::info!(acl = ?self.acl, revoked = revoked.len(), "ACL reloaded");
+        self.revoke(revoked);
+        true
+    }
+
+    /// Close these peers' connections with their denial's terminal code: an `Error` frame,
+    /// then the close once their queue drains.
+    fn revoke(&mut self, conns: Vec<(u64, Denied)>) {
+        let mut ids = Vec::with_capacity(conns.len());
+        for (conn, d) in conns {
+            if let Some(p) = self.peers.get(&conn) {
+                let _ = p.tx.try_send(encode(&ServerMsg::Error {
+                    code: d.error_code(),
+                    message: d.message().into(),
+                }));
+                p.tx.revoke(d);
+                ids.push(conn);
+            }
+        }
+        self.drop_peers(ids, "access revoked");
+    }
+
+    /// Delete the board (see [`BoardCmd::Delete`]). Every peer is closed with 4403, queued
+    /// writes are flushed so none lands after the delete, then the rows go. The actor is
+    /// deregistered only after the delete commits, so a join meanwhile waits in the inbox
+    /// and (its reply dropped) retries against a fresh actor that loads an empty board.
+    async fn delete(&mut self, rx: &mut mpsc::Receiver<BoardCmd>) -> bool {
+        let everyone = self.peers.keys().map(|c| (*c, Denied::Forbidden)).collect();
+        self.revoke(everyone);
+        if let Some(c) = self.claim.take() {
+            for j in c.joins {
+                let _ = j.reply.send(Err(Denied::Forbidden));
+            }
+        }
+        if let Some(t) = self.snap.task.take() {
+            let _ = t.await;
+        }
+        self.store.flush().await;
+        let ok = match self.store.delete_board(&self.id).await {
+            Ok(()) => {
+                tracing::info!(seq = self.seq, "board deleted");
+                true
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "board delete failed");
+                false
+            }
+        };
+        self.registry.remove(&self.id, self.generation);
+        rx.close();
+        while let Ok(cmd) = rx.try_recv() {
+            match cmd {
+                BoardCmd::Shutdown { reply } => {
+                    let _ = reply.send(());
+                }
+                // A second delete racing this one: the board is gone either way.
+                BoardCmd::Delete { reply } => {
+                    let _ = reply.send(ok);
+                }
+                _ => {}
+            }
+        }
+        ok
     }
 
     fn pick_color(&mut self, client_id: ClientId) -> [u8; 4] {
@@ -639,7 +776,8 @@ impl BoardActor {
         acl::decide(self.acl.as_ref(), user, self.seq, peers_empty)
     }
 
-    async fn join(&mut self, j: JoinReq, user: Option<UserId>) {
+    async fn join(&mut self, j: JoinReq) {
+        let user = j.user;
         let denied = match self.decide(user) {
             Decision::Allow => {
                 match &mut self.claim {
@@ -696,6 +834,7 @@ impl BoardActor {
             client_id,
             name,
             last_seq,
+            user,
             tx,
             reply,
         } = j;
@@ -727,6 +866,7 @@ impl BoardActor {
         let _ = reply.send(Ok(()));
         let peer = PeerState {
             client_id,
+            user,
             name,
             color,
             presence: Presence::default(),

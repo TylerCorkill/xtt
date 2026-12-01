@@ -96,6 +96,16 @@ const SCHEMA: &[&str] = &[
         PRIMARY KEY (board_id, user_id)
     )",
     "CREATE INDEX IF NOT EXISTS board_members_user ON board_members(user_id)",
+    // Invite links (see `accounts/boards.rs`). Only the token's sha256 is stored.
+    "CREATE TABLE IF NOT EXISTS board_invites (
+        token_hash BLOB PRIMARY KEY,
+        board_id TEXT NOT NULL REFERENCES boards(board_id) ON DELETE CASCADE,
+        created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0
+    )",
+    "CREATE INDEX IF NOT EXISTS board_invites_board ON board_invites(board_id)",
 ];
 
 /// Databases created before snapshot formats existed lack the column; their rows are format 1.
@@ -300,6 +310,23 @@ impl Store {
             visibility: Visibility::parse(&visibility),
             members: members.into_iter().collect(),
         }))
+    }
+
+    /// Delete everything stored for `board`: ops, snapshots, invites, members and the
+    /// `boards` row, in one transaction. Only the board's actor calls this, after
+    /// flushing its own queued writes.
+    pub async fn delete_board(&self, board: &str) -> sqlx::Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for stmt in [
+            "DELETE FROM ops WHERE board_id = ?",
+            "DELETE FROM snapshots WHERE board_id = ?",
+            "DELETE FROM board_invites WHERE board_id = ?",
+            "DELETE FROM board_members WHERE board_id = ?",
+            "DELETE FROM boards WHERE board_id = ?",
+        ] {
+            sqlx::query(stmt).bind(board).execute(&mut *tx).await?;
+        }
+        tx.commit().await
     }
 
     /// Read a board's ACL, latest snapshot and retained ops (undecoded).
