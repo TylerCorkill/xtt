@@ -18,7 +18,8 @@ pub fn router(config: &Config) -> Router<AppState> {
         .route("/api/auth/config", get(auth_config))
         .route("/auth/logout", post(logout))
         .merge(super::oauth::router())
-        .merge(super::totp::router());
+        .merge(super::totp::router())
+        .merge(super::boards::router());
     if config.dev_login {
         r = r.route("/auth/dev", post(dev_login));
     }

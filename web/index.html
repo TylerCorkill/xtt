@@ -371,6 +371,31 @@
     <input id="share-url" class="input" type="text" readonly value="">
     <button type="button" id="share-copy" class="btn btn--primary" data-action="copy-link"><svg class="icon"><use href="#i-link"/></svg><span>Copy link</span></button>
   </div>
+  <!-- Owner only (web/account.js fills and shows it from /api/boards/{id}) -->
+  <section id="share-owner" class="share-owner" hidden>
+    <h3 class="share-h" id="share-access-title">Who can open this board</h3>
+    <div class="segmented" role="radiogroup" aria-labelledby="share-access-title">
+      <button type="button" role="radio" class="segmented-btn" data-visibility="private" aria-checked="true"><svg class="icon"><use href="#i-lock"/></svg><span>Private</span></button>
+      <button type="button" role="radio" class="segmented-btn" data-visibility="public" aria-checked="false"><svg class="icon"><use href="#i-unlock"/></svg><span>Anyone with the link</span></button>
+    </div>
+
+    <h3 class="share-h">Invite links</h3>
+    <p class="share-note">Anyone who signs in through an invite link becomes a member and can come back without it. Links expire after 7 days.</p>
+    <div id="share-invite-new" class="field-row" hidden>
+      <label for="share-invite-url" class="sr-only">New invite link</label>
+      <input id="share-invite-url" class="input" type="text" readonly value="">
+      <button type="button" id="share-invite-copy" class="btn btn--primary"><svg class="icon"><use href="#i-copy"/></svg><span>Copy</span></button>
+    </div>
+    <ul id="share-invites" class="share-list" aria-label="Active invite links"></ul>
+    <button type="button" id="share-invite-create" class="btn"><svg class="icon"><use href="#i-link"/></svg><span>Create invite link</span></button>
+
+    <h3 class="share-h">Members</h3>
+    <ul id="share-members" class="share-list" aria-label="Members"></ul>
+
+    <div class="share-danger">
+      <button type="button" id="share-delete" class="btn btn--danger"><svg class="icon"><use href="#i-trash"/></svg><span>Delete board</span></button>
+    </div>
+  </section>
   <p class="muted small">You appear to others as <strong class="js-self-name">—</strong>. <button type="button" class="link-btn" data-action="edit-name">Change name</button></p>
 </dialog>
 
@@ -604,6 +629,7 @@
   };
 })();
 </script>
+<script src="/account.js" defer></script>
 <script type="module">
   import init from '/pkg/xtt_client.js';
   init().catch((e) => { console.error(e); window.__xttFatal(e); });

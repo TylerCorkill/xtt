@@ -5,7 +5,8 @@
 //! 1013 dropped for falling behind (reconnect + resync), 4000 idle timeout,
 //! 4001 protocol version mismatch, 4401 private board and not signed in, 4403 signed in
 //! but not a member of the private board. 4001, 4401 and 4403 are terminal: the client
-//! doesn't reconnect.
+//! doesn't reconnect. 4401/4403 also close a live connection whose access the owner
+//! revoked (board made private, member removed, board deleted).
 //!
 //! Identity comes only from the `xtt_session` cookie on the upgrade request (resolved
 //! before upgrading); a session still waiting on its second factor counts as signed out.
@@ -40,13 +41,6 @@ pub const CLOSE_IDLE: u16 = 4000;
 pub const CLOSE_VERSION: u16 = 4001;
 pub const CLOSE_SIGN_IN: u16 = 4401;
 pub const CLOSE_FORBIDDEN: u16 = 4403;
-
-fn close_code(d: Denied) -> u16 {
-    match d {
-        Denied::SignInRequired => CLOSE_SIGN_IN,
-        Denied::Forbidden => CLOSE_FORBIDDEN,
-    }
-}
 
 /// The signed-in account behind a connection.
 #[derive(Clone, Debug)]
@@ -285,7 +279,7 @@ impl Conn {
             Ok(j) => j,
             Err(JoinErr::Denied(d)) => {
                 send_error(&mut socket, d.error_code(), d.message()).await;
-                close(&mut socket, close_code(d), d.message()).await;
+                close(&mut socket, d.close_code(), d.message()).await;
                 return;
             }
             Err(JoinErr::Unavailable) => {
@@ -552,8 +546,14 @@ async fn write_loop(
                     }
                 }
                 None => {
-                    tracing::info!("dropped by board (slow consumer or board closing)");
-                    close_sink(&mut sink, CLOSE_TRY_AGAIN, "fell behind; reconnect").await;
+                    // Access revoked (made private, removed, board deleted): a terminal code.
+                    if let Some(d) = out.revoked() {
+                        tracing::info!(?d, "access revoked by board");
+                        close_sink(&mut sink, d.close_code(), d.message()).await;
+                    } else {
+                        tracing::info!("dropped by board (slow consumer or board closing)");
+                        close_sink(&mut sink, CLOSE_TRY_AGAIN, "fell behind; reconnect").await;
+                    }
                     return;
                 }
             },

@@ -218,6 +218,19 @@ together". Hidden when ≥1 element exists. Never blocks clicks.
   /b/<id>`), primary "Copy link" button (→ toast "Link copied"), helper text "Anyone with the
   link can view and edit.", your name field shortcut. If on `/` (no id yet) Eng 4 should
   `history.replaceState` to `/b/<new id>` at boot so the URL is always shareable.
+  The helper text reads "Only the owner and members can open this board." on a private
+  board. **Owner section** (`#share-owner`, shown only to the board's owner; filled by
+  `web/account.js` from `/api/boards/{id}` each time the dialog opens): a Private / "Anyone
+  with the link" segmented radio (`[data-visibility]`, `aria-checked`); "Create invite
+  link" (`#share-invite-create`) shows the new link once in `#share-invite-url` with a Copy
+  button, and `#share-invites` lists live links (created / expires dates) with a revoke
+  ✕; `#share-members` lists the owner and members, each member with a remove ✕; "Delete
+  board" (`#share-delete`, `.btn--danger`) asks `confirm()` and then goes to `/`. Failures
+  are error toasts.
+* **Invite page** (`/i/{token}`, `web/invite.html`): signed out → `/login?next=/i/{token}`.
+  Signed in → "You're invited to a board" with a "Join board" button that POSTs the accept
+  and goes to `/b/<id>`. Expired, revoked and unknown links say so, with a "New board"
+  link. Opening the page never redeems the link.
 * **Name**: random fun name on first visit ("Curious Otter"), stored in `localStorage
   ["xtt:name"]`. First visit shows the name dialog pre-filled & selected (Enter accepts,
   Escape keeps the random name). Click self avatar to rename.

@@ -479,6 +479,50 @@ body[data-boot="loading"] .empty-keys, body[data-boot="loading"] .empty-sub { op
 .field-row { display: flex; gap: var(--space-2); }
 .field-row .input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-sm); }
 
+.btn--danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
+.btn--danger:hover { background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
+.btn:disabled { opacity: .55; cursor: default; }
+
+/* Share dialog: owner-only management (web/account.js) */
+.share-owner { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--border); }
+.share-h { margin: var(--space-4) 0 var(--space-2); font-size: var(--fs-sm); font-weight: 700; }
+.share-h:first-child { margin-top: 0; }
+.share-note { margin: 0 0 var(--space-2); font-size: var(--fs-sm); color: var(--text-muted); }
+.segmented {
+  display: flex; padding: 2px; gap: 2px;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-sunken);
+}
+.segmented-btn {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: calc(var(--btn) - 6px); padding: 0 var(--space-3);
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted);
+  font-weight: 600; font-size: var(--fs-sm); white-space: nowrap;
+}
+.segmented-btn .icon { width: 16px; height: 16px; }
+.segmented-btn:hover { color: var(--text); }
+.segmented-btn[aria-checked="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.share-list { margin: 0 0 var(--space-2); padding: 0; list-style: none; max-height: 168px; overflow-y: auto; }
+.share-list:empty { display: none; }
+.share-item { display: flex; align-items: center; gap: var(--space-2); min-height: var(--btn); padding: 2px 0; }
+.share-item + .share-item { border-top: 1px solid var(--border); }
+.share-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.share-item-main { font-weight: 600; font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-item-sub { font-size: var(--fs-xs); color: var(--text-muted); }
+.share-item .icon-btn { width: 30px; height: 30px; color: var(--text-muted); }
+.share-item .icon-btn:hover:not(:disabled) { color: var(--danger); }
+.share-empty { font-size: var(--fs-sm); color: var(--text-muted); padding: var(--space-1) 0; }
+#share-invite-new { margin-bottom: var(--space-2); }
+.share-danger { margin-top: var(--space-4); display: flex; justify-content: flex-end; }
+
+/* Invite landing page (web/invite.html) */
+.invite-page { min-height: 100dvh; margin: 0; display: grid; place-items: center; padding: var(--space-5); background: var(--canvas-bg); color: var(--text); font-family: var(--font-ui); }
+.invite-card { max-width: 420px; text-align: center; }
+.invite-card .icon { width: 48px; height: 48px; color: var(--accent); }
+.invite-card h1 { margin: var(--space-3) 0 var(--space-2); font-size: 24px; letter-spacing: -.01em; }
+.invite-card p { margin: 0 0 var(--space-4); color: var(--text-muted); }
+.invite-actions { display: flex; gap: var(--space-2); justify-content: center; }
+.invite-actions .btn { text-decoration: none; }
+
 .help-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-5); }
 .help-grid h3 { margin: 0 0 var(--space-2); font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); }
 .help-grid h3:not(:first-child) { margin-top: var(--space-4); }

@@ -7,7 +7,9 @@
 //! board is open to everyone, like an unowned one.
 //!
 //! The board actor keeps the board's [`Acl`] in memory and runs [`decide`] for every join,
-//! so a claim can't race another joiner.
+//! so a claim can't race another joiner. The owner manages visibility, members and invites
+//! over HTTP (`accounts/boards.rs`); after each write the actor reloads its ACL and closes
+//! connected peers who are no longer allowed.
 
 use std::collections::HashSet;
 use xtt_protocol::ErrorCode;
@@ -89,6 +91,14 @@ impl Denied {
         match self {
             Denied::SignInRequired => "sign in to view this board",
             Denied::Forbidden => "you don't have access to this board",
+        }
+    }
+
+    /// WebSocket close code: 4401 sign in, 4403 forbidden (terminal for the client).
+    pub fn close_code(self) -> u16 {
+        match self {
+            Denied::SignInRequired => crate::ws::CLOSE_SIGN_IN,
+            Denied::Forbidden => crate::ws::CLOSE_FORBIDDEN,
         }
     }
 
