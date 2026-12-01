@@ -28,6 +28,7 @@ pub mod ws;
 pub use config::Config;
 
 use axum::Router;
+use axum::serve::ListenerExt;
 use registry::Registry;
 use std::future::Future;
 use std::sync::Arc;
@@ -105,6 +106,12 @@ pub async fn serve(
     signal: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     let s = state.clone();
+    // Many small WebSocket frames: disable Nagle so they aren't held back waiting on delayed ACKs.
+    let listener = listener.tap_io(|tcp| {
+        if let Err(e) = tcp.set_nodelay(true) {
+            tracing::warn!(error = %e, "failed to set TCP_NODELAY");
+        }
+    });
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             signal.await;

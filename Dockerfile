@@ -15,7 +15,7 @@ COPY . .
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    wasm-pack build crates/client --release --target web --out-dir ../../web/pkg --no-typescript \
+    wasm-pack build crates/client --profile wasm-release --target web --out-dir ../../web/pkg --no-typescript \
  && cargo build --release --locked -p xtt-server \
  && cp target/release/xtt-server /usr/local/bin/xtt-server
 

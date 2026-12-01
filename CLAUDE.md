@@ -8,7 +8,7 @@ xtt is a real-time collaborative whiteboard. It's Rust end to end: an axum/WebSo
 
 ```sh
 make dev           # wasm-pack --dev build → web/pkg, then run server on http://127.0.0.1:8080
-make web-release   # optimized wasm build (use for perf checks; `make dev` builds an unoptimized client)
+make web-release   # optimized wasm build: `wasm-release` profile (opt-level "s") + wasm-opt. Use for perf checks; `make dev` builds an unoptimized client
 make test          # cargo test --workspace
 make lint          # clippy native AND --target wasm32-unknown-unknown, -D warnings
 make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu + webgl2 projects

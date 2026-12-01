@@ -66,8 +66,7 @@ stress test. Stats go to `window.__xtt_render_stats`; `window.__xtt_export_png()
 Text and sticky text aren't rotated (glyphon is axis-aligned). Very large zoom × font can fill the glyph
 atlas (that layer's text is skipped for a frame). Arrows have an end head only (no doc field for start heads).
 Ellipse dashes are parametric, so spacing is slightly uneven on eccentric ellipses. Remote-selection name tag
-pill not drawn (Overlay has no peer name for selections). Release `wasm-opt` failed locally on the
-release build (the unoptimized wasm works); the dev build is fine.
+pill not drawn (Overlay has no peer name for selections).
 
 Font: Inter Regular (SIL OFL 1.1), `crates/client/assets/Inter-Regular.ttf` + `Inter-LICENSE.txt`.
 

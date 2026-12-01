@@ -1,13 +1,16 @@
-//! xtt-server binary. Env: XTT_ADDR, XTT_WEB_DIR, XTT_DB (see config.rs), RUST_LOG.
+//! xtt-server binary. Env: XTT_ADDR, XTT_WEB_DIR, XTT_DB (see config.rs), RUST_LOG (default `info`).
 
 use xtt_server::{Config, build_app, serve};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Log lines are written on a background thread so board actors never block on stdout.
+    // `_log_guard` flushes what's buffered when main returns.
+    let (writer, _log_guard) = tracing_appender::non_blocking(std::io::stdout());
     tracing_subscriber::fmt()
+        .with_writer(writer)
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,xtt_server=debug".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 

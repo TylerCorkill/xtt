@@ -15,6 +15,14 @@ thiserror = "2.0.21"
 xtt-doc = { path = "crates/doc" }
 xtt-protocol = { path = "crates/protocol" }
 
+# Server and native tools: optimize for speed.
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
+codegen-units = 1
+
+# wasm client: optimize for size (`make web-release`). A separate profile rather than
+# per-package opt-level overrides, which don't apply cleanly under fat LTO.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
