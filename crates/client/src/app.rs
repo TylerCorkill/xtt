@@ -806,7 +806,7 @@ mod imp {
                     }
                 }
                 NetEvent::RemoteOps(ops) => {
-                    self.store.apply_all(&ops);
+                    self.store.apply_all_owned(ops);
                 }
                 NetEvent::PeerJoined(p) => {
                     self.pending_toasts.push(p.name.clone());

@@ -15,6 +15,8 @@
 //! OWNER: Eng 2. Changes here must be announced to Eng 1 (server) and QA.
 
 use serde::{Deserialize, Serialize};
+
+pub mod frame;
 pub use xtt_doc::{ClientId, Element, ElementId, Op};
 
 pub const PROTOCOL_VERSION: u16 = 2;
@@ -181,15 +183,21 @@ pub fn decode_with_limit<'a, T: Deserialize<'a>>(bytes: &'a [u8], limit: usize) 
 /// Server side: encode a frame, compressing it when it is at least [`COMPRESS_MIN_BYTES`]
 /// and lz4 shrinks it by at least an eighth.
 pub fn encode_server_msg(msg: &ServerMsg) -> Result<Vec<u8>, CodecError> {
-    let raw = encode(msg)?;
+    Ok(compress_server_frame(encode(msg)?))
+}
+
+/// [`encode_server_msg`]'s compression step, for a frame already encoded (e.g. by
+/// [`frame`]'s builders): returns it as is, or wrapped in [`ServerMsg::Compressed`].
+pub fn compress_server_frame(raw: Vec<u8>) -> Vec<u8> {
     if raw.len() < COMPRESS_MIN_BYTES {
-        return Ok(raw);
+        return raw;
     }
     let packed = lz4_flex::compress_prepend_size(&raw);
     if packed.len() > raw.len() - raw.len() / 8 {
-        return Ok(raw);
+        return raw;
     }
-    encode(&ServerMsg::Compressed(Blob(packed)))
+    // Plain bytes: postcard serialization cannot fail.
+    encode(&ServerMsg::Compressed(Blob(packed))).expect("encode Compressed")
 }
 
 /// Client side: decode a server frame (limit [`MAX_SERVER_FRAME_BYTES`], before and after

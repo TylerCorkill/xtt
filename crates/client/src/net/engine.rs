@@ -8,8 +8,7 @@ use std::collections::VecDeque;
 
 use xtt_doc::{ClientId, Op};
 use xtt_protocol::{
-    ClientMsg, MAX_FRAME_BYTES, PROTOCOL_VERSION, Presence, ServerMsg, Sync, decode_server_msg, encode,
-    encoded_len,
+    ClientMsg, MAX_FRAME_BYTES, PROTOCOL_VERSION, Presence, ServerMsg, Sync, decode_server_msg, encode, frame,
 };
 
 use super::{ConnState, NetEvent};
@@ -57,6 +56,8 @@ pub enum Action {
 struct Batch {
     id: u64,
     ops: Vec<Op>,
+    /// The encoded `ClientMsg::Ops` frame, kept for resends after a reconnect.
+    frame: Vec<u8>,
 }
 
 /// SplitMix64 — tiny deterministic PRNG for backoff jitter.
@@ -294,14 +295,7 @@ impl SyncEngine {
                 }
                 self.last_seq = Some(seq);
                 // Re-send everything un-acked, in order. The server applies idempotently.
-                let frames: Vec<ClientMsg> = self
-                    .pending
-                    .iter()
-                    .map(|b| ClientMsg::Ops { batch_id: b.id, ops: b.ops.clone() })
-                    .collect();
-                for f in &frames {
-                    self.push(f);
-                }
+                self.outgoing.extend(self.pending.iter().map(|b| b.frame.clone()));
                 self.presence_sent = None;
                 self.presence_at = f64::NEG_INFINITY;
             }
@@ -363,39 +357,43 @@ impl SyncEngine {
         }
     }
 
-    /// Move queued ops into size-bounded batches (and send them if online).
+    /// Move queued ops into size-bounded batches (and send them if online). Each op is
+    /// serialized exactly once; its bytes both size the batch and become part of the frame.
     fn flush_ops(&mut self) {
         if self.outbox.is_empty() {
             return;
         }
         let ops = std::mem::take(&mut self.outbox);
-        let overhead = 16;
-        let mut cur: Vec<Op> = Vec::new();
+        let overhead = frame::CLIENT_OPS_HEADER_MAX;
+        let mut cur: (Vec<Op>, Vec<Vec<u8>>) = Default::default();
         let mut cur_bytes = overhead;
-        let mut batches: Vec<Vec<Op>> = Vec::new();
+        let mut batches: Vec<(Vec<Op>, Vec<Vec<u8>>)> = Vec::new();
         for op in ops {
-            let n = encoded_len(&op);
+            let bytes = frame::op(&op);
+            let n = bytes.len();
             if n + overhead > self.cfg.max_batch_bytes {
                 self.events.push(NetEvent::Error(format!("dropping op for {:?}: {n} bytes exceeds frame limit", op.id())));
                 continue;
             }
-            if !cur.is_empty() && (cur.len() >= self.cfg.max_batch_ops || cur_bytes + n > self.cfg.max_batch_bytes) {
+            if !cur.0.is_empty() && (cur.0.len() >= self.cfg.max_batch_ops || cur_bytes + n > self.cfg.max_batch_bytes) {
                 batches.push(std::mem::take(&mut cur));
                 cur_bytes = overhead;
             }
             cur_bytes += n;
-            cur.push(op);
+            cur.0.push(op);
+            cur.1.push(bytes);
         }
-        if !cur.is_empty() {
+        if !cur.0.is_empty() {
             batches.push(cur);
         }
-        for ops in batches {
+        for (ops, parts) in batches {
             let id = self.next_batch_id;
             self.next_batch_id += 1;
+            let frame = frame::client_ops(id, parts.iter().map(|p| p.as_slice()));
             if self.welcomed {
-                self.push(&ClientMsg::Ops { batch_id: id, ops: ops.clone() });
+                self.outgoing.push(frame.clone());
             }
-            self.pending.push_back(Batch { id, ops });
+            self.pending.push_back(Batch { id, ops, frame });
         }
     }
 

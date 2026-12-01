@@ -22,11 +22,12 @@ pub use validate::ValidationError;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Keyed by element id. foldhash rather than std's SipHash: much faster on 16-byte keys, and
 /// still randomly seeded per process, since ids are client-chosen (hash flooding).
-type ElementMap = HashMap<ElementId, Element, foldhash::fast::RandomState>;
+type ElementMap = HashMap<ElementId, Arc<Element>, foldhash::fast::RandomState>;
 
 /// Randomly chosen per browser session (persisted in sessionStorage); 0 is reserved for the server.
 pub type ClientId = u64;
@@ -336,6 +337,10 @@ pub enum Applied {
 }
 
 /// Serde: see `stamps.rs`.
+///
+/// Elements are held behind `Arc` so cloning a `Document` is cheap (one refcount bump per
+/// element): the server snapshots a clone off its actor thread. Mutation goes through
+/// `Arc::make_mut`, which copies an element only while such a clone still shares it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
     elements: ElementMap,
@@ -362,8 +367,14 @@ impl Document {
     /// Full materialized state (including tombstones), sorted by id so equal
     /// documents produce identical snapshots.
     pub fn snapshot(&self) -> Vec<Element> {
-        let mut v: Vec<Element> = self.elements.values().cloned().collect();
-        v.sort_by_key(|e| e.id);
+        self.snapshot_refs().into_iter().cloned().collect()
+    }
+
+    /// [`Self::snapshot`] without copying: borrowed elements sorted by id. Serializes
+    /// exactly like `snapshot()`.
+    pub fn snapshot_refs(&self) -> Vec<&Element> {
+        let mut v: Vec<&Element> = self.all().collect();
+        v.sort_unstable_by_key(|e| e.id);
         v
     }
 
@@ -371,12 +382,13 @@ impl Document {
     /// never moves backwards, so stamps issued afterwards still beat earlier local ones.
     pub fn restore(&mut self, elements: Vec<Element>) {
         self.elements.clear();
+        self.elements.reserve(elements.len());
         for e in elements {
             self.clock = self.clock.max(e.kind_stamp.lamport);
             for (_, s) in e.stamps.iter() {
                 self.clock = self.clock.max(s.lamport);
             }
-            self.elements.insert(e.id, e);
+            self.elements.insert(e.id, Arc::new(e));
         }
     }
 
@@ -391,85 +403,107 @@ impl Document {
         Stamp { lamport: self.clock, client }
     }
 
+    /// Apply a borrowed op. Field values are cloned only when they win.
     pub fn apply(&mut self, op: &Op) -> Applied {
-        let stamp = op.stamp();
-        self.clock = self.clock.max(stamp.lamport);
         match op {
-            Op::Create { id, kind, fields, .. } => {
-                let mut changed = false;
-                let el = self.elements.entry(*id).or_insert_with(|| {
-                    changed = true;
-                    let mut e = Element::new(*id, *kind);
-                    e.kind_stamp = stamp;
-                    e
-                });
-                if el.is_placeholder() {
-                    // First Create for an id that so far only had early Sets: it becomes
-                    // live unless a Deleted Set was among them.
-                    changed = true;
-                    if !el.stamps.contains(FieldTag::Deleted) {
-                        el.deleted = false;
-                    }
-                }
-                let kind_wins = stamp > el.kind_stamp
-                    || (stamp == el.kind_stamp && (*kind as u8) > (el.kind as u8));
-                if kind_wins {
-                    el.kind_stamp = stamp;
-                    changed |= el.kind != *kind;
-                    el.kind = *kind;
-                }
-                for f in fields {
-                    changed |= set_field(el, stamp, f.clone());
-                }
-                if changed { Applied::Changed(*id) } else { Applied::NoOp }
+            Op::Create { id, kind, stamp, fields } => self.apply_create(*id, *kind, *stamp, fields.iter()),
+            Op::Set { id, stamp, field } => self.apply_set(*id, *stamp, field),
+        }
+    }
+
+    /// Apply an owned op: winning field values are moved in, never cloned.
+    pub fn apply_owned(&mut self, op: Op) -> Applied {
+        match op {
+            Op::Create { id, kind, stamp, fields } => self.apply_create(id, kind, stamp, fields.into_iter()),
+            Op::Set { id, stamp, field } => self.apply_set(id, stamp, field),
+        }
+    }
+
+    fn apply_create<F: FieldArg>(
+        &mut self,
+        id: ElementId,
+        kind: ElementKind,
+        stamp: Stamp,
+        fields: impl Iterator<Item = F>,
+    ) -> Applied {
+        self.clock = self.clock.max(stamp.lamport);
+        let mut changed = false;
+        let el = self.elements.entry(id).or_insert_with(|| {
+            changed = true;
+            let mut e = Element::new(id, kind);
+            e.kind_stamp = stamp;
+            Arc::new(e)
+        });
+        if el.is_placeholder() {
+            // First Create for an id that so far only had early Sets: it becomes
+            // live unless a Deleted Set was among them.
+            changed = true;
+            let el = Arc::make_mut(el);
+            if !el.stamps.contains(FieldTag::Deleted) {
+                el.deleted = false;
             }
-            Op::Set { id, field, .. } => match self.elements.get_mut(id) {
-                None => {
-                    // Set before its Create: keep it in a hidden placeholder element so it
-                    // travels in snapshots and merges when the Create arrives (commutative).
-                    let mut ph = Element::new(*id, ElementKind::Rectangle);
-                    ph.kind_stamp = PLACEHOLDER_STAMP;
-                    ph.deleted = true;
-                    set_field(&mut ph, stamp, field.clone());
-                    self.elements.insert(*id, ph);
-                    Applied::UnknownElement(*id)
+        }
+        let kind_wins = stamp > el.kind_stamp || (stamp == el.kind_stamp && (kind as u8) > (el.kind as u8));
+        if kind_wins {
+            let el = Arc::make_mut(el);
+            el.kind_stamp = stamp;
+            changed |= el.kind != kind;
+            el.kind = kind;
+        }
+        for f in fields {
+            changed |= set_field(el, stamp, f);
+        }
+        if changed { Applied::Changed(id) } else { Applied::NoOp }
+    }
+
+    fn apply_set<F: FieldArg>(&mut self, id: ElementId, stamp: Stamp, field: F) -> Applied {
+        self.clock = self.clock.max(stamp.lamport);
+        match self.elements.get_mut(&id) {
+            None => {
+                // Set before its Create: keep it in a hidden placeholder element so it
+                // travels in snapshots and merges when the Create arrives (commutative).
+                let mut ph = Element::new(id, ElementKind::Rectangle);
+                ph.kind_stamp = PLACEHOLDER_STAMP;
+                ph.deleted = true;
+                let mut ph = Arc::new(ph);
+                set_field(&mut ph, stamp, field);
+                self.elements.insert(id, ph);
+                Applied::UnknownElement(id)
+            }
+            Some(el) => {
+                if set_field(el, stamp, field) {
+                    Applied::Changed(id)
+                } else {
+                    Applied::NoOp
                 }
-                Some(el) => {
-                    if set_field(el, stamp, field.clone()) {
-                        Applied::Changed(*id)
-                    } else {
-                        Applied::NoOp
-                    }
-                }
-            },
+            }
         }
     }
 
     pub fn get(&self, id: ElementId) -> Option<&Element> {
-        self.elements.get(&id)
+        self.elements.get(&id).map(|e| &**e)
     }
 
     /// Live (exists, created, not deleted) element.
     pub fn get_live(&self, id: ElementId) -> Option<&Element> {
-        self.elements.get(&id).filter(|e| e.is_live())
+        self.get(id).filter(|e| e.is_live())
     }
 
     /// All elements including tombstones (for snapshots).
     pub fn all(&self) -> impl Iterator<Item = &Element> {
-        self.elements.values()
+        self.elements.values().map(|e| &**e)
     }
 
     /// Live (non-deleted) elements in paint order: ascending (z, id).
     pub fn visible_sorted(&self) -> Vec<&Element> {
-        let mut v: Vec<&Element> = self.elements.values().filter(|e| e.is_live()).collect();
+        let mut v: Vec<&Element> = self.all().filter(|e| e.is_live()).collect();
         v.sort_by(|a, b| paint_cmp(a, b));
         v
     }
 
     /// Highest z among live elements, for placing new elements on top.
     pub fn top_z(&self) -> Option<&str> {
-        self.elements
-            .values()
+        self.all()
             .filter(|e| e.is_live())
             .map(|e| e.z.as_str())
             .max()
@@ -477,8 +511,7 @@ impl Document {
 
     /// Lowest valid z among live elements.
     pub fn bottom_z(&self) -> Option<&str> {
-        self.elements
-            .values()
+        self.all()
             .filter(|e| e.is_live() && zindex::is_valid(&e.z))
             .map(|e| e.z.as_str())
             .min()
@@ -498,26 +531,53 @@ pub fn paint_cmp(a: &Element, b: &Element) -> std::cmp::Ordering {
     a.z.cmp(&b.z).then(a.id.cmp(&b.id))
 }
 
-fn set_field(el: &mut Element, stamp: Stamp, field: Field) -> bool {
-    let tag = field.tag();
+/// A field value passed either borrowed (cloned only if it wins) or owned (moved in).
+trait FieldArg {
+    fn field(&self) -> &Field;
+    fn into_field(self) -> Field;
+}
+
+impl FieldArg for &Field {
+    fn field(&self) -> &Field {
+        self
+    }
+    fn into_field(self) -> Field {
+        self.clone()
+    }
+}
+
+impl FieldArg for Field {
+    fn field(&self) -> &Field {
+        self
+    }
+    fn into_field(self) -> Field {
+        self
+    }
+}
+
+/// LWW write: the stamp is compared first, so losing and duplicate ops never copy the
+/// value (or the element, while a cheap clone of the document still shares it).
+fn set_field<F: FieldArg>(el: &mut Arc<Element>, stamp: Stamp, field: F) -> bool {
+    let tag = field.field().tag();
     let wins = match el.stamps.get(tag) {
         None => true,
         Some(cur) if *cur < stamp => true,
         // Same stamp but a different value can only come from a misbehaving client
         // reusing a stamp; break the tie on the value so replicas still converge.
-        Some(cur) if *cur == stamp => tie_cmp(&field, &el.get(tag)).is_gt(),
+        Some(cur) if *cur == stamp => tie_cmp(field.field(), el).is_gt(),
         Some(_) => false,
     };
     if wins {
+        let el = Arc::make_mut(el);
         el.stamps.insert(tag, stamp);
-        el.write(field);
+        el.write(field.into_field());
     }
     wins
 }
 
-/// Arbitrary but deterministic total order over values of the same field tag.
-fn tie_cmp(a: &Field, b: &Field) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
+/// Arbitrary but deterministic total order over values of the same field tag: `a`
+/// against `el`'s current value for that tag (compared in place, without copying it).
+fn tie_cmp(a: &Field, el: &Element) -> std::cmp::Ordering {
     fn f(x: f32) -> u32 {
         x.to_bits()
     }
@@ -527,24 +587,24 @@ fn tie_cmp(a: &Field, b: &Field) -> std::cmp::Ordering {
     fn bnd(x: &Bindings) -> (Option<ElementId>, Option<ElementId>) {
         (x.start, x.end)
     }
-    match (a, b) {
-        (Field::Transform(x), Field::Transform(y)) => t(x).cmp(&t(y)),
-        (Field::Points(x), Field::Points(y)) => {
+    match a {
+        Field::Transform(x) => t(x).cmp(&t(&el.transform)),
+        Field::Points(x) => {
             let fx = x.iter().map(|p| (f(p.x), f(p.y)));
-            let fy = y.iter().map(|p| (f(p.x), f(p.y)));
+            let fy = el.points.iter().map(|p| (f(p.x), f(p.y)));
             fx.cmp(fy)
         }
-        (Field::Text(x), Field::Text(y)) | (Field::Z(x), Field::Z(y)) => x.cmp(y),
-        (Field::StrokeColor(x), Field::StrokeColor(y)) | (Field::FillColor(x), Field::FillColor(y)) => {
-            x.0.cmp(&y.0)
-        }
-        (Field::StrokeWidth(x), Field::StrokeWidth(y))
-        | (Field::Opacity(x), Field::Opacity(y))
-        | (Field::FontSize(x), Field::FontSize(y)) => f(*x).cmp(&f(*y)),
-        (Field::StrokeStyle(x), Field::StrokeStyle(y)) => (*x as u8).cmp(&(*y as u8)),
-        (Field::Locked(x), Field::Locked(y)) | (Field::Deleted(x), Field::Deleted(y)) => x.cmp(y),
-        (Field::Bindings(x), Field::Bindings(y)) => bnd(x).cmp(&bnd(y)),
-        _ => Ordering::Equal,
+        Field::Text(x) => x.cmp(&el.text),
+        Field::Z(x) => x.cmp(&el.z),
+        Field::StrokeColor(x) => x.0.cmp(&el.stroke_color.0),
+        Field::FillColor(x) => x.0.cmp(&el.fill_color.0),
+        Field::StrokeWidth(x) => f(*x).cmp(&f(el.stroke_width)),
+        Field::Opacity(x) => f(*x).cmp(&f(el.opacity)),
+        Field::FontSize(x) => f(*x).cmp(&f(el.font_size)),
+        Field::StrokeStyle(x) => (*x as u8).cmp(&(el.stroke_style as u8)),
+        Field::Locked(x) => x.cmp(&el.locked),
+        Field::Deleted(x) => x.cmp(&el.deleted),
+        Field::Bindings(x) => bnd(x).cmp(&bnd(&el.bindings)),
     }
 }
 
@@ -706,6 +766,35 @@ mod tests {
             let c = apply_all(&rev);
             prop_assert_eq!(&a, &b);
             prop_assert_eq!(&a, &c);
+        }
+
+        /// `apply_owned` is `apply` without the clones: same results, same state. A clone
+        /// taken midway (copy-on-write elements) is unaffected by later writes.
+        #[test]
+        fn apply_owned_matches_apply(
+            ops in proptest::collection::vec(crate::testing::arb_op(), 1..40),
+        ) {
+            let pool: Vec<ElementId> = (0..3u128).map(|n| ElementId(Uuid::from_u128(n + 1))).collect();
+            let ops: Vec<Op> = ops
+                .into_iter()
+                .map(|op| match op {
+                    Op::Create { id, kind, stamp, fields } => Op::Create { id: pool[(id.0.as_u128() % 3) as usize], kind, stamp, fields },
+                    Op::Set { id, stamp, field } => Op::Set { id: pool[(id.0.as_u128() % 3) as usize], stamp, field },
+                })
+                .collect();
+            let mut a = Document::new();
+            let mut b = Document::new();
+            let mid = ops.len() / 2;
+            let mut frozen = None;
+            for (i, op) in ops.iter().enumerate() {
+                if i == mid {
+                    frozen = Some((b.clone(), b.snapshot()));
+                }
+                prop_assert_eq!(a.apply(op), b.apply_owned(op.clone()));
+            }
+            prop_assert_eq!(&a, &b);
+            let (frozen, before) = frozen.unwrap();
+            prop_assert_eq!(frozen.snapshot(), before);
         }
 
         #[test]
