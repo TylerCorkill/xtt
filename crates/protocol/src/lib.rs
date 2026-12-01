@@ -7,6 +7,8 @@
 //! OWNER: Eng 2. Changes here must be announced to Eng 1 (server) and QA.
 
 use serde::{Deserialize, Serialize};
+
+pub mod frame;
 pub use xtt_doc::{ClientId, Element, ElementId, Op};
 
 pub const PROTOCOL_VERSION: u16 = 1;

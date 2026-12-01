@@ -183,7 +183,7 @@ async fn slow_client_does_not_stall_others() {
     let mut b = Client::join(&server, &board, 2).await;
     // The slow client completes the handshake and then never reads its socket.
     let mut slow = raw_joined(&server, &board, 3).await;
-    // 4 senders × 150 batches × 64 KB = 600 fan-out messages (> peer_queue 256) and ~38 MB
+    // 4 senders × 150 batches × 64 KB = 600 fan-out messages and ~38 MB (> the 16 MiB queue budget)
     // to the slow peer, each sender paced at ~45 batches/s (server limit: 60/s/connection).
     let t0 = Instant::now();
     let mut tasks = Vec::new();
@@ -234,5 +234,49 @@ async fn slow_client_does_not_stall_others() {
             _ => {}
         }
     }
-    assert!(dropped, "slow peer was never dropped although > peer_queue messages were pending");
+    assert!(dropped, "slow peer was never dropped although more than its queue budget was pending");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn throttled_client_is_not_dropped() {
+    // A client over the rate limit (60/s, burst 120) has its reads delayed. Its outbound
+    // queue must keep draining meanwhile. It used to stop while the connection slept, so a
+    // burst of other peers' traffic during a sleep filled it and the board dropped the client.
+    let server = TestServer::start().await;
+    let board = unique_board("throttle");
+    let mut t = Client::join(&server, &board, 1).await;
+    let mut tasks = Vec::new();
+    for s in 0..3u64 {
+        let mut c = Client::join(&server, &board, 10 + s).await;
+        tasks.push(tokio::spawn(async move {
+            // Once `t` is throttled: two bursts of 120 (each within the burst allowance, and
+            // refilled in between), so 360 RemoteOps for `t` arrive within milliseconds.
+            for round in 0..2 {
+                tokio::time::sleep(Duration::from_millis(if round == 0 { 500 } else { 2500 })).await;
+                for i in 0..120 {
+                    let (_, op) = c.create(ElementKind::Rectangle, i as f32, s as f32);
+                    c.send_ops(vec![op]);
+                }
+                c.drain();
+            }
+            c.pump_until("sender acks", Duration::from_secs(10), |c| c.pending.is_empty()).await;
+        }));
+    }
+    // 400 batches at once: ~4.7 s of throttling.
+    for i in 0..400 {
+        let (_, op) = t.create(ElementKind::Ellipse, i as f32, -1.0);
+        t.send_ops(vec![op]);
+    }
+    let t0 = Instant::now();
+    t.pump_until("throttled batches acked", Duration::from_secs(30), |c| c.pending.is_empty()).await;
+    eprintln!("400 throttled batches acked in {:?}", t0.elapsed());
+    for task in tasks {
+        task.await.unwrap();
+    }
+    t.pump_until("every element", STEP, |c| c.doc.len() == 1120).await;
+    assert!(!t.closed, "throttled client was dropped");
+    assert!(
+        t.events.iter().any(|e| matches!(e, ServerMsg::Error { code: ErrorCode::RateLimited, .. })),
+        "client was never throttled; the test is not exercising the limit"
+    );
 }

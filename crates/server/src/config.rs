@@ -13,10 +13,20 @@ pub struct Config {
     pub web_dir: PathBuf,
     /// `XTT_DB` (default `./xtt.db`): SQLite file path.
     pub db_path: PathBuf,
-    /// Write a snapshot after this many op batches since the last one (`XTT_SNAPSHOT_EVERY`).
+    /// Snapshot policy. A snapshot is written once the op bytes logged since the last one
+    /// reach `snapshot_log_ratio` × the last snapshot's size (and at least
+    /// `snapshot_min_log_bytes`), or after `snapshot_every` op batches (`XTT_SNAPSHOT_EVERY`),
+    /// but never more often than every `snapshot_min_interval` (`XTT_SNAPSHOT_SECS`). A dirty
+    /// board is always snapshotted when it closes.
     pub snapshot_every: u64,
-    /// Op batches retained (in memory and on disk) for `Sync::Delta` (`XTT_RETAIN_OPS`).
+    pub snapshot_min_interval: Duration,
+    pub snapshot_log_ratio: f64,
+    pub snapshot_min_log_bytes: usize,
+    /// Op batches retained (on disk, and in memory up to `retain_bytes`) for `Sync::Delta`
+    /// (`XTT_RETAIN_OPS`).
     pub retain_ops: u64,
+    /// Byte budget of the in-memory op log; a client further behind gets a snapshot.
+    pub retain_bytes: usize,
     /// Evict a board with no peers after this long (`XTT_BOARD_IDLE_SECS`).
     pub board_idle_evict: Duration,
     /// Close a connection that sent nothing (not even a WS pong) for this long (`XTT_CONN_IDLE_SECS`).
@@ -25,8 +35,12 @@ pub struct Config {
     pub ping_interval: Duration,
     /// First frame (Hello) must arrive within this.
     pub hello_timeout: Duration,
-    /// Bounded outbound queue per peer; a full queue drops the peer.
-    pub peer_queue: usize,
+    /// Outbound queue per peer, in bytes of queued frames. A peer whose queue would exceed
+    /// it is dropped (it reconnects and resyncs). A frame into an empty queue (e.g. a large
+    /// Welcome) is always accepted.
+    pub peer_queue_bytes: usize,
+    /// Cap on queued frames per peer, which bounds the overhead of many tiny frames.
+    pub peer_queue_frames: usize,
     /// Token bucket: sustained messages/second per connection.
     pub rate_per_sec: f64,
     /// Token bucket: burst size.
@@ -42,13 +56,18 @@ impl Default for Config {
             addr: "127.0.0.1:8080".parse().unwrap(),
             web_dir: "web".into(),
             db_path: "xtt.db".into(),
-            snapshot_every: 500,
+            snapshot_every: 20_000,
+            snapshot_min_interval: Duration::from_secs(30),
+            snapshot_log_ratio: 0.5,
+            snapshot_min_log_bytes: 256 << 10,
             retain_ops: 1000,
+            retain_bytes: 32 << 20,
             board_idle_evict: Duration::from_secs(60),
             conn_idle_timeout: Duration::from_secs(60),
             ping_interval: Duration::from_secs(20),
             hello_timeout: Duration::from_secs(10),
-            peer_queue: 256,
+            peer_queue_bytes: 16 << 20,
+            peer_queue_frames: 4096,
             rate_per_sec: 60.0,
             rate_burst: 120.0,
             public_origin: None,
@@ -72,6 +91,9 @@ impl Config {
         }
         if let Some(v) = env_num("XTT_SNAPSHOT_EVERY")? {
             c.snapshot_every = v.max(1);
+        }
+        if let Some(v) = env_num("XTT_SNAPSHOT_SECS")? {
+            c.snapshot_min_interval = Duration::from_secs(v);
         }
         if let Some(v) = env_num("XTT_RETAIN_OPS")? {
             c.retain_ops = v;

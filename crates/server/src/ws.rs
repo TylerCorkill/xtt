@@ -6,7 +6,7 @@
 //! 4001 protocol version mismatch.
 
 use crate::AppState;
-use crate::board::BoardCmd;
+use crate::board::{BoardCmd, PeerRx, peer_channel};
 use crate::ratelimit::TokenBucket;
 use crate::validate::{presence_ok, sanitize_name, valid_board_id, validate_ops};
 use axum::body::Bytes;
@@ -14,8 +14,10 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::Instrument;
 use xtt_doc::ClientId;
@@ -198,10 +200,11 @@ impl Conn {
         &self,
         name: &str,
         last_seq: Option<u64>,
-    ) -> Option<(mpsc::Sender<BoardCmd>, mpsc::Receiver<Bytes>)> {
+    ) -> Option<(mpsc::Sender<BoardCmd>, PeerRx)> {
+        let cfg = self.state.config();
         for _ in 0..3 {
             let board = self.state.registry().get_or_spawn(&self.board_id)?;
-            let (tx, rx) = mpsc::channel(self.state.config().peer_queue.max(1));
+            let (tx, rx) = peer_channel(cfg.peer_queue_frames, cfg.peer_queue_bytes);
             let (reply, done) = oneshot::channel();
             let cmd = BoardCmd::Join {
                 conn_id: self.conn_id,
@@ -221,68 +224,27 @@ impl Conn {
         None
     }
 
+    /// After the join, the socket is split: a reader (decode, validate, rate-limit, forward
+    /// to the board) and a writer (drain the board's outbound queue, pings, replies). A
+    /// throttled or backpressured reader therefore never stops outbound draining, so a
+    /// client that sends too fast isn't also dropped for falling behind.
     async fn serve(self, mut socket: WebSocket, name: String, last_seq: Option<u64>) {
         let cfg = self.state.config().clone();
-        let Some((board, mut out)) = self.join(&name, last_seq).await else {
+        let Some((board, out)) = self.join(&name, last_seq).await else {
             send_error(&mut socket, ErrorCode::Internal, "board unavailable").await;
             close(&mut socket, CLOSE_RESTART, "board unavailable").await;
             return;
         };
-        let mut shutdown = self.state.shutdown_rx();
-        let mut ops_bucket = TokenBucket::new(cfg.rate_per_sec, cfg.rate_burst);
-        let mut presence_bucket = TokenBucket::new(cfg.rate_per_sec, cfg.rate_burst);
-        let mut last_notice: Option<Instant> = None;
-        let mut ping =
-            tokio::time::interval_at(Instant::now() + cfg.ping_interval, cfg.ping_interval);
-        let idle = tokio::time::sleep(cfg.conn_idle_timeout);
-        tokio::pin!(idle);
-
-        loop {
-            tokio::select! {
-                biased;
-                _ = async { let _ = shutdown.wait_for(|v| *v).await; } => {
-                    close(&mut socket, CLOSE_RESTART, "server restarting").await;
-                    break;
-                }
-                frame = out.recv() => match frame {
-                    Some(b) => if !send_frame(&mut socket, Message::Binary(b)).await {
-                        tracing::info!("send stalled or failed; closing");
-                        break
-                    },
-                    None => {
-                        tracing::info!("dropped by board (slow consumer or board closing)");
-                        close(&mut socket, CLOSE_TRY_AGAIN, "fell behind; reconnect").await;
-                        break;
-                    }
-                },
-                inbound = socket.recv() => {
-                    let Some(Ok(msg)) = inbound else { break };
-                    idle.as_mut().reset(Instant::now() + cfg.conn_idle_timeout);
-                    let flow = match msg {
-                        Message::Binary(b) => {
-                            self.frame(&mut socket, &board, &b, &mut ops_bucket, &mut presence_bucket, &mut last_notice).await
-                        }
-                        Message::Text(_) => {
-                            send_error(&mut socket, ErrorCode::BadMessage, "binary frames only").await;
-                            Flow::Continue
-                        }
-                        Message::Close(_) => break,
-                        Message::Ping(_) | Message::Pong(_) => Flow::Continue,
-                    };
-                    if let Flow::Close(code, why) = flow {
-                        close(&mut socket, code, why).await;
-                        break;
-                    }
-                }
-                _ = ping.tick() => {
-                    if !send_frame(&mut socket, Message::Ping(Bytes::new())).await { break }
-                }
-                _ = &mut idle => {
-                    tracing::info!("idle timeout");
-                    close(&mut socket, CLOSE_IDLE, "idle timeout").await;
-                    break;
-                }
-            }
+        let (sink, stream) = socket.split();
+        let (ctrl_tx, ctrl_rx) = mpsc::channel(CTRL_QUEUE);
+        let writer = write_loop(sink, out, ctrl_rx, self.state.shutdown_rx(), cfg.ping_interval);
+        let reader = self.read_loop(stream, &board, ctrl_tx);
+        tokio::pin!(writer, reader);
+        tokio::select! {
+            () = &mut writer => {}
+            // The reader dropped its `ctrl` sender: the writer sends any close it asked for
+            // and stops.
+            () = &mut reader => writer.await,
         }
         let _ = board
             .send(BoardCmd::Leave {
@@ -292,9 +254,53 @@ impl Conn {
         tracing::debug!("connection closed");
     }
 
+    async fn read_loop(
+        &self,
+        mut stream: SplitStream<WebSocket>,
+        board: &mpsc::Sender<BoardCmd>,
+        ctrl: mpsc::Sender<Ctrl>,
+    ) {
+        let cfg = self.state.config().clone();
+        let mut ops_bucket = TokenBucket::new(cfg.rate_per_sec, cfg.rate_burst);
+        let mut presence_bucket = TokenBucket::new(cfg.rate_per_sec, cfg.rate_burst);
+        let mut last_notice: Option<Instant> = None;
+        let idle = tokio::time::sleep(cfg.conn_idle_timeout);
+        tokio::pin!(idle);
+        loop {
+            let msg = tokio::select! {
+                inbound = stream.next() => match inbound {
+                    Some(Ok(m)) => m,
+                    _ => return,
+                },
+                _ = &mut idle => {
+                    tracing::info!("idle timeout");
+                    let _ = ctrl.send(Ctrl::Close(CLOSE_IDLE, "idle timeout")).await;
+                    return;
+                }
+            };
+            idle.as_mut().reset(Instant::now() + cfg.conn_idle_timeout);
+            let flow = match msg {
+                Message::Binary(b) => {
+                    self.frame(&ctrl, board, &b, &mut ops_bucket, &mut presence_bucket, &mut last_notice)
+                        .await
+                }
+                Message::Text(_) => {
+                    reply_error(&ctrl, ErrorCode::BadMessage, "binary frames only").await;
+                    Flow::Continue
+                }
+                Message::Close(_) => return,
+                Message::Ping(_) | Message::Pong(_) => Flow::Continue,
+            };
+            if let Flow::Close(code, why) = flow {
+                let _ = ctrl.send(Ctrl::Close(code, why)).await;
+                return;
+            }
+        }
+    }
+
     async fn frame(
         &self,
-        socket: &mut WebSocket,
+        ctrl: &mpsc::Sender<Ctrl>,
         board: &mpsc::Sender<BoardCmd>,
         bytes: &[u8],
         ops_bucket: &mut TokenBucket,
@@ -305,12 +311,7 @@ impl Conn {
             Ok(m) => m,
             Err(e) => {
                 tracing::debug!(error = %e, "undecodable frame");
-                send_error(
-                    socket,
-                    ErrorCode::BadMessage,
-                    format!("undecodable frame: {e}"),
-                )
-                .await;
+                reply_error(ctrl, ErrorCode::BadMessage, format!("undecodable frame: {e}")).await;
                 return Flow::Continue;
             }
         };
@@ -325,31 +326,27 @@ impl Conn {
             return Flow::Continue;
         }
         // Everything else is throttled (never dropped): over the limit we stop reading the
-        // socket until the bucket refills, which backpressures the client.
+        // socket until the bucket refills, which backpressures the client. Outbound frames
+        // keep flowing meanwhile (the writer is a separate loop).
         let delay = ops_bucket.take_or_delay();
         if !delay.is_zero() {
             if last_notice.is_none_or(|t| t.elapsed() >= RATE_LIMIT_NOTICE_EVERY) {
                 *last_notice = Some(Instant::now());
                 tracing::info!("rate limited; throttling");
-                send_error(
-                    socket,
-                    ErrorCode::RateLimited,
-                    "rate limited; messages are being delayed",
-                )
-                .await;
+                reply_error(ctrl, ErrorCode::RateLimited, "rate limited; messages are being delayed").await;
             }
             tokio::time::sleep(delay).await;
         }
         match msg {
             ClientMsg::Hello { .. } => {
-                send_error(socket, ErrorCode::BadMessage, "duplicate Hello").await;
+                reply_error(ctrl, ErrorCode::BadMessage, "duplicate Hello").await;
                 Flow::Continue
             }
             ClientMsg::Ops { batch_id, ops } => {
                 if let Err(inv) = validate_ops(self.client_id, &ops) {
                     tracing::info!(batch_id, code = ?inv.code, message = %inv.message, "batch rejected");
-                    send(
-                        socket,
+                    reply(
+                        ctrl,
                         &ServerMsg::Nack {
                             batch_id,
                             code: inv.code,
@@ -387,10 +384,125 @@ impl Conn {
                 Flow::Continue
             }
             ClientMsg::Ping(n) => {
-                send(socket, &ServerMsg::Pong(n)).await;
+                reply(ctrl, &ServerMsg::Pong(n)).await;
                 Flow::Continue
             }
             ClientMsg::Presence(_) => unreachable!(),
+        }
+    }
+}
+
+/// Reader → writer.
+enum Ctrl {
+    /// A reply frame (Error, Nack, Pong).
+    Frame(Bytes),
+    /// Send a close frame and stop.
+    Close(u16, &'static str),
+}
+
+const CTRL_QUEUE: usize = 64;
+/// Most outbound frames written before one flush.
+const MAX_BATCH_FRAMES: usize = 64;
+/// Stop adding frames to a flush once this many bytes are buffered.
+const MAX_BATCH_BYTES: usize = 1 << 20;
+
+async fn reply(ctrl: &mpsc::Sender<Ctrl>, msg: &ServerMsg) {
+    if let Ok(b) = encode(msg) {
+        let _ = ctrl.send(Ctrl::Frame(Bytes::from(b))).await;
+    }
+}
+
+async fn reply_error(ctrl: &mpsc::Sender<Ctrl>, code: ErrorCode, message: impl Into<String>) {
+    reply(
+        ctrl,
+        &ServerMsg::Error {
+            code,
+            message: message.into(),
+        },
+    )
+    .await;
+}
+
+type Sink = SplitSink<WebSocket, Message>;
+
+/// Write `first`, then (if `more` is given) up to `MAX_BATCH_FRAMES` already-queued
+/// frames, then flush once — all under one `SEND_TIMEOUT`.
+async fn send_batch(sink: &mut Sink, first: Message, more: Option<&mut PeerRx>) -> bool {
+    let write = async {
+        let mut bytes = match &first {
+            Message::Binary(b) => b.len(),
+            _ => 0,
+        };
+        sink.feed(first).await?;
+        if let Some(out) = more {
+            for _ in 1..MAX_BATCH_FRAMES {
+                if bytes >= MAX_BATCH_BYTES {
+                    break;
+                }
+                let Some(b) = out.try_recv() else { break };
+                bytes += b.len();
+                sink.feed(Message::Binary(b)).await?;
+            }
+        }
+        sink.flush().await
+    };
+    matches!(tokio::time::timeout(SEND_TIMEOUT, write).await, Ok(Ok(())))
+}
+
+async fn close_sink(sink: &mut Sink, code: u16, reason: &str) {
+    let frame = Message::Close(Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    }));
+    send_batch(sink, frame, None).await;
+}
+
+async fn write_loop(
+    mut sink: Sink,
+    mut out: PeerRx,
+    mut ctrl: mpsc::Receiver<Ctrl>,
+    mut shutdown: watch::Receiver<bool>,
+    ping_interval: Duration,
+) {
+    let mut ping = tokio::time::interval_at(Instant::now() + ping_interval, ping_interval);
+    loop {
+        tokio::select! {
+            biased;
+            _ = async { let _ = shutdown.wait_for(|v| *v).await; } => {
+                close_sink(&mut sink, CLOSE_RESTART, "server restarting").await;
+                return;
+            }
+            c = ctrl.recv() => match c {
+                Some(Ctrl::Frame(b)) => {
+                    if !send_batch(&mut sink, Message::Binary(b), None).await {
+                        return;
+                    }
+                }
+                Some(Ctrl::Close(code, why)) => {
+                    close_sink(&mut sink, code, why).await;
+                    return;
+                }
+                // Reader finished: the socket is closed or closing.
+                None => return,
+            },
+            frame = out.recv() => match frame {
+                Some(b) => {
+                    if !send_batch(&mut sink, Message::Binary(b), Some(&mut out)).await {
+                        tracing::info!("send stalled or failed; closing");
+                        return;
+                    }
+                }
+                None => {
+                    tracing::info!("dropped by board (slow consumer or board closing)");
+                    close_sink(&mut sink, CLOSE_TRY_AGAIN, "fell behind; reconnect").await;
+                    return;
+                }
+            },
+            _ = ping.tick() => {
+                if !send_batch(&mut sink, Message::Ping(Bytes::new()), None).await {
+                    return;
+                }
+            }
         }
     }
 }

@@ -11,7 +11,7 @@
 //!     only when changed.
 //!   * `poll()` — call EVERY frame: drives the socket, flushes ops/presence/pings, and
 //!     returns inbound events. Apply them in order: `Snapshot(els)` →
-//!     `store.replace_with_snapshot(els)`; `RemoteOps(ops)` → `store.apply_all(&ops)`
+//!     `store.replace_with_snapshot(els)`; `RemoteOps(ops)` → `store.apply_all_owned(ops)`
 //!     (also emitted right after a Snapshot carrying our still-pending local ops).
 //!
 //! The protocol logic lives in [`engine::SyncEngine`] (pure, native-testable); this file

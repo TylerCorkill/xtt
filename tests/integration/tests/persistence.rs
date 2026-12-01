@@ -35,7 +35,7 @@ async fn server_restart_preserves_board() {
 #[tokio::test]
 async fn many_batches_survive_restart_past_snapshot_threshold() {
     // Small thresholds so a few hundred batches cross snapshot + truncation several times.
-    let mut server = TestServer::start_with(&[("XTT_SNAPSHOT_EVERY", "50"), ("XTT_RETAIN_OPS", "100")]).await;
+    let mut server = TestServer::start_with(&[("XTT_SNAPSHOT_EVERY", "50"), ("XTT_SNAPSHOT_SECS", "0"), ("XTT_RETAIN_OPS", "100")]).await;
     let board = unique_board("snap");
     let mut rng = Rng::from_env();
     let mut a = Client::join(&server, &board, 1).await;
