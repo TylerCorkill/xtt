@@ -112,8 +112,8 @@ and talk to it only through WS (`/ws/{board}`, postcard binary frames) and HTTP
 |---|---|---|
 | Frame rate at 5k elements (pan/zoom) | 60 fps (p95 frame time under 16.7 ms) on an M-series Mac with Chrome WebGPU; at least 30 fps on WebGL2 | e2e perf probe (seed 5k elements via WS, measure rAF deltas); manual DevTools |
 | Remote op visible on localhost | under 200 ms p99 (server fan-out p99 under 20 ms) | integration soak prints p50/p95/p99 send to RemoteOps |
-| Soak | 20 clients for 30 s: no errors, all converge, p99 fan-out under 50 ms | `cargo test -p xtt-integration-tests --release -- --ignored soak` |
-| Cold join of a 5k-element board | Welcome under 500 ms | integration (late joiner) |
+| Soak | 20 clients for 30 s: no errors, all converge, p99 fan-out under 50 ms | `cargo test -p xtt-integration-tests --release --test soak -- --ignored --nocapture` (random and freehand traffic; release tests use a release server) |
+| Cold join of a 5k-element board | Welcome under 500 ms | `cold_join.rs` prints Hello → Welcome for a loaded board and after a restart; asserted under `--release` |
 
 ## 7. Entry and exit criteria
 
@@ -127,7 +127,7 @@ Exit (release go):
 
 ## 8. Automated test inventory (current)
 
-Integration tests live in `tests/integration/tests/`. There are 29 tests; `soak` is ignored by default.
+Integration tests live in `tests/integration/tests/`. There are 32 tests; `soak` and `soak_freehand` are ignored by default. Under `--release` the harness builds and spawns a release server (`XTT_SERVER_BIN` still overrides it).
 
 | file | tests |
 |---|---|
@@ -135,7 +135,8 @@ Integration tests live in `tests/integration/tests/`. There are 29 tests; `soak`
 | robustness.rs | version mismatch gives Error then close; garbage, empty, text, truncated and second-Hello frames are rejected and the board survives; Ops before Hello; frame over 1 MiB; 880 KB batch (accepted or cleanly rejected); ghost Set and NaN/inf ops leave the export parseable; slow non-reading peer is dropped while 4 senders keep ack latency under 1 s |
 | persistence.rs | SIGKILL + restart preserves the board and seq never goes backwards; 300 batches with snapshot_every=50 and retain=100 survive a restart, last_seq outside retention gets a Snapshot; presence is relayed, not persisted and doesn't consume seq; presence flood is tolerated; HTTP routes and bad ids |
 | edge.rs | duplicate client_id (duplicated tab); conflicting Create kinds; last_seq ahead of server gets a Snapshot; delete vs concurrent move; reconnect storm |
-| soak.rs | mini_soak (5×3 s, always on); soak (20×30 s, `--ignored`), which prints latency p50/p95/p99 |
+| soak.rs | mini_soak and mini_soak_freehand (5×3 s, always on); soak (20×30 s random batches, `--ignored`) and soak_freehand (20×30 s, each client streams a growing pen stroke as `Set Points` every 40 ms, `--ignored`); all print latency p50/p95/p99 and upload volume |
+| cold_join.rs | seed 5k elements, time a fresh Hello → Welcome snapshot with the board loaded and after a server restart (500 ms target asserted under `--release`) |
 
 E2E specs live in `tests/e2e/specs/`. There are 16, each run under the `webgpu` and `webgl2` projects.
 
@@ -143,4 +144,4 @@ E2E specs live in `tests/e2e/specs/`. There are 16, each run under the `webgpu` 
 |---|---|
 | collab.spec.ts | A's rectangle appears in B (export plus pixels); remote cursor and avatar; undo isolation plus redo; reload persistence; offline then online sync; peer-left avatar removal |
 | ui.spec.ts | letter and number shortcuts set aria-pressed; shortcuts are ignored in the text editor (emoji and RTL round-trip); tool returns to select unless locked; undo/redo disabled state; Delete tombstones; a11y names and roles; backend matches project and the fallback notice; zoom extremes |
-| perf.spec.ts | 5k elements seeded by `xtt-seed`, pan frame-time p95 (soft assertion, budgets 20 ms for WebGPU and 34 ms for WebGL2) |
+| perf.spec.ts | Boards seeded by `xtt-seed`; each probe prints rAF frame p50/p95 plus `build_ms` and re-tessellation / re-shape counts from `window.__xtt_render_stats` (`localStorage['xtt:stats']`). Probes: 5k pan (soft p95 budget 20 ms WebGPU, 34 ms WebGL2), ~3k-point freehand stroke on 5k, dragging a 1k selection, marquee over 5k, zoom on 5k text elements |

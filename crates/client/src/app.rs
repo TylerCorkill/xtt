@@ -103,11 +103,19 @@ mod imp {
         reload_shown: bool,
         /// `localStorage['xtt:debug']` set → log queued events.
         debug: bool,
+        /// `localStorage['xtt:stats']` (or `xtt:debug`) set → publish renderer stats as
+        /// `window.__xtt_render_stats` (JSON string) after every rendered frame.
+        stats: bool,
         queue: Queue,
     }
 
     fn now() -> f64 {
         dom::window().performance().map(|p| p.now()).unwrap_or(0.0)
+    }
+
+    /// True when `localStorage[key]` is set (any value).
+    fn local_flag(key: &str) -> bool {
+        dom::window().local_storage().ok().flatten().and_then(|s| s.get_item(key).ok().flatten()).is_some()
     }
 
     fn is_dark() -> bool {
@@ -169,7 +177,8 @@ mod imp {
             last_selection_len: 0,
             last_dpr: 0.0,
             reload_shown: false,
-            debug: dom::window().local_storage().ok().flatten().and_then(|s| s.get_item("xtt:debug").ok().flatten()).is_some(),
+            debug: local_flag("xtt:debug"),
+            stats: local_flag("xtt:stats") || local_flag("xtt:debug"),
             queue: queue.clone(),
         }));
         app.borrow_mut().resize();
@@ -676,6 +685,25 @@ mod imp {
             self.overlay.theme = theme;
             let background = theme.background();
             self.renderer.render(&Scene { camera: &self.camera, elements: &visible, overlay: &self.overlay, background });
+            if self.stats {
+                self.publish_stats();
+            }
+        }
+
+        /// `window.__xtt_render_stats`: renderer stats plus the camera (so probes can map world
+        /// to screen), the store size and the selection size.
+        fn publish_stats(&self) {
+            let c = &self.camera;
+            let extra = format!(
+                "\"camera\":{{\"x\":{},\"y\":{},\"zoom\":{}}},\"store_elements\":{},\"selected\":{}",
+                c.x,
+                c.y,
+                c.zoom,
+                self.store.live_count(),
+                self.tools.selection.len()
+            );
+            let json = self.renderer.stats().to_json(self.renderer.backend_name(), self.last_frame_ms, &extra);
+            let _ = js_sys::Reflect::set(&dom::window(), &"__xtt_render_stats".into(), &json.into());
         }
 
         /// Ease drawn cursor positions toward the latest presence. Returns true while moving.

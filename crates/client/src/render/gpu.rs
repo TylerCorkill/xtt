@@ -321,6 +321,10 @@ impl Gpu {
         s.draw_calls = draws;
         s.retessellated = self.path_cache.misses;
         s.reshaped_text = self.text.layout.reshaped;
+        s.total_build_ms += s.build_ms as f64;
+        s.total_cpu_ms += s.cpu_ms as f64;
+        s.total_retessellated += s.retessellated as u64;
+        s.total_reshaped_text += s.reshaped_text as u64;
         cmd
     }
 
