@@ -604,3 +604,115 @@ fn long_pen_stroke_is_capped() {
     assert!(e.points.len() <= xtt_doc::validate::MAX_POINTS, "committed {} points", e.points.len());
     assert!(e.points.len() > 100, "stroke over-simplified to {} points", e.points.len());
 }
+
+/// The live pen stroke stays in tool state (drawn as the overlay preview); the store only
+/// gets a throttled, simplified copy, and the final points on pointer-up.
+#[test]
+fn pen_stroke_is_previewed_and_synced_on_a_throttle() {
+    let mut h = H::new();
+    h.tool(Tool::Pen);
+    let t0 = 10_000.0;
+    let y = |x: f32| (x * 0.1).sin() * 30.0 + 100.0;
+    let at = |x: f32, t: f64| PointerInfo { screen: pt(x, y(x)), time_ms: t, ..Default::default() };
+    h.ev(InputEvent::PointerDown(at(0.0, t0)));
+    let id = h.live()[0].id;
+    h.tools.take_ops();
+    // 20 moves in 100 ms: no store writes, but the preview grows and re-renders.
+    for i in 1..=20 {
+        let v = h.tools.version;
+        h.ev(InputEvent::PointerMove(at(i as f32 * 5.0, t0 + i as f64 * 5.0)));
+        assert!(h.tools.version > v, "each new point re-renders");
+    }
+    assert!(h.tools.take_ops().is_empty(), "nothing sent inside the throttle window");
+    assert_eq!(h.store.doc.get(id).unwrap().points.len(), 1);
+    let mut ov = Overlay::default();
+    h.tools.fill_overlay(&h.store, &mut ov);
+    let pv = ov.preview.as_ref().expect("preview");
+    assert_eq!((pv.id, pv.points.len(), pv.transform), (id, 21, Transform::default()));
+    assert_eq!(pv.points[20], pt(100.0, y(100.0)), "world-space points");
+    // Past the throttle: one simplified Transform + Points update.
+    h.ev(InputEvent::PointerMove(at(105.0, t0 + 200.0)));
+    let ops = h.tools.take_ops();
+    assert_eq!(ops.len(), 2);
+    let live = h.store.doc.get(id).unwrap().points.len();
+    assert!(live > 1 && live <= 22, "simplified live copy, got {live}");
+    h.ev(InputEvent::PointerUp(at(110.0, t0 + 210.0)));
+    let mut ov = Overlay::default();
+    h.tools.fill_overlay(&h.store, &mut ov);
+    assert!(ov.preview.is_none(), "preview cleared on commit");
+    let t = h.t_of(id);
+    assert!(approx(t.x, 0.0) && approx(t.x + t.w, 110.0), "final stroke spans the whole drag: {t:?}");
+}
+
+#[test]
+fn pen_cancel_removes_the_stroke() {
+    let mut h = H::new();
+    h.tool(Tool::Pen);
+    h.down(0.0, 0.0, NONE);
+    h.mv(50.0, 50.0, NONE);
+    h.ev(InputEvent::KeyDown { key: "Escape".into(), code: "Escape".into(), mods: NONE, repeat: false });
+    assert!(h.live().is_empty());
+    let mut ov = Overlay::default();
+    h.tools.fill_overlay(&h.store, &mut ov);
+    assert!(ov.preview.is_none());
+}
+
+#[test]
+fn arrows_follow_targets_via_the_reverse_index() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 100.0, 100.0);
+    h.rect(300.0, 0.0, 100.0, 100.0);
+    h.rect(0.0, 300.0, 50.0, 50.0);
+    h.tool(Tool::Arrow);
+    h.drag((50.0, 50.0), (350.0, 50.0), NONE);
+    let arrow = h.tools.selection[0];
+    assert_eq!(h.store.arrows_bound_to(a).collect::<Vec<_>>(), vec![arrow]);
+    let before = h.t_of(arrow);
+    h.tool(Tool::Select);
+    h.drag((400.0, 50.0), (400.0, 250.0), NONE); // grab b by its outline
+    assert!(h.t_of(arrow).h > before.h + 100.0, "arrow follows the moved target");
+    let after = h.t_of(arrow);
+    h.drag((0.0, 325.0), (100.0, 425.0), NONE);
+    assert_eq!(h.t_of(arrow), after, "moving an unrelated shape leaves the arrow alone");
+}
+
+#[test]
+fn merge_input_rules() {
+    let mv = |id: i32, buttons: u16, x: f32| {
+        InputEvent::PointerMove(PointerInfo { screen: pt(x, 0.0), pointer_id: id, buttons, ..Default::default() })
+    };
+    assert_eq!(merge_input(&mv(1, 1, 0.0), &mv(1, 1, 5.0), true), Some(mv(1, 1, 5.0)));
+    assert_eq!(merge_input(&mv(1, 1, 0.0), &mv(1, 1, 5.0), false), None, "pen/eraser keep every sample");
+    assert_eq!(merge_input(&mv(1, 1, 0.0), &mv(2, 1, 5.0), true), None, "different pointers");
+    assert_eq!(merge_input(&mv(1, 0, 0.0), &mv(1, 1, 5.0), true), None, "buttons changed");
+    let wheel = |x: f32, dx: f32, dy: f32, mods: Modifiers| InputEvent::Wheel { screen: pt(x, 0.0), dx, dy, mods };
+    assert_eq!(merge_input(&wheel(0.0, 1.0, 2.0, NONE), &wheel(9.0, 3.0, 4.0, NONE), true), Some(wheel(9.0, 4.0, 6.0, NONE)));
+    assert_eq!(merge_input(&wheel(0.0, 0.0, 2.0, NONE), &wheel(0.0, 0.0, 2.0, SHIFT), true), None, "different mods");
+    assert_eq!(merge_input(&wheel(0.0, 0.0, 2.0, SHIFT), &wheel(0.0, 1.0, 2.0, SHIFT), true), None);
+    let ctrl = Modifiers { ctrl: true, ..NONE };
+    assert_eq!(merge_input(&wheel(5.0, 0.0, 10.0, ctrl), &wheel(5.0, 0.0, 20.0, ctrl), true), Some(wheel(5.0, 0.0, 30.0, ctrl)));
+    assert_eq!(merge_input(&wheel(5.0, 0.0, 10.0, ctrl), &wheel(6.0, 0.0, 20.0, ctrl), true), None, "zoom anchor moved");
+    assert_eq!(merge_input(&wheel(5.0, 0.0, 40.0, ctrl), &wheel(5.0, 0.0, 40.0, ctrl), true), None, "past the zoom clamp");
+    assert_eq!(merge_input(&mv(1, 1, 0.0), &wheel(0.0, 0.0, 1.0, NONE), true), None);
+}
+
+/// Merged wheel events move the camera like replaying them one by one.
+#[test]
+fn merged_wheel_matches_sequential_replay() {
+    let ctrl = Modifiers { ctrl: true, ..NONE };
+    let evs = [
+        InputEvent::Wheel { screen: pt(300.0, 200.0), dx: 0.0, dy: 12.0, mods: ctrl },
+        InputEvent::Wheel { screen: pt(300.0, 200.0), dx: 0.0, dy: -7.0, mods: ctrl },
+        InputEvent::Wheel { screen: pt(0.0, 0.0), dx: 3.0, dy: 40.0, mods: NONE },
+        InputEvent::Wheel { screen: pt(9.0, 9.0), dx: -1.0, dy: 25.0, mods: NONE },
+    ];
+    let mut seq = H::new();
+    for e in &evs {
+        seq.ev(e.clone());
+    }
+    let mut merged = H::new();
+    merged.ev(merge_input(&evs[0], &evs[1], true).unwrap());
+    merged.ev(merge_input(&evs[2], &evs[3], true).unwrap());
+    assert!(approx(seq.cam.zoom, merged.cam.zoom));
+    assert!((seq.cam.x - merged.cam.x).abs() < 1e-2 && (seq.cam.y - merged.cam.y).abs() < 1e-2);
+}

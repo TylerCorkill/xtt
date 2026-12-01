@@ -205,9 +205,23 @@ mod imp {
         Modifiers { shift: e.shift_key(), ctrl: e.ctrl_key(), alt: e.alt_key(), meta: e.meta_key() }
     }
 
-    fn pointer_info(canvas: &HtmlCanvasElement, e: &PointerEvent) -> PointerInfo {
+    /// Canvas top-left in client coordinates, cached so input handlers don't force a layout
+    /// read (`getBoundingClientRect`) per event. Refreshed by the ResizeObserver and on
+    /// window resize/scroll.
+    type CanvasOrigin = Rc<std::cell::Cell<Point>>;
+
+    fn read_origin(canvas: &HtmlCanvasElement) -> Point {
         let r = canvas.get_bounding_client_rect();
-        let screen = Point { x: e.client_x() as f32 - r.left() as f32, y: e.client_y() as f32 - r.top() as f32 };
+        Point { x: r.left() as f32, y: r.top() as f32 }
+    }
+
+    fn to_canvas(o: &CanvasOrigin, client_x: i32, client_y: i32) -> Point {
+        let o = o.get();
+        Point { x: client_x as f32 - o.x, y: client_y as f32 - o.y }
+    }
+
+    fn pointer_info(o: &CanvasOrigin, e: &PointerEvent) -> PointerInfo {
+        let screen = to_canvas(o, e.client_x(), e.client_y());
         PointerInfo {
             screen,
             world: screen,
@@ -260,38 +274,53 @@ mod imp {
         let doc = dom::document();
         let canvas = app.borrow().canvas.clone();
         let cv: &web_sys::EventTarget = canvas.as_ref();
+        let origin: CanvasOrigin = Rc::new(std::cell::Cell::new(read_origin(&canvas)));
+        {
+            let (o, c) = (origin.clone(), canvas.clone());
+            listen::<web_sys::Event>(&win, "resize", None, move |_| o.set(read_origin(&c)))?;
+        }
+        {
+            // Capture: scrolling any ancestor can move the canvas.
+            let (o, c) = (origin.clone(), canvas.clone());
+            let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| o.set(read_origin(&c)));
+            let opts = web_sys::AddEventListenerOptions::new();
+            opts.set_capture(true);
+            opts.set_passive(true);
+            win.add_event_listener_with_callback_and_add_event_listener_options("scroll", cb.as_ref().unchecked_ref(), &opts)?;
+            cb.forget();
+        }
 
         // Pointer input on the canvas.
         {
-            let (q, c) = (q.clone(), canvas.clone());
+            let (q, c, o) = (q.clone(), canvas.clone(), origin.clone());
             listen::<PointerEvent>(cv, "pointerdown", None, move |e| {
                 let _ = c.set_pointer_capture(e.pointer_id());
                 let _ = c.focus(); // may blur the text editor → CommitText (queued first, fine)
                 dom::xtt_call("closeContextMenu", &[]);
-                push(&q, AppEvent::Input(InputEvent::PointerDown(pointer_info(&c, &e))));
+                push(&q, AppEvent::Input(InputEvent::PointerDown(pointer_info(&o, &e))));
                 if e.button() == 1 {
                     e.prevent_default(); // no autoscroll
                 }
             })?;
         }
         {
-            let (q, c) = (q.clone(), canvas.clone());
+            let (q, o) = (q.clone(), origin.clone());
             listen::<PointerEvent>(cv, "pointermove", None, move |e| {
-                push(&q, AppEvent::Input(InputEvent::PointerMove(pointer_info(&c, &e))));
+                push(&q, AppEvent::Input(InputEvent::PointerMove(pointer_info(&o, &e))));
             })?;
         }
         {
-            let (q, c, a) = (q.clone(), canvas.clone(), app.clone());
+            let (q, o, a) = (q.clone(), origin.clone(), app.clone());
             listen::<PointerEvent>(cv, "pointerup", None, move |e| {
-                push(&q, AppEvent::Input(InputEvent::PointerUp(pointer_info(&c, &e))));
+                push(&q, AppEvent::Input(InputEvent::PointerUp(pointer_info(&o, &e))));
                 // After the browser's mousedown focus handling, so the text editor keeps focus.
                 drain_now(&a);
             })?;
         }
         {
-            let (q, c) = (q.clone(), canvas.clone());
+            let (q, o) = (q.clone(), origin.clone());
             listen::<PointerEvent>(cv, "pointercancel", None, move |e| {
-                push(&q, AppEvent::Input(InputEvent::PointerCancel(pointer_info(&c, &e))));
+                push(&q, AppEvent::Input(InputEvent::PointerCancel(pointer_info(&o, &e))));
             })?;
         }
         {
@@ -299,7 +328,7 @@ mod imp {
             listen::<PointerEvent>(cv, "pointerleave", None, move |_| push(&q, AppEvent::Input(InputEvent::PointerLeave)))?;
         }
         {
-            let (q, c) = (q.clone(), canvas.clone());
+            let (q, c, o) = (q.clone(), canvas.clone(), origin.clone());
             listen::<WheelEvent>(cv, "wheel", Some(false), move |e| {
                 e.prevent_default();
                 let scale = match e.delta_mode() {
@@ -307,8 +336,7 @@ mod imp {
                     2 => c.client_height() as f64,
                     _ => 1.0,
                 };
-                let r = c.get_bounding_client_rect();
-                let screen = Point { x: e.client_x() as f32 - r.left() as f32, y: e.client_y() as f32 - r.top() as f32 };
+                let screen = to_canvas(&o, e.client_x(), e.client_y());
                 push(
                     &q,
                     AppEvent::Input(InputEvent::Wheel {
@@ -513,8 +541,11 @@ mod imp {
             listen::<web_sys::Event>(&win, "xtt:theme", None, move |_| push(&q, AppEvent::Theme))?;
         }
         {
-            let q = q.clone();
-            let cb = Closure::<dyn FnMut(js_sys::Array)>::new(move |_entries| push(&q, AppEvent::Resize));
+            let (q, o, c) = (q.clone(), origin.clone(), canvas.clone());
+            let cb = Closure::<dyn FnMut(js_sys::Array)>::new(move |_entries| {
+                o.set(read_origin(&c));
+                push(&q, AppEvent::Resize);
+            });
             let ro = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref())?;
             ro.observe(&canvas);
             cb.forget();
@@ -571,16 +602,15 @@ mod imp {
         fn drain_events(&mut self) {
             let events: Vec<AppEvent> = std::mem::take(&mut *self.queue.borrow_mut());
             let mut events = events.into_iter().peekable();
-            while let Some(ev) = events.next() {
-                // Drop a pointer move that is immediately superseded by another move of the
-                // same pointer: replaying every queued sample makes slow gestures (a large
-                // marquee) fall further behind each frame until the page freezes.
-                if let (AppEvent::Input(InputEvent::PointerMove(a)), Some(AppEvent::Input(InputEvent::PointerMove(b)))) =
-                    (&ev, events.peek())
-                    && a.pointer_id == b.pointer_id
-                    && self.tools.can_coalesce_moves()
-                {
-                    continue;
+            while let Some(mut ev) = events.next() {
+                // Merge runs of queued input that replay to the same result (a move superseded
+                // by the next move of the same pointer, consecutive wheel pans/zooms): replaying
+                // every queued sample makes slow gestures (a large marquee) fall further behind
+                // each frame until the page freezes.
+                while let (AppEvent::Input(a), Some(AppEvent::Input(b))) = (&ev, events.peek()) {
+                    let Some(merged) = tools::merge_input(a, b, self.tools.can_coalesce_moves()) else { break };
+                    events.next();
+                    ev = AppEvent::Input(merged);
                 }
                 if self.debug && !matches!(ev, AppEvent::Input(InputEvent::PointerMove(_))) {
                     web_sys::console::log_1(&format!("xtt ev {ev:?} tool={:?} editing={}", self.tools.tool, self.tools.editing.is_some()).into());

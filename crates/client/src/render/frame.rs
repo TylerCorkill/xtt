@@ -123,6 +123,17 @@ pub fn element_aabb(el: &Element) -> Rect {
     r
 }
 
+/// Bounds of the overlay preview. Its points may be world space with an identity transform
+/// (a live stroke), so use the points rather than the transform's box.
+fn preview_aabb(el: &Element) -> Rect {
+    if el.points.is_empty() {
+        return element_aabb(el);
+    }
+    let (a, b) = el.bounds();
+    let pad = el.stroke_width.max(0.0) + 1.0;
+    Rect { x: a.x - pad, y: a.y - pad, w: b.x - a.x + 2.0 * pad, h: b.y - a.y + 2.0 * pad }
+}
+
 pub fn intersects(a: &Rect, b: &Rect) -> bool {
     a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h
 }
@@ -316,12 +327,16 @@ pub fn build_frame(scene: &Scene, cache: &mut PathCache, measure: &mut Measure, 
     let view = cam.view_rect();
     let mut els: Vec<&Element> = Vec::with_capacity(scene.elements.len() + 1);
     let mut items: Vec<LayerItem> = Vec::with_capacity(scene.elements.len() + 1);
-    for e in scene.elements.iter().copied().filter(|e| e.is_live()).chain(ov.preview.as_ref()) {
+    // The preview (a stroke being drawn) replaces the store element with the same id.
+    let preview_id = ov.preview.as_ref().map(|p| p.id);
+    let is_preview = |e: &Element| ov.preview.as_ref().is_some_and(|p| std::ptr::eq(p, e));
+    let scene_els = scene.elements.iter().copied().filter(|e| e.is_live() && Some(e.id) != preview_id);
+    for e in scene_els.chain(ov.preview.as_ref()) {
         let e = match dimmed(e) {
             Some(i) => &erasing[i],
             None => e,
         };
-        let rect = element_aabb(e);
+        let rect = if is_preview(e) { preview_aabb(e) } else { element_aabb(e) };
         if !intersects(&rect, &view) {
             continue;
         }
@@ -363,7 +378,7 @@ pub fn build_frame(scene: &Scene, cache: &mut PathCache, measure: &mut Measure, 
         for &i in members {
             let e = els[i];
             if pipe_of(e.kind) == Pipe::Path {
-                let m = cache.get(e, tol_bucket, tol, theme);
+                let m = if is_preview(e) { cache.get_live(e, tol_bucket, tol, theme) } else { cache.get(e, tol_bucket, tol, theme) };
                 out.mesh.extend(m);
             }
         }
@@ -674,6 +689,20 @@ mod tests {
         let f = build(&els, &ov);
         assert_eq!(f.texts.len(), 1);
         assert_eq!(f.shapes.len(), 2, "sticky body + preview rect");
+    }
+
+    #[test]
+    fn live_stroke_preview_replaces_its_store_element() {
+        let mut stale = el(ElementKind::Freehand, 0.0, 0.0);
+        stale.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 5.0, y: 5.0 }];
+        let mut live = Element::new(stale.id, ElementKind::Freehand);
+        live.stroke_width = 2.0;
+        live.points = (0..200).map(|i| Point { x: 300.0 + i as f32, y: 300.0 }).collect();
+        let ov = Overlay { preview: Some(live), ..Default::default() };
+        let f = build(&[stale], &ov);
+        assert!(!f.mesh.is_empty());
+        let xs = f.mesh.verts.iter().map(|v| v.pos[0]);
+        assert!(xs.fold(f32::MAX, f32::min) > 290.0, "stale store copy not drawn, preview is");
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub mod hit;
 use std::collections::{HashMap, HashSet};
 
 use rstar::{AABB, RTree, RTreeObject};
-use xtt_doc::{Applied, Document, Element, ElementId, Op, Point, paint_cmp};
+use xtt_doc::{Applied, Bindings, Document, Element, ElementId, ElementKind, Op, Point, paint_cmp};
 use xtt_protocol::Rect;
 
 pub use hit::hit_element;
@@ -55,6 +55,10 @@ pub struct Store {
     boxes: HashMap<ElementId, AABB<[f32; 2]>>,
     elem_versions: HashMap<ElementId, u64>,
     dirty: Dirty,
+    /// Bound element → live arrows bound to it (start or end).
+    arrows_by_target: HashMap<ElementId, HashSet<ElementId>>,
+    /// Live arrow → its bindings as indexed in `arrows_by_target`.
+    arrow_bindings: HashMap<ElementId, Bindings>,
 }
 
 fn rect_aabb(r: Rect) -> AABB<[f32; 2]> {
@@ -76,6 +80,7 @@ impl Store {
         if let Applied::Changed(id) = r {
             self.version += 1;
             self.reindex(id);
+            self.reindex_arrow(id);
             self.dirty.ids.insert(id);
             self.elem_versions.insert(id, self.version);
         }
@@ -109,6 +114,49 @@ impl Store {
             .collect();
         self.boxes = entries.iter().map(|e| (e.id, e.aabb)).collect();
         self.tree = RTree::bulk_load(entries);
+        self.arrows_by_target.clear();
+        self.arrow_bindings.clear();
+        let arrows: Vec<ElementId> = self.doc.all().filter(|e| e.kind == ElementKind::Arrow).map(|e| e.id).collect();
+        for id in arrows {
+            self.reindex_arrow(id);
+        }
+    }
+
+    /// Keep the arrow-binding reverse index in sync with element `id` (any kind: its kind,
+    /// liveness or bindings may have changed).
+    fn reindex_arrow(&mut self, id: ElementId) {
+        let now = self
+            .doc
+            .get_live(id)
+            .filter(|e| e.kind == ElementKind::Arrow)
+            .map(|e| e.bindings)
+            .filter(|b| b.start.is_some() || b.end.is_some());
+        let old = self.arrow_bindings.get(&id).copied();
+        if old == now {
+            return;
+        }
+        if let Some(b) = old {
+            self.arrow_bindings.remove(&id);
+            for t in [b.start, b.end].into_iter().flatten() {
+                if let Some(set) = self.arrows_by_target.get_mut(&t) {
+                    set.remove(&id);
+                    if set.is_empty() {
+                        self.arrows_by_target.remove(&t);
+                    }
+                }
+            }
+        }
+        if let Some(b) = now {
+            self.arrow_bindings.insert(id, b);
+            for t in [b.start, b.end].into_iter().flatten() {
+                self.arrows_by_target.entry(t).or_default().insert(id);
+            }
+        }
+    }
+
+    /// Live arrows bound (at either end) to `target`.
+    pub fn arrows_bound_to(&self, target: ElementId) -> impl Iterator<Item = ElementId> + '_ {
+        self.arrows_by_target.get(&target).into_iter().flatten().copied()
     }
 
     fn reindex(&mut self, id: ElementId) {
@@ -280,6 +328,31 @@ mod tests {
         s.apply(&op);
         s.apply(&op);
         assert_eq!(s.version, v + 1);
+    }
+
+    #[test]
+    fn arrow_index_tracks_bindings_and_deletes() {
+        let mut s = Store::new();
+        let a = rect(&mut s, 0.0, 0.0, 10.0, 10.0);
+        let b = rect(&mut s, 50.0, 0.0, 10.0, 10.0);
+        let op = ops::create(&mut s.doc, 1, ElementKind::Arrow, vec![Field::Bindings(Bindings { start: Some(a), end: Some(b) })]);
+        s.apply(&op);
+        let arrow = op.id();
+        let bound = |s: &Store, t| s.arrows_bound_to(t).collect::<Vec<_>>();
+        assert_eq!(bound(&s, a), vec![arrow]);
+        assert_eq!(bound(&s, b), vec![arrow]);
+        let rebind = ops::set(&mut s.doc, 1, arrow, Field::Bindings(Bindings { start: Some(a), end: None }));
+        s.apply(&rebind);
+        assert!(bound(&s, b).is_empty());
+        let del = ops::delete(&mut s.doc, 1, &[arrow]);
+        s.apply_all(&del);
+        assert!(bound(&s, a).is_empty(), "deleted arrows are not indexed");
+        let res = ops::restore(&mut s.doc, 1, &[arrow]);
+        s.apply_all(&res);
+        assert_eq!(bound(&s, a), vec![arrow]);
+        let snap = s.doc.snapshot();
+        s.replace_with_snapshot(snap);
+        assert_eq!(bound(&s, a), vec![arrow], "rebuilt from a snapshot");
     }
 
     proptest! {

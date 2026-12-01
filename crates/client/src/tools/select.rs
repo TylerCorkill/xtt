@@ -176,8 +176,8 @@ impl Tools {
 
     /// Arrows dragged without their bound targets lose those bindings.
     fn unbind_detached_arrows(&mut self, ctx: &mut Ctx, moving: &[(ElementId, Transform)]) {
-        let ids: Vec<ElementId> = moving.iter().map(|(id, _)| *id).collect();
-        for id in &ids {
+        let ids: std::collections::HashSet<ElementId> = moving.iter().map(|(id, _)| *id).collect();
+        for (id, _) in moving {
             let Some(e) = ctx.store.doc.get(*id) else { continue };
             if e.kind != ElementKind::Arrow {
                 continue;
