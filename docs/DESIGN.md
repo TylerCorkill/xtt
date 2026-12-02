@@ -37,20 +37,21 @@ presentational and may change without notice. **R** = Rust reads, **W** = Rust w
 | selector | dir | meaning |
 |---|---|---|
 | `#toolbar` | — | `role="toolbar"`. |
-| `#toolbar button[data-tool="<name>"]` | R click, **W** `aria-pressed` | One per tool: `select hand rectangle ellipse diamond line arrow pen text sticky eraser`. Exactly one has `aria-pressed="true"`. Also carries `data-shortcut` (display only). The rectangle variants share one button marked `data-tool-group="rect"`: Rust sets its `data-tool` (`rectangle` or `rounded-rectangle`), `aria-label` and icon `<use href>` to the last variant used. Hovering it with a mouse, or ArrowDown while it has focus, opens `#rect-menu` (JS; **W** `aria-expanded`). It has no `title`, which would cover the menu. |
-| `#rect-menu [role=menuitemradio][data-tool]` | R click, **W** `aria-checked` | Icon-only tool buttons in a column (`aria-label` and a `title` with the shortcut), one per rectangle variant, centred under the rectangle tool, outside `#toolbar` (which scrolls). Click picks that tool (Rust) and closes the menu (JS); the current variant has `aria-checked="true"`. The menu closes 200 ms after the pointer leaves both the button and the menu, on Escape and on an outside click. |
+| `#toolbar button[data-tool="<name>"]` | R click, **W** `aria-pressed` | One per tool: `select hand rectangle ellipse diamond line arrow pen text sticky eraser`. Exactly one has `aria-pressed="true"`. Also carries `data-shortcut` (display only). The rectangle variants share one button marked `data-tool-group="rect"`: Rust sets its `data-tool` (`rectangle` or `rounded-rectangle`), `aria-label` and icon `<use href>` to the last variant used. Hovering it with a mouse, or ArrowDown while it has focus, opens `#rect-menu` (JS; **W** `aria-expanded`). It has no `title`, which would cover the menu. The arrow variants share one button the same way: `data-tool-group="arrow"`, `data-tool` `arrow` or `double-arrow`, menu `#arrow-menu`. |
+| `#rect-menu` / `#arrow-menu` `[role=menuitemradio][data-tool]` | R click, **W** `aria-checked` | Icon-only tool buttons in a column (`aria-label` and a `title` with the shortcut), one per variant of the group, centred under its tool, outside `#toolbar` (which scrolls). Click picks that tool (Rust) and closes the menu (JS); the current variant has `aria-checked="true"`. The menu closes 200 ms after the pointer leaves both the button and the menu, on Escape and on an outside click. |
 | `button[data-action="toggle-tool-lock"]` `#tool-lock` | **W** `aria-pressed` | Keep current tool after drawing (Q). |
 
 ### Style panel
 | selector | dir | meaning |
 |---|---|---|
 | `#style-panel` | **W** `hidden` | Shown when the active tool draws something, or the selection is non-empty. |
-| `#style-panel [data-group="<g>"]` | **W** `hidden` | Groups: `stroke fill width dash font opacity layers actions`. Hide groups that don't apply (e.g. `font` only for text/sticky; `fill` not for line/arrow/pen/text). |
+| `#style-panel [data-group="<g>"]` | **W** `hidden` | Groups: `stroke fill width dash arrowheads font opacity layers actions`. Hide groups that don't apply (e.g. `font` only for text/sticky; `fill` not for line/arrow/pen/text; `arrowheads` only when the selection has an arrow). |
 | `button[data-style="stroke"][data-value="#rrggbbaa"]` | R click, **W** `aria-pressed` | Stroke color. Value = lowercase 8-digit hex = `Color([r,g,b,a])`. |
 | `button[data-style="fill"][data-value="#rrggbbaa"]` | same | Fill color; `#00000000` = transparent. For sticky selections this group shows sticky colors (see `data-sticky` below). |
 | `button[data-style="fill"][data-sticky]` | **W** `hidden` | Sticky-only fill swatches; Rust shows these (and hides non-sticky fill swatches, `[data-sticky="false"]`) when the tool/selection is sticky. |
 | `button[data-style="width"][data-value="1\|2\|4"]` | same | Stroke width in world px. |
 | `button[data-style="dash"][data-value="solid\|dashed\|dotted"]` | same | `StrokeStyle`. |
+| `button[data-style="arrowheads"][data-value="none\|start\|end\|both"]` | same | `Arrowheads` of the selected arrows (other kinds in the selection are left alone). Mixed when the selected arrows differ. Not shown for the arrow tool alone: its variant decides new arrows' heads. |
 | `button[data-style="font"][data-value="16\|20\|28\|36"]` | same | Font size S/M/L/XL. |
 | `input#style-opacity[data-style="opacity"]` | R `input`, **W** `value` | Range 0–100 (step 10). Rust divides by 100. |
 | (mixed values) | **W** | If the selection has mixed values for a property, set `aria-pressed="false"` on all swatches of that group. |
@@ -249,7 +250,8 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
 | Ellipse | O | 3 | as rectangle (shift = circle). |
 | Diamond | D | 4 | as rectangle. |
 | Line | L | 5 | Drag start→end; shift snaps to 15°. |
-| Arrow | A | 6 | Like line, end arrowhead. Endpoint within 8 screen px of a shape binds to it (shape outline highlights in `--accent`). |
+| Arrow | A | 6 | Like line, end arrowhead. Endpoint within 8 screen px of a shape binds to it (shape outline highlights in `--accent`). Shares a toolbar button with Double arrow, like the rectangle variants: hovering opens a menu of both; A / 6 picks the last variant used, and again switches to the next. A selected arrow's heads (none, start, end or both) are set in the style panel's Arrowheads group. |
+| Double arrow | A A | 6 6 | as arrow, with a head at both ends. |
 | Pen | P | 7 | Freehand; stays active after each stroke. |
 | Text | T | 8 | Click places text editor; type; blur/Escape commits; empty text is discarded. |
 | Sticky | S | 9 | Click places 200×200 sticky (default yellow) and opens editor immediately. Drag = sized sticky. |
@@ -327,7 +329,7 @@ Mod = ⌘ on macOS, Ctrl elsewhere.
 | O / 3 | Ellipse | Rust |
 | D / 4 | Diamond | Rust |
 | L / 5 | Line | Rust |
-| A / 6 | Arrow | Rust |
+| A / 6 | Arrow (last variant used); again: next variant (Double arrow) | Rust |
 | P / 7 | Pen | Rust |
 | T / 8 | Text | Rust |
 | S / 9 | Sticky | Rust |

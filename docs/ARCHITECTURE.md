@@ -58,8 +58,9 @@ Limits: frame ≤ 1 MiB, per-connection rate limit, protocol version mismatch �
 Server frames ≥ 1 KiB go out lz4-compressed (`ServerMsg::Compressed`) when that saves ≥ 1/8;
 `decode_server_msg` unwraps them. Snapshots pack each element's stamps (`xtt-doc` `stamps.rs`):
 a stamp equal to the element's `kind_stamp` costs one bit. Protocol history: `PROTOCOL_VERSION` docs.
-The current version is **3**: v2 packed stamps, batched presence and compressed frames; v3
-added access control (the error codes and close codes above). Identity never travels in
+The current version is **4**: v2 packed stamps, batched presence and compressed frames; v3
+added access control (the error codes and close codes above); v4 added the `Arrowheads` field
+(heads at either end of an arrow), which widens the packed stamp masks to 14 fields. Identity never travels in
 `Hello`: the server reads the `xtt_session` cookie on the WebSocket upgrade.
 
 ## Server
@@ -71,7 +72,8 @@ added access control (the error codes and close codes above). Identity never tra
 * Persistence: SQLite `ops(board_id, seq, bytes)` appended per batch; snapshot every N ops / on
   idle eviction, then older ops are truncated beyond a retention window used for deltas.
   `snapshots.format` says how a snapshot is encoded (`server/src/legacy.rs`); a board loaded from
-  an older format rewrites its snapshot in the current one straight away.
+  an older format rewrites its snapshot in the current one straight away. Format 3 is current;
+format 2 (before `arrowheads`) decodes with every arrow's heads at the default, an end head.
 * Access: the actor also holds the board's ACL and decides every join and export (see
   [Accounts and access](#accounts-and-access)).
 * Scaling path (not built): boards are independent → shard by `board_id` behind a sticky

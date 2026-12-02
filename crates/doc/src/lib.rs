@@ -18,7 +18,7 @@ pub mod testing;
 pub mod validate;
 pub mod zindex;
 
-pub use stamps::{FIELD_COUNT, Stamps};
+pub use stamps::{DocumentV2, FIELD_COUNT, Stamps};
 pub use validate::ValidationError;
 
 use serde::{Deserialize, Serialize};
@@ -117,7 +117,39 @@ pub struct Bindings {
     pub end: Option<ElementId>,
 }
 
-/// One LWW-able field and its new value.
+/// The decoration at one end of an arrow. Serialized by variant index: append new head
+/// styles, never reorder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Arrowhead {
+    #[default]
+    None,
+    /// Open two-line head.
+    Arrow,
+}
+
+/// Arrowheads at each end of an arrow. The default, an end head only, is how arrows looked
+/// before the field existed, so arrows that never wrote it keep their look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Arrowheads {
+    pub start: Arrowhead,
+    pub end: Arrowhead,
+}
+
+impl Arrowheads {
+    pub const NONE: Arrowheads = Arrowheads { start: Arrowhead::None, end: Arrowhead::None };
+    pub const START: Arrowheads = Arrowheads { start: Arrowhead::Arrow, end: Arrowhead::None };
+    pub const END: Arrowheads = Arrowheads { start: Arrowhead::None, end: Arrowhead::Arrow };
+    pub const BOTH: Arrowheads = Arrowheads { start: Arrowhead::Arrow, end: Arrowhead::Arrow };
+}
+
+impl Default for Arrowheads {
+    fn default() -> Self {
+        Arrowheads::END
+    }
+}
+
+/// One LWW-able field and its new value. Serialized (postcard, in ops) by variant index:
+/// append new fields, never reorder, so stored op logs keep decoding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Field {
     Transform(Transform),
@@ -135,6 +167,8 @@ pub enum Field {
     Bindings(Bindings),
     /// Tombstone. Deleted elements are kept so late ops still converge.
     Deleted(bool),
+    /// Arrow heads (meaningful for `ElementKind::Arrow` only).
+    Arrowheads(Arrowheads),
 }
 
 /// Discriminants index [`Stamps`] and its packed masks: append new tags, never reorder.
@@ -153,6 +187,7 @@ pub enum FieldTag {
     Locked,
     Bindings,
     Deleted,
+    Arrowheads,
 }
 
 impl Field {
@@ -171,6 +206,7 @@ impl Field {
             Field::Locked(_) => FieldTag::Locked,
             Field::Bindings(_) => FieldTag::Bindings,
             Field::Deleted(_) => FieldTag::Deleted,
+            Field::Arrowheads(_) => FieldTag::Arrowheads,
         }
     }
 }
@@ -192,6 +228,7 @@ pub struct Element {
     pub z: String,
     pub locked: bool,
     pub bindings: Bindings,
+    pub arrowheads: Arrowheads,
     pub deleted: bool,
     /// Per-field winning stamp. Fields absent here have never been written.
     pub stamps: Stamps,
@@ -217,6 +254,7 @@ impl Element {
             z: String::new(),
             locked: false,
             bindings: Bindings::default(),
+            arrowheads: Arrowheads::default(),
             deleted: false,
             stamps: Stamps::default(),
             kind_stamp: Stamp::default(),
@@ -239,6 +277,7 @@ impl Element {
             FieldTag::Locked => Field::Locked(self.locked),
             FieldTag::Bindings => Field::Bindings(self.bindings),
             FieldTag::Deleted => Field::Deleted(self.deleted),
+            FieldTag::Arrowheads => Field::Arrowheads(self.arrowheads),
         }
     }
 
@@ -257,6 +296,7 @@ impl Element {
         FieldTag::Locked,
         FieldTag::Bindings,
         FieldTag::Deleted,
+        FieldTag::Arrowheads,
     ];
 
     /// All current field values (e.g. to duplicate an element).
@@ -294,6 +334,7 @@ impl Element {
             Field::Locked(v) => self.locked = v,
             Field::Bindings(v) => self.bindings = v,
             Field::Deleted(v) => self.deleted = v,
+            Field::Arrowheads(v) => self.arrowheads = v,
         }
     }
 }
@@ -592,6 +633,9 @@ fn tie_cmp(a: &Field, el: &Element) -> std::cmp::Ordering {
     fn bnd(x: &Bindings) -> (Option<ElementId>, Option<ElementId>) {
         (x.start, x.end)
     }
+    fn heads(x: &Arrowheads) -> (u8, u8) {
+        (x.start as u8, x.end as u8)
+    }
     match a {
         Field::Transform(x) => t(x).cmp(&t(&el.transform)),
         Field::Points(x) => {
@@ -610,6 +654,7 @@ fn tie_cmp(a: &Field, el: &Element) -> std::cmp::Ordering {
         Field::Locked(x) => x.cmp(&el.locked),
         Field::Deleted(x) => x.cmp(&el.deleted),
         Field::Bindings(x) => bnd(x).cmp(&bnd(&el.bindings)),
+        Field::Arrowheads(x) => heads(x).cmp(&heads(&el.arrowheads)),
     }
 }
 
@@ -637,6 +682,37 @@ mod tests {
             assert_eq!(bytes, vec![i as u8], "{k:?}");
             assert_eq!(postcard::from_bytes::<ElementKind>(&bytes).unwrap(), k);
         }
+    }
+
+    /// Stored op logs hold postcard variant indices of `Field` and `FieldTag`: the arrowheads
+    /// field is appended, so existing fields keep their bytes.
+    #[test]
+    fn field_encoding_is_stable() {
+        assert_eq!(postcard::to_allocvec(&Field::Deleted(true)).unwrap(), vec![12, 1]);
+        assert_eq!(postcard::to_allocvec(&FieldTag::Deleted).unwrap(), vec![12]);
+        assert_eq!(postcard::to_allocvec(&Field::Arrowheads(Arrowheads::BOTH)).unwrap(), vec![13, 1, 1]);
+        assert_eq!(postcard::to_allocvec(&Field::Arrowheads(Arrowheads::END)).unwrap(), vec![13, 0, 1]);
+        assert_eq!(FieldTag::Arrowheads as usize, FIELD_COUNT - 1);
+        // New and old elements read as an end head.
+        assert_eq!(Element::new(ElementId::new(), ElementKind::Arrow).arrowheads, Arrowheads::END);
+    }
+
+    #[test]
+    fn arrowheads_are_lww() {
+        let id = ElementId::new();
+        let create = Op::Create { id, kind: ElementKind::Arrow, stamp: Stamp { lamport: 1, client: 1 }, fields: vec![] };
+        let a = Op::Set { id, stamp: Stamp { lamport: 2, client: 1 }, field: Field::Arrowheads(Arrowheads::BOTH) };
+        let b = Op::Set { id, stamp: Stamp { lamport: 2, client: 2 }, field: Field::Arrowheads(Arrowheads::NONE) };
+        let mut x = Document::new();
+        let mut y = Document::new();
+        for op in [&create, &a, &b] {
+            x.apply(op);
+        }
+        for op in [&b, &a, &create] {
+            y.apply(op);
+        }
+        assert_eq!(x.get(id), y.get(id));
+        assert_eq!(x.get(id).unwrap().arrowheads, Arrowheads::NONE, "higher client wins the tie");
     }
 
     #[test]

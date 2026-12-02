@@ -25,7 +25,7 @@ use crate::render::{Overlay, SelectionBox};
 use crate::store::Store;
 use edit::Editor;
 use geom::*;
-use xtt_doc::{ClientId, Color, Element, ElementId, ElementKind, Field, Point, StrokeStyle, Transform};
+use xtt_doc::{Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
 pub use commands::{Command, command_for_key};
@@ -41,16 +41,45 @@ pub enum Tool {
     Diamond,
     Line,
     Arrow,
+    /// Arrow with a head at both ends.
+    DoubleArrow,
     Pen,
     Text,
     Sticky,
     Eraser,
 }
 
+/// Tools that share one toolbar button (`data-tool-group`), a hover menu and a cycling key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolGroup {
+    /// R / 2: [`Tool::RECTS`].
+    Rect,
+    /// A / 6: [`Tool::ARROWS`].
+    Arrow,
+}
+
+impl ToolGroup {
+    pub const ALL: [ToolGroup; 2] = [ToolGroup::Rect, ToolGroup::Arrow];
+    /// The group's variants, in cycle order; the first is the default.
+    pub fn tools(self) -> &'static [Tool] {
+        match self {
+            ToolGroup::Rect => &Tool::RECTS,
+            ToolGroup::Arrow => &Tool::ARROWS,
+        }
+    }
+    /// `data-tool-group` value of the shared toolbar button (its menu is `#<name>-menu`).
+    pub fn name(self) -> &'static str {
+        match self {
+            ToolGroup::Rect => "rect",
+            ToolGroup::Arrow => "arrow",
+        }
+    }
+}
+
 impl Tool {
-    pub const ALL: [Tool; 12] = [
+    pub const ALL: [Tool; 13] = [
         Tool::Select, Tool::Hand, Tool::Rectangle, Tool::RoundedRectangle, Tool::Ellipse, Tool::Diamond,
-        Tool::Line, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Sticky, Tool::Eraser,
+        Tool::Line, Tool::Arrow, Tool::DoubleArrow, Tool::Pen, Tool::Text, Tool::Sticky, Tool::Eraser,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -62,6 +91,7 @@ impl Tool {
             Tool::Diamond => "diamond",
             Tool::Line => "line",
             Tool::Arrow => "arrow",
+            Tool::DoubleArrow => "double-arrow",
             Tool::Pen => "pen",
             Tool::Text => "text",
             Tool::Sticky => "sticky",
@@ -70,14 +100,30 @@ impl Tool {
     }
     /// The rectangle variants that share one toolbar button and the R / 2 key, in cycle order.
     pub const RECTS: [Tool; 2] = [Tool::Rectangle, Tool::RoundedRectangle];
-    pub fn is_rect(self) -> bool {
-        Tool::RECTS.contains(&self)
+    /// The arrow variants that share one toolbar button and the A / 6 key, in cycle order.
+    pub const ARROWS: [Tool; 2] = [Tool::Arrow, Tool::DoubleArrow];
+    pub fn group(self) -> Option<ToolGroup> {
+        ToolGroup::ALL.into_iter().find(|g| g.tools().contains(&self))
     }
-    /// The variant after `self` in [`Tool::RECTS`] (wrapping); `Rectangle` for non-rect tools.
-    pub fn next_rect(self) -> Tool {
-        match Tool::RECTS.iter().position(|t| *t == self) {
-            Some(i) => Tool::RECTS[(i + 1) % Tool::RECTS.len()],
-            None => Tool::Rectangle,
+    pub fn is_rect(self) -> bool {
+        self.group() == Some(ToolGroup::Rect)
+    }
+    pub fn is_arrow(self) -> bool {
+        self.group() == Some(ToolGroup::Arrow)
+    }
+    /// The variant after `self` in its group (wrapping); `self` for ungrouped tools.
+    pub fn next_in_group(self) -> Tool {
+        let Some(g) = self.group() else { return self };
+        let ts = g.tools();
+        let i = ts.iter().position(|t| *t == self).unwrap_or(0);
+        ts[(i + 1) % ts.len()]
+    }
+    /// Heads of the arrows an arrow tool draws.
+    pub fn arrowheads(self) -> Option<xtt_doc::Arrowheads> {
+        match self {
+            Tool::Arrow => Some(xtt_doc::Arrowheads::END),
+            Tool::DoubleArrow => Some(xtt_doc::Arrowheads::BOTH),
+            _ => None,
         }
     }
     pub fn from_name(s: &str) -> Option<Tool> {
@@ -207,6 +253,7 @@ pub struct UiKey {
     version: u64,
     tool: Tool,
     rect_variant: Tool,
+    arrow_variant: Tool,
     tool_lock: bool,
     show_grid: bool,
     style: Style,
@@ -258,6 +305,9 @@ pub struct Style {
     pub stroke_style: StrokeStyle,
     pub opacity: f32,
     pub font_size: f32,
+    /// Shown for selected arrows only: new arrows take their heads from the arrow tool
+    /// ([`Tool::arrowheads`]), not from here.
+    pub arrowheads: Arrowheads,
 }
 
 impl Default for Style {
@@ -269,6 +319,7 @@ impl Default for Style {
             stroke_style: StrokeStyle::Solid,
             opacity: 1.0,
             font_size: 20.0,
+            arrowheads: Arrowheads::default(),
         }
     }
 }
@@ -282,6 +333,7 @@ impl Style {
             stroke_style: e.stroke_style,
             opacity: e.opacity,
             font_size: e.font_size,
+            arrowheads: e.arrowheads,
         }
     }
     /// Initial style fields for a new element of `kind`. The default fill is for box shapes
@@ -306,6 +358,7 @@ impl Style {
             Field::StrokeStyle(s) => self.stroke_style = *s,
             Field::Opacity(o) => self.opacity = *o,
             Field::FontSize(s) => self.font_size = *s,
+            Field::Arrowheads(a) => self.arrowheads = *a,
             _ => {}
         }
     }
@@ -444,6 +497,8 @@ pub struct Tools {
     pub tool: Tool,
     /// Last rectangle variant used: what the shared toolbar button shows and R / 2 picks.
     pub rect_variant: Tool,
+    /// Last arrow variant used: what the shared toolbar button shows and A / 6 picks.
+    pub arrow_variant: Tool,
     /// Keep the drawing tool active after creating an element.
     pub tool_lock: bool,
     pub style: Style,
@@ -473,6 +528,7 @@ impl Tools {
         Self {
             tool: Tool::Select,
             rect_variant: Tool::Rectangle,
+            arrow_variant: Tool::Arrow,
             tool_lock: false,
             style: Style::default(),
             selection: Vec::new(),
@@ -537,8 +593,10 @@ impl Tools {
         }
         self.cancel(ctx);
         self.tool = tool;
-        if tool.is_rect() {
-            self.rect_variant = tool;
+        match tool.group() {
+            Some(ToolGroup::Rect) => self.rect_variant = tool,
+            Some(ToolGroup::Arrow) => self.arrow_variant = tool,
+            None => {}
         }
         if tool != Tool::Select && tool != Tool::Hand {
             self.selection.clear();
@@ -581,7 +639,13 @@ impl Tools {
     /// Change a style field: updates the current style and the selection (one undo step).
     pub fn set_style(&mut self, ctx: &mut Ctx, field: Field) {
         self.style.apply(&field);
-        let ids: Vec<ElementId> = self.selected_elements(ctx.store).iter().filter(|e| !e.locked).map(|e| e.id).collect();
+        let arrows_only = matches!(field, Field::Arrowheads(_));
+        let ids: Vec<ElementId> = self
+            .selected_elements(ctx.store)
+            .iter()
+            .filter(|e| !e.locked && (!arrows_only || e.kind == ElementKind::Arrow))
+            .map(|e| e.id)
+            .collect();
         if !ids.is_empty() {
             self.editor.begin();
             for id in ids {
@@ -639,6 +703,7 @@ impl Tools {
             version: self.version,
             tool: self.tool,
             rect_variant: self.rect_variant,
+            arrow_variant: self.arrow_variant,
             tool_lock: self.tool_lock,
             show_grid: self.show_grid,
             style: self.style,
@@ -759,7 +824,7 @@ impl Tools {
                 let kind = self.tool.shape_kind().expect("shape tool");
                 self.state = State::DrawShape { kind, start: self.snap(p.world), start_screen: p.screen, id: None };
             }
-            Tool::Line | Tool::Arrow | Tool::Pen => self.path_down(p, ctx),
+            Tool::Line | Tool::Arrow | Tool::DoubleArrow | Tool::Pen => self.path_down(p, ctx),
             Tool::Text => self.text_tool_down(p, ctx),
             Tool::Eraser => {
                 let hits = self.erase_hits(ctx.store, ctx.camera, p.world, p.world, &[]);

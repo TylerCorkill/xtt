@@ -18,7 +18,7 @@
 //! doesn't wrap, and elements too small to see at thumbnail scale are skipped.
 
 use std::fmt::Write;
-use xtt_doc::{Color, Element, ElementKind, Point, StrokeStyle};
+use xtt_doc::{Arrowhead, Color, Element, ElementKind, Point, StrokeStyle};
 
 /// The SVG's coordinate box (16:10).
 pub const WIDTH: f32 = 640.0;
@@ -262,11 +262,20 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             points_d(out, &pts);
             out.push_str("\"/>");
             if e.kind == ElementKind::Arrow {
-                let (tip, from) = (pts[pts.len() - 1], pts[pts.len() - 2]);
-                if let Some([l, t, r]) = arrowhead(from, tip, e.stroke_width.max(fit.world(MIN_STROKE))) {
-                    out.push_str("<path d=\"");
-                    points_d(out, &[l, t, r]);
-                    out.push_str("\"/>");
+                let sw = e.stroke_width.max(fit.world(MIN_STROKE));
+                let ends = [
+                    (e.arrowheads.start, pts[1], pts[0]),
+                    (e.arrowheads.end, pts[pts.len() - 2], pts[pts.len() - 1]),
+                ];
+                for (head, from, tip) in ends {
+                    if head == Arrowhead::None {
+                        continue;
+                    }
+                    if let Some([l, t, r]) = arrowhead(from, tip, sw) {
+                        out.push_str("<path d=\"");
+                        points_d(out, &[l, t, r]);
+                        out.push_str("\"/>");
+                    }
                 }
             }
             out.push_str("</g>");
@@ -449,6 +458,29 @@ mod tests {
         }
         // Arrow: the line plus its head.
         assert_eq!(svg.matches("<path").count(), 3, "{svg}");
+    }
+
+    #[test]
+    fn arrowheads_at_either_end() {
+        use xtt_doc::Arrowheads;
+        let heads = |a: Arrowheads| {
+            let mut e = el(ElementKind::Arrow, 0.0, 0.0, 300.0, 0.0);
+            e.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 300.0, y: 0.0 }];
+            e.arrowheads = a;
+            render(&[e]).unwrap().matches("<path").count() - 1
+        };
+        assert_eq!(heads(Arrowheads::END), 1);
+        assert_eq!(heads(Arrowheads::START), 1);
+        assert_eq!(heads(Arrowheads::BOTH), 2);
+        assert_eq!(heads(Arrowheads::NONE), 0);
+        // The start head points back at the first point (its tip is the leftmost x).
+        let mut e = el(ElementKind::Arrow, 0.0, 0.0, 300.0, 0.0);
+        e.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 300.0, y: 0.0 }];
+        e.arrowheads = Arrowheads::START;
+        let start = render(&[e.clone()]).unwrap();
+        e.arrowheads = Arrowheads::END;
+        let end = render(&[e]).unwrap();
+        assert_ne!(start, end);
     }
 
     #[test]

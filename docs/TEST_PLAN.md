@@ -55,7 +55,7 @@ and talk to it only through WS (`/ws/{board}`, postcard binary frames) and HTTP
 
 ## 5. Acceptance criteria per feature
 
-**Tools** (select, hand, rectangle, rounded rectangle, ellipse, diamond, line, arrow, freehand, text, sticky, eraser)
+**Tools** (select, hand, rectangle, rounded rectangle, ellipse, diamond, line, arrow, double arrow, freehand, text, sticky, eraser)
 - Each creation tool makes exactly one element of the right `ElementKind` whose transform matches the drag box within 1 css px at zoom 1.
 - A click without a drag makes no zero-size garbage element, or makes a default-sized one, as the design specifies.
 - Tools are chosen by toolbar click and by shortcut; the active button has `aria-pressed="true"` and every other has `"false"`.

@@ -33,6 +33,42 @@ test.describe('collaboration (two contexts on one board)', () => {
     expect(await inkPixels(bob, 500, 296, 6, 6)).toBeGreaterThan(5);
   });
 
+  test('double arrow drawn in A shows both heads in B; the style panel changes them', async ({ alice, bob, board, request }) => {
+    type Heads = { start: string; end: string };
+    const arrowWith = (start: string, end: string) => (els: Parameters<typeof live>[0]) =>
+      live(els).some((e) => e.kind === 'Arrow' && (e.arrowheads as Heads).start === start && (e.arrowheads as Heads).end === end);
+    await openBoard(alice, board);
+    await openBoard(bob, board);
+    await alice.locator('#toolbar [data-tool-group="arrow"]').hover();
+    await alice.locator('#arrow-menu [data-tool="double-arrow"]').click();
+    await expect(alice.locator('#toolbar [data-tool-group="arrow"]')).toHaveAttribute('aria-pressed', 'true');
+    await drag(alice, 400, 300, 600, 300);
+    await expectExport(request, board, arrowWith('Arrow', 'Arrow'), 'server has a two-headed arrow');
+    // Deselect, so A's selection outline (drawn in B too) is out of the way.
+    await alice.keyboard.press('Escape');
+    // Head wings spread ~7px off the line, back from each tip. Each clip sits above the
+    // line and starts outside the wing (inkPixels takes its first pixel as the background).
+    const startWing = () => inkPixels(bob, 403, 291, 9, 7);
+    const endWing = () => inkPixels(bob, 588, 291, 9, 7);
+    await expect.poll(startWing, { message: 'start head visible in B' }).toBeGreaterThan(3);
+    await expect.poll(endWing, { message: 'end head visible in B' }).toBeGreaterThan(3);
+
+    // Select it in A: the panel shows both heads; pick none.
+    await alice.mouse.click(500, 300);
+    const heads = alice.locator('#style-panel [data-group="arrowheads"]');
+    await expect(heads).toBeVisible();
+    await expect(heads.locator('[aria-pressed="true"]')).toHaveAttribute('data-value', 'both');
+    await heads.locator('[data-value="none"]').click();
+    await expectExport(request, board, arrowWith('None', 'None'), 'heads removed on the server');
+    await alice.keyboard.press('Escape');
+    await expect.poll(startWing, { message: 'start head gone in B' }).toBe(0);
+    await expect.poll(endWing, { message: 'end head gone in B' }).toBe(0);
+    // Undo brings both back, everywhere.
+    await alice.keyboard.press('ControlOrMeta+z');
+    await expectExport(request, board, arrowWith('Arrow', 'Arrow'), 'undo restores the heads');
+    await expect.poll(startWing, { message: 'start head back in B' }).toBeGreaterThan(3);
+  });
+
   test('remote cursor and presence avatar are visible', async ({ alice, bob, board }) => {
     await openBoard(alice, board);
     await openBoard(bob, board);

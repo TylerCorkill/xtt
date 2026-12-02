@@ -9,6 +9,9 @@ pub enum Command {
     /// R / 2: pick the rectangle tool, or switch to the next rectangle variant when one is
     /// already active (see [`Tool::RECTS`]).
     CycleRect,
+    /// A / 6: pick the arrow tool, or switch to the next arrow variant when one is already
+    /// active (see [`Tool::ARROWS`]).
+    CycleArrow,
     ToggleToolLock,
     Undo,
     Redo,
@@ -115,7 +118,7 @@ pub fn command_for_key(key: &str, code: &str, m: Modifiers) -> Option<Command> {
         "o" | "3" => Command::SetTool(Tool::Ellipse),
         "d" | "4" => Command::SetTool(Tool::Diamond),
         "l" | "5" => Command::SetTool(Tool::Line),
-        "a" | "6" => Command::SetTool(Tool::Arrow),
+        "a" | "6" => Command::CycleArrow,
         "p" | "7" => Command::SetTool(Tool::Pen),
         "t" | "8" => Command::SetTool(Tool::Text),
         "s" | "9" => Command::SetTool(Tool::Sticky),
@@ -132,7 +135,11 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
     match cmd {
         Command::SetTool(t) => tools.set_tool(t, ctx),
         Command::CycleRect => {
-            let next = if tools.tool.is_rect() { tools.tool.next_rect() } else { tools.rect_variant };
+            let next = if tools.tool.is_rect() { tools.tool.next_in_group() } else { tools.rect_variant };
+            tools.set_tool(next, ctx);
+        }
+        Command::CycleArrow => {
+            let next = if tools.tool.is_arrow() { tools.tool.next_in_group() } else { tools.arrow_variant };
             tools.set_tool(next, ctx);
         }
         Command::ToggleToolLock => {

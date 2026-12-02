@@ -107,7 +107,7 @@ impl Tools {
     pub(crate) fn path_down(&mut self, p: PointerInfo, ctx: &mut Ctx) {
         let kind = match self.tool {
             Tool::Line => ElementKind::Line,
-            Tool::Arrow => ElementKind::Arrow,
+            Tool::Arrow | Tool::DoubleArrow => ElementKind::Arrow,
             _ => ElementKind::Freehand,
         };
         let start = self.snap(p.world);
@@ -126,6 +126,9 @@ impl Tools {
         fields.push(Field::Points(rel));
         if start_binding.is_some() {
             fields.push(Field::Bindings(xtt_doc::Bindings { start: start_binding, end: None }));
+        }
+        if let Some(heads) = self.tool.arrowheads() {
+            fields.push(Field::Arrowheads(heads));
         }
         self.editor.begin();
         self.editor.create(ctx.store, id, kind, fields);

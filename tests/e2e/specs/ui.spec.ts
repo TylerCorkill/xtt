@@ -71,6 +71,46 @@ test.describe('shortcuts, a11y, backend', () => {
     await expect(menu).toBeHidden();
   });
 
+  test('6 cycles the arrow variants on one toolbar button; hovering it shows a menu', async ({ alice, board }) => {
+    await openBoard(alice, board);
+    await alice.locator('#board').focus();
+    const arrow = alice.locator('#toolbar [data-tool-group="arrow"]');
+    const expectTool = async (tool: string) => {
+      await expect(arrow).toHaveAttribute('data-tool', tool);
+      await expect(arrow).toHaveAttribute('aria-pressed', 'true');
+      await expect(alice.locator('body')).toHaveAttribute('data-tool', tool);
+      await expect(alice.locator('#toolbar button[data-tool][aria-pressed="true"]')).toHaveCount(1);
+    };
+    await alice.keyboard.press('6');
+    await expectTool('arrow');
+    await alice.keyboard.press('6');
+    await expectTool('double-arrow');
+    await expect(arrow).toHaveAttribute('aria-label', 'Double arrow');
+    await expect(arrow.locator('use')).toHaveAttribute('href', '#i-double-arrow');
+    // The button remembers the last variant while another tool is active; the rectangle
+    // group is unaffected.
+    await alice.keyboard.press('v');
+    await expect(arrow).toHaveAttribute('aria-pressed', 'false');
+    await expect(arrow).toHaveAttribute('data-tool', 'double-arrow');
+    await expect(alice.locator('#toolbar [data-tool-group="rect"]')).toHaveAttribute('data-tool', 'rectangle');
+    await alice.keyboard.press('a');
+    await expectTool('double-arrow');
+
+    const menu = alice.locator('#arrow-menu');
+    await arrow.hover();
+    await expect(menu).toBeVisible();
+    await expect(alice.locator('#rect-menu')).toBeHidden();
+    await expect(arrow).toHaveAttribute('aria-expanded', 'true');
+    await expect(menu.locator('[aria-checked="true"]')).toHaveAttribute('data-tool', 'double-arrow');
+    await menu.locator('[data-tool="arrow"]').click();
+    await expect(menu).toBeHidden();
+    await expectTool('arrow');
+    await arrow.hover();
+    await expect(menu).toBeVisible();
+    await alice.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+  });
+
   test('shortcuts are ignored while typing text', async ({ alice, board, request }) => {
     await openBoard(alice, board);
     await selectTool(alice, 'text');

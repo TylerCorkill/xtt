@@ -6,7 +6,7 @@ use super::format::*;
 use super::Mixed;
 use crate::camera::Camera;
 use crate::net::Denied;
-use crate::tools::{Style, TextEdit, Tool};
+use crate::tools::{Style, TextEdit, Tool, ToolGroup};
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
@@ -95,6 +95,8 @@ pub struct View<'a> {
     pub tool: Tool,
     /// Rectangle variant the shared toolbar button shows (`Tools::rect_variant`).
     pub rect_variant: Tool,
+    /// Arrow variant the shared toolbar button shows (`Tools::arrow_variant`).
+    pub arrow_variant: Tool,
     pub tool_lock: bool,
     pub style: Style,
     pub mixed: Mixed,
@@ -180,16 +182,16 @@ pub struct Ui {
     pub canvas: HtmlCanvasElement,
     pub text_editor: Option<HtmlTextAreaElement>,
     tool_buttons: Vec<(Element, Tool)>,
-    /// The toolbar button shared by the rectangle variants (`data-tool-group="rect"`).
-    rect_button: Option<Element>,
-    /// `#rect-menu` items, one per variant.
-    rect_items: Vec<(Element, Tool)>,
+    /// Toolbar buttons shared by a group's variants (`data-tool-group="rect"` / `"arrow"`).
+    group_buttons: Vec<(Element, ToolGroup)>,
+    /// `#rect-menu` / `#arrow-menu` items, one per variant.
+    group_items: Vec<(Element, ToolGroup, Tool)>,
     swatches: Vec<Swatch>,
     groups: Vec<(Element, String)>,
     opacity: Option<HtmlInputElement>,
     el: HashMap<&'static str, Element>,
     // diff caches
-    last_tool: Option<(Tool, Tool)>,
+    last_tool: Option<(Tool, Tool, Tool)>,
     last_style: Option<(Style, Mixed, bool, Vec<ElementKind>, bool)>,
     last_cursor: Option<Option<&'static str>>,
     reflected: Reflected,
@@ -211,14 +213,18 @@ impl Ui {
                 Some((e, t))
             })
             .collect();
-        let rect_button = query_all(&doc, "#toolbar [data-tool-group=\"rect\"]").into_iter().next();
-        let rect_items = query_all(&doc, "#rect-menu [data-tool]")
-            .into_iter()
-            .filter_map(|e| {
-                let t = Tool::from_name(&e.get_attribute("data-tool")?)?;
-                Some((e, t))
-            })
-            .collect();
+        let mut group_buttons = Vec::new();
+        let mut group_items = Vec::new();
+        for g in ToolGroup::ALL {
+            if let Some(b) = query_all(&doc, &format!("#toolbar [data-tool-group=\"{}\"]", g.name())).into_iter().next() {
+                group_buttons.push((b, g));
+            }
+            for e in query_all(&doc, &format!("#{}-menu [data-tool]", g.name())) {
+                if let Some(t) = e.get_attribute("data-tool").and_then(|n| Tool::from_name(&n)) {
+                    group_items.push((e, g, t));
+                }
+            }
+        }
         let swatches = query_all(&doc, "#style-panel button[data-style]")
             .into_iter()
             .filter_map(|e| {
@@ -253,8 +259,8 @@ impl Ui {
             body,
             canvas,
             tool_buttons,
-            rect_button,
-            rect_items,
+            group_buttons,
+            group_items,
             swatches,
             groups,
             el,
@@ -372,24 +378,29 @@ impl Ui {
 
     /// Reflect app state into the DOM (diffed).
     pub fn sync(&mut self, v: &View) {
-        if self.last_tool != Some((v.tool, v.rect_variant)) {
+        let key = (v.tool, v.rect_variant, v.arrow_variant);
+        if self.last_tool != Some(key) {
             for (b, t) in &self.tool_buttons {
                 set_attr(b, "aria-pressed", if *t == v.tool { "true" } else { "false" });
             }
-            if let Some(b) = &self.rect_button {
-                let label = tool_label(v.rect_variant);
-                set_attr(b, "data-tool", v.rect_variant.name());
-                set_attr(b, "aria-label", label);
-                set_attr(b, "aria-pressed", if v.tool.is_rect() { "true" } else { "false" });
+            let variant = |g: ToolGroup| match g {
+                ToolGroup::Rect => v.rect_variant,
+                ToolGroup::Arrow => v.arrow_variant,
+            };
+            for (b, g) in &self.group_buttons {
+                let t = variant(*g);
+                set_attr(b, "data-tool", t.name());
+                set_attr(b, "aria-label", tool_label(t));
+                set_attr(b, "aria-pressed", if v.tool.group() == Some(*g) { "true" } else { "false" });
                 if let Ok(Some(u)) = b.query_selector("use") {
-                    set_attr(&u, "href", &format!("#i-{}", v.rect_variant.name()));
+                    set_attr(&u, "href", &format!("#i-{}", t.name()));
                 }
             }
-            for (b, t) in &self.rect_items {
-                set_attr(b, "aria-checked", if *t == v.rect_variant { "true" } else { "false" });
+            for (b, g, t) in &self.group_items {
+                set_attr(b, "aria-checked", if *t == variant(*g) { "true" } else { "false" });
             }
             set_attr(&self.body, "data-tool", v.tool.name());
-            self.last_tool = Some((v.tool, v.rect_variant));
+            self.last_tool = Some(key);
         }
         let tf = |b: bool| if b { "true" } else { "false" };
         let (r, el) = (&mut self.reflected, &self.el);
@@ -483,6 +494,7 @@ impl Ui {
                 "fill" => (v.mixed.fill, color_to_hex(s.fill_color)),
                 "width" => (v.mixed.width, num_value(s.stroke_width)),
                 "dash" => (v.mixed.dash, dash_value(s.stroke_style).to_string()),
+                "arrowheads" => (v.mixed.arrowheads, arrowheads_value(s.arrowheads).to_string()),
                 "font" => (v.mixed.font, num_value(s.font_size)),
                 _ => continue,
             };
