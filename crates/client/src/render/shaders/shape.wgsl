@@ -1,4 +1,4 @@
-// Instanced SDF shapes: rectangle (rounded), ellipse, diamond, sticky (with shadow), dot grid.
+// Instanced SDF shapes: rectangle and rounded rectangle (corner radius in params.z), ellipse, diamond, sticky (with shadow), dot grid.
 // Output is premultiplied alpha. Keep dash constants in sync with render/style.rs.
 
 struct Globals {
@@ -78,16 +78,28 @@ fn sd_rhombus(p0: vec2<f32>, b: vec2<f32>) -> f32 {
 }
 
 // Perimeter parameter (arc length, approx) of point p for dash placement. Returns (s, perimeter).
-fn perim_rect(p: vec2<f32>, h: vec2<f32>) -> vec2<f32> {
-    let w = 2.0 * h.x;
-    let hh = 2.0 * h.y;
-    let per = 2.0 * (w + hh);
-    let n = abs(p) / max(h, vec2<f32>(1e-3));
+// Rounded box: straight edges plus quarter arcs of radius r, clockwise from the top edge's
+// left end, so dashes stay continuous through big corners. r = 0 is the sharp box.
+fn perim_round_rect(p: vec2<f32>, h: vec2<f32>, r: f32) -> vec2<f32> {
+    let hi = max(h - vec2<f32>(r), vec2<f32>(0.0));
+    let lx = 2.0 * hi.x;
+    let ly = 2.0 * hi.y;
+    let arc = 1.5707963 * r;
+    let per = 2.0 * (lx + ly) + 4.0 * arc;
+    let q = abs(p) - hi;
     var s: f32;
-    if (n.y >= n.x) {
-        if (p.y < 0.0) { s = p.x + h.x; } else { s = w + hh + (h.x - p.x); }
+    if (r > 0.0 && q.x > 0.0 && q.y > 0.0) {
+        // Corner: arc length from where the previous edge ends.
+        let from_vert = atan2(q.x, q.y) * r; // 0 on the top/bottom edge side
+        let from_horz = atan2(q.y, q.x) * r; // 0 on the left/right edge side
+        if (p.x >= 0.0 && p.y < 0.0) { s = lx + from_vert; }
+        else if (p.x >= 0.0) { s = lx + arc + ly + from_horz; }
+        else if (p.y >= 0.0) { s = 2.0 * lx + 2.0 * arc + ly + from_vert; }
+        else { s = 2.0 * lx + 3.0 * arc + 2.0 * ly + from_horz; }
+    } else if (q.y >= q.x) {
+        if (p.y < 0.0) { s = p.x + hi.x; } else { s = lx + 2.0 * arc + ly + (hi.x - p.x); }
     } else {
-        if (p.x > 0.0) { s = w + (p.y + h.y); } else { s = 2.0 * w + hh + (h.y - p.y); }
+        if (p.x > 0.0) { s = lx + arc + (p.y + hi.y); } else { s = 2.0 * lx + 3.0 * arc + ly + (hi.y - p.y); }
     }
     return vec2<f32>(s, per);
 }
@@ -150,8 +162,9 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
         d = sd_rhombus(p, h);
         sp = perim_diamond(p, h);
     } else {
-        d = sd_round_box(p, h, min(in.params.z, min(h.x, h.y)));
-        sp = perim_rect(p, h);
+        let r = min(in.params.z, min(h.x, h.y));
+        d = sd_round_box(p, h, r);
+        sp = perim_round_rect(p, h, r);
     }
 
     // fill

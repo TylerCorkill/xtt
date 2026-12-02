@@ -118,7 +118,7 @@ section in `web/account.js`.
 * `app.rs` owns everything and runs a `requestAnimationFrame` loop; renders only when dirty.
 * `camera.rs` is the shared world↔screen contract (CSS px; renderer applies DPR).
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
-  rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,
+  rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,
   overlay pass for selection/handles/marquee/remote cursors.
 * Text editing uses a positioned DOM `<textarea>` over the canvas (IME + accessibility for free).
 

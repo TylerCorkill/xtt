@@ -85,6 +85,27 @@ pub fn dist_to_ellipse(p: Point, a: f32, b: f32) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// Cap on [`round_rect_radius`] (world units).
+pub const ROUND_RECT_MAX_RADIUS: f32 = 32.0;
+
+/// Corner radius of a `RoundedRectangle` with size `w`×`h`: a quarter of the short side,
+/// capped at [`ROUND_RECT_MAX_RADIUS`]. Shared by the renderer, hit testing and arrow binding.
+pub fn round_rect_radius(w: f32, h: f32) -> f32 {
+    let short = w.abs().min(h.abs());
+    if short.is_finite() { (short * 0.25).min(ROUND_RECT_MAX_RADIUS) } else { 0.0 }
+}
+
+/// Signed distance from `p` to the rounded box centred at the origin with half-size `half`
+/// and corner radius `r` (negative inside). `r` is clamped to the short half side.
+pub fn sd_round_box(p: Point, half: Point, r: f32) -> f32 {
+    let (hx, hy) = (half.x.abs(), half.y.abs());
+    let r = r.clamp(0.0, hx.min(hy));
+    let qx = p.x.abs() - hx + r;
+    let qy = p.y.abs() - hy + r;
+    let outside = qx.max(0.0).hypot(qy.max(0.0));
+    outside + qx.max(qy).min(0.0) - r
+}
+
 impl Element {
     /// Centre of the (unrotated) box; rotation is about this point.
     pub fn center(&self) -> Point {
@@ -203,6 +224,29 @@ mod tests {
         assert!((dist_to_ellipse(Point { x: 12.0, y: 0.0 }, 10.0, 5.0) - 2.0).abs() < 1e-3);
         assert!((dist_to_ellipse(Point { x: 0.0, y: -7.0 }, 10.0, 5.0) - 2.0).abs() < 1e-3);
         assert!(dist_to_ellipse(Point { x: 7.07, y: 3.535 }, 10.0, 5.0) < 0.05);
+    }
+
+    #[test]
+    fn round_rect_radius_scales_and_caps() {
+        assert_eq!(round_rect_radius(40.0, 100.0), 10.0);
+        assert_eq!(round_rect_radius(-40.0, 100.0), 10.0);
+        assert_eq!(round_rect_radius(1000.0, 500.0), ROUND_RECT_MAX_RADIUS);
+        assert_eq!(round_rect_radius(f32::NAN, f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn round_box_distance() {
+        let half = Point { x: 50.0, y: 30.0 };
+        let p = |x, y| Point { x, y };
+        // Straight edges behave like a box.
+        assert!((sd_round_box(p(0.0, -30.0), half, 10.0)).abs() < 1e-4);
+        assert!((sd_round_box(p(60.0, 0.0), half, 10.0) - 10.0).abs() < 1e-4);
+        assert!((sd_round_box(p(0.0, 0.0), half, 10.0) + 30.0).abs() < 1e-4);
+        // The box corner is outside the rounded corner by r(√2 − 1).
+        let d = sd_round_box(p(50.0, 30.0), half, 10.0);
+        assert!((d - 10.0 * (2f32.sqrt() - 1.0)).abs() < 1e-3, "{d}");
+        // r = 0 is a plain box.
+        assert!(sd_round_box(p(50.0, 30.0), half, 0.0).abs() < 1e-4);
     }
 
     #[test]

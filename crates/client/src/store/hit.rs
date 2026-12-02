@@ -1,6 +1,6 @@
 //! Precise per-kind hit-testing in element-local space (rotation removed).
 
-use xtt_doc::geom::{arrowhead_pad, dist_to_ellipse, dist_to_polyline, point_in_polygon};
+use xtt_doc::geom::{arrowhead_pad, dist_to_ellipse, dist_to_polyline, point_in_polygon, round_rect_radius, sd_round_box};
 use xtt_doc::{Element, ElementKind, Point};
 
 fn span(a: f32, len: f32) -> (f32, f32) {
@@ -21,7 +21,7 @@ fn dist_to_box_outline(p: Point, x0: f32, x1: f32, y0: f32, y1: f32) -> f32 {
 
 /// Whether world point `p` hits `e`, with `tolerance` in world units.
 ///
-/// * Rectangle / Ellipse / Diamond: filled shapes hit anywhere inside; unfilled shapes
+/// * Rectangle / RoundedRectangle / Ellipse / Diamond: filled shapes hit anywhere inside; unfilled shapes
 ///   only within `tolerance + stroke_width/2` of the outline.
 /// * Line / Arrow / Freehand: distance to the polyline (arrowheads get a little extra reach).
 /// * Text / Sticky: anywhere inside the box (expanded by `tolerance`).
@@ -38,6 +38,12 @@ pub fn hit_element(e: &Element, p: Point, tolerance: f32) -> bool {
     match e.kind {
         ElementKind::Rectangle => {
             (e.is_filled() && in_box(0.0)) || dist_to_box_outline(l, x0, x1, y0, y1) <= reach
+        }
+        ElementKind::RoundedRectangle => {
+            let half = Point { x: (x1 - x0) / 2.0, y: (y1 - y0) / 2.0 };
+            let q = Point { x: l.x - (x0 + half.x), y: l.y - (y0 + half.y) };
+            let d = sd_round_box(q, half, round_rect_radius(t.w, t.h));
+            (e.is_filled() && d <= 0.0) || d.abs() <= reach
         }
         ElementKind::Ellipse => {
             let (a, b) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
@@ -125,6 +131,23 @@ mod tests {
         assert!(!hit_element(&d, p(50.0, 50.0), 2.0));
         d.fill_color = Color([1, 1, 1, 255]);
         assert!(hit_element(&d, p(50.0, 50.0), 2.0));
+    }
+
+    #[test]
+    fn rounded_rect_corners() {
+        // 100×60: radius 15, so the box corner is outside the outline.
+        let mut r = el(ElementKind::RoundedRectangle, 100.0, 60.0);
+        assert!(hit_element(&r, p(50.0, 0.5), 2.0)); // straight edge
+        assert!(!hit_element(&r, p(50.0, 30.0), 2.0)); // unfilled interior
+        assert!(!hit_element(&r, p(1.0, 1.0), 2.0)); // cut-off corner
+        // On the arc: centre (15,15), 45° out.
+        let k = 15.0 - 15.0 * std::f32::consts::FRAC_1_SQRT_2;
+        assert!(hit_element(&r, p(k, k), 1.0));
+        r.fill_color = Color([1, 1, 1, 255]);
+        assert!(hit_element(&r, p(50.0, 30.0), 0.0));
+        assert!(!hit_element(&r, p(1.0, 1.0), 0.0));
+        // A plain rectangle still hits its box corner.
+        assert!(hit_element(&el(ElementKind::Rectangle, 100.0, 60.0), p(1.0, 1.0), 2.0));
     }
 
     #[test]

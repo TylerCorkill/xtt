@@ -109,6 +109,7 @@ pub fn command_for_key(key: &str, code: &str, m: Modifiers) -> Option<Command> {
         "v" | "1" => Command::SetTool(Tool::Select),
         "h" => Command::SetTool(Tool::Hand),
         "r" | "2" => Command::SetTool(Tool::Rectangle),
+        "u" => Command::SetTool(Tool::RoundedRectangle),
         "o" | "3" => Command::SetTool(Tool::Ellipse),
         "d" | "4" => Command::SetTool(Tool::Diamond),
         "l" | "5" => Command::SetTool(Tool::Line),

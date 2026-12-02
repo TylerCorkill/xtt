@@ -36,6 +36,7 @@ pub enum Tool {
     Select,
     Hand,
     Rectangle,
+    RoundedRectangle,
     Ellipse,
     Diamond,
     Line,
@@ -47,8 +48,8 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 11] = [
-        Tool::Select, Tool::Hand, Tool::Rectangle, Tool::Ellipse, Tool::Diamond,
+    pub const ALL: [Tool; 12] = [
+        Tool::Select, Tool::Hand, Tool::Rectangle, Tool::RoundedRectangle, Tool::Ellipse, Tool::Diamond,
         Tool::Line, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Sticky, Tool::Eraser,
     ];
     pub fn name(self) -> &'static str {
@@ -56,6 +57,7 @@ impl Tool {
             Tool::Select => "select",
             Tool::Hand => "hand",
             Tool::Rectangle => "rectangle",
+            Tool::RoundedRectangle => "rounded-rectangle",
             Tool::Ellipse => "ellipse",
             Tool::Diamond => "diamond",
             Tool::Line => "line",
@@ -72,6 +74,7 @@ impl Tool {
     fn shape_kind(self) -> Option<ElementKind> {
         match self {
             Tool::Rectangle => Some(ElementKind::Rectangle),
+            Tool::RoundedRectangle => Some(ElementKind::RoundedRectangle),
             Tool::Ellipse => Some(ElementKind::Ellipse),
             Tool::Diamond => Some(ElementKind::Diamond),
             Tool::Sticky => Some(ElementKind::Sticky),
@@ -725,7 +728,7 @@ impl Tools {
         match self.tool {
             Tool::Select => self.select_down(p, ctx),
             Tool::Hand => {}
-            Tool::Rectangle | Tool::Ellipse | Tool::Diamond | Tool::Sticky => {
+            Tool::Rectangle | Tool::RoundedRectangle | Tool::Ellipse | Tool::Diamond | Tool::Sticky => {
                 let kind = self.tool.shape_kind().expect("shape tool");
                 self.state = State::DrawShape { kind, start: self.snap(p.world), start_screen: p.screen, id: None };
             }

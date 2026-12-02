@@ -124,7 +124,7 @@ kbd {
 #board:focus-visible { outline: none; } /* canvas focus is shown by selection, not a ring */
 body[data-tool="hand"] #board { cursor: grab; }
 body[data-panning="true"] #board { cursor: grabbing; }
-body[data-tool="rectangle"] #board, body[data-tool="ellipse"] #board, body[data-tool="diamond"] #board,
+body[data-tool="rectangle"] #board, body[data-tool="rounded-rectangle"] #board, body[data-tool="ellipse"] #board, body[data-tool="diamond"] #board,
 body[data-tool="line"] #board, body[data-tool="arrow"] #board, body[data-tool="sticky"] #board,
 body[data-tool="pen"] #board { cursor: crosshair; }
 body[data-tool="text"] #board { cursor: text; }
@@ -665,7 +665,7 @@ body[data-gate] #ui, body[data-gate] #empty-state { display: none; }
 @media (max-width: 1100px) {
   .brand { display: none; }
 }
-@media (max-width: 1140px) { /* toolbar would meet the top-right cluster (with the account chip) */
+@media (max-width: 1180px) { /* toolbar would meet the top-right cluster (with the account chip) */
   /* toolbar drops below the top-right cluster */
   .toolbar-wrap { top: calc(var(--edge) + var(--btn) + var(--space-2)); }
   #style-panel { top: calc(var(--edge) + 2 * var(--btn) + 8px + var(--space-5)); }

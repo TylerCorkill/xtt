@@ -728,7 +728,7 @@ impl Rng {
     }
 }
 
-const KINDS: [ElementKind; 8] = [
+const KINDS: [ElementKind; 9] = [
     ElementKind::Rectangle,
     ElementKind::Ellipse,
     ElementKind::Diamond,
@@ -737,6 +737,7 @@ const KINDS: [ElementKind; 8] = [
     ElementKind::Freehand,
     ElementKind::Text,
     ElementKind::Sticky,
+    ElementKind::RoundedRectangle,
 ];
 
 /// One random user action as a batch of ops (create, edit a field, delete, restore, reorder).

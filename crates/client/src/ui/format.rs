@@ -57,6 +57,7 @@ pub fn tool_activity(tool: Option<&str>) -> Option<&'static str> {
         Tool::Select => "selecting",
         Tool::Hand => "looking around",
         Tool::Rectangle => "drawing rectangles",
+        Tool::RoundedRectangle => "drawing rounded rectangles",
         Tool::Ellipse => "drawing ellipses",
         Tool::Diamond => "drawing diamonds",
         Tool::Line => "drawing lines",
@@ -154,7 +155,10 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
     if !stickies_only {
         g.push("stroke");
     }
-    if any(|k| matches!(k, ElementKind::Rectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky)) {
+    if any(|k| matches!(
+        k,
+        ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky
+    )) {
         g.push("fill");
     }
     if any(|k| !matches!(k, ElementKind::Text | ElementKind::Sticky)) {
@@ -176,6 +180,7 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
 pub fn tool_kind(t: Tool) -> Option<ElementKind> {
     Some(match t {
         Tool::Rectangle => ElementKind::Rectangle,
+        Tool::RoundedRectangle => ElementKind::RoundedRectangle,
         Tool::Ellipse => ElementKind::Ellipse,
         Tool::Diamond => ElementKind::Diamond,
         Tool::Line => ElementKind::Line,
@@ -190,6 +195,7 @@ pub fn tool_kind(t: Tool) -> Option<ElementKind> {
 pub fn kind_label(k: ElementKind) -> &'static str {
     match k {
         ElementKind::Rectangle => "Rectangle",
+        ElementKind::RoundedRectangle => "Rounded rectangle",
         ElementKind::Ellipse => "Ellipse",
         ElementKind::Diamond => "Diamond",
         ElementKind::Line => "Line",

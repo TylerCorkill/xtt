@@ -26,6 +26,7 @@ pub fn arb_kind() -> impl Strategy<Value = ElementKind> {
         Just(ElementKind::Freehand),
         Just(ElementKind::Text),
         Just(ElementKind::Sticky),
+        Just(ElementKind::RoundedRectangle),
     ]
 }
 

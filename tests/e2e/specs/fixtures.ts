@@ -128,6 +128,6 @@ export const test = base.extend<Fixtures>({
 export { expect };
 
 export const TOOLS: Array<[tool: string, key: string]> = [
-  ['select', 'v'], ['hand', 'h'], ['rectangle', 'r'], ['ellipse', 'o'], ['diamond', 'd'],
+  ['select', 'v'], ['hand', 'h'], ['rectangle', 'r'], ['rounded-rectangle', 'u'], ['ellipse', 'o'], ['diamond', 'd'],
   ['line', 'l'], ['arrow', 'a'], ['pen', 'p'], ['text', 't'], ['sticky', 's'], ['eraser', 'e'],
 ];

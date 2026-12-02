@@ -1,5 +1,6 @@
 //! Pure geometry helpers used by the tools (no web-sys).
 
+use xtt_doc::geom::round_rect_radius;
 use xtt_doc::{Element, ElementKind, Point, Transform};
 use xtt_protocol::Rect;
 
@@ -152,6 +153,11 @@ pub fn hit_element(e: &Element, p: Point, tol: f32) -> bool {
             let dy = (q.y - c.y) / ry;
             dx * dx + dy * dy <= 1.0
         }
+        ElementKind::RoundedRectangle => {
+            let half = Point { x: t.w.abs() / 2.0, y: t.h.abs() / 2.0 };
+            let q = sub(q, c);
+            xtt_doc::geom::sd_round_box(q, half, round_rect_radius(t.w, t.h)) <= tol
+        }
         ElementKind::Diamond => {
             let rx = t.w / 2.0 + tol;
             let ry = t.h / 2.0 + tol;
@@ -202,6 +208,27 @@ pub fn snap_angle(v: Point, step: f32) -> Point {
     pt(a.cos() * len, a.sin() * len)
 }
 
+/// Distance from the centre of a rounded box (half-size `a`×`b`, corner radius `r`) to its
+/// outline along the unit direction `u`. Starts from the sharp box's hit and walks back
+/// with bisection when the ray leaves through a rounded corner.
+fn ray_to_round_rect(u: Point, a: f32, b: f32, r: f32) -> f32 {
+    let rx = if u.x.abs() > 1e-6 { a / u.x.abs() } else { f32::INFINITY };
+    let ry = if u.y.abs() > 1e-6 { b / u.y.abs() } else { f32::INFINITY };
+    let hi = rx.min(ry);
+    let half = pt(a, b);
+    let sd = |s: f32| xtt_doc::geom::sd_round_box(pt(u.x * s, u.y * s), half, r);
+    if r <= 0.0 || sd(hi) <= 1e-4 {
+        return hi;
+    }
+    // sd(0) < 0 < sd(hi): the outline crosses in between.
+    let (mut lo, mut hi) = (0.0f32, hi);
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5;
+        if sd(mid) > 0.0 { hi = mid } else { lo = mid }
+    }
+    (lo + hi) * 0.5
+}
+
 /// Point on the outline of a (possibly rotated) shape in direction of `toward`
 /// from the shape's center, pushed out by `gap`. Used to attach arrow endpoints.
 pub fn boundary_point(e: &Element, toward: Point, gap: f32) -> Point {
@@ -220,6 +247,7 @@ pub fn boundary_point(e: &Element, toward: Point, gap: f32) -> Point {
     let r = match e.kind {
         ElementKind::Ellipse => 1.0 / ((u.x / a).powi(2) + (u.y / b).powi(2)).sqrt(),
         ElementKind::Diamond => 1.0 / (u.x.abs() / a + u.y.abs() / b),
+        ElementKind::RoundedRectangle => ray_to_round_rect(u, a, b, round_rect_radius(t.w, t.h)),
         _ => {
             let rx = if u.x.abs() > 1e-6 { a / u.x.abs() } else { f32::INFINITY };
             let ry = if u.y.abs() > 1e-6 { b / u.y.abs() } else { f32::INFINITY };
@@ -247,6 +275,22 @@ mod tests {
         e.transform = Transform { x: 0.0, y: 0.0, w: 100.0, h: 50.0, rotation: 0.0 };
         let p = boundary_point(&e, pt(500.0, 25.0), 0.0);
         assert!((p.x - 100.0).abs() < 1e-3 && (p.y - 25.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn boundary_round_rect() {
+        let mut e = Element::new(ElementId::new(), ElementKind::RoundedRectangle);
+        e.transform = Transform { x: 0.0, y: 0.0, w: 100.0, h: 100.0, rotation: 0.0 };
+        // Straight edge: same as a rectangle.
+        let p = boundary_point(&e, pt(500.0, 50.0), 0.0);
+        assert!((p.x - 100.0).abs() < 1e-3 && (p.y - 50.0).abs() < 1e-3);
+        // Diagonal: lands on the 25-radius arc, inside the box corner.
+        let p = boundary_point(&e, pt(500.0, 500.0), 0.0);
+        let want = 75.0 + 25.0 * std::f32::consts::FRAC_1_SQRT_2;
+        assert!((p.x - want).abs() < 1e-2 && (p.y - want).abs() < 1e-2, "{p:?}");
+        // Arrow binding hit test follows the corner too.
+        assert!(hit_element(&e, pt(50.0, 50.0), 0.0));
+        assert!(!hit_element(&e, pt(2.0, 2.0), 0.0));
     }
 
     #[test]
