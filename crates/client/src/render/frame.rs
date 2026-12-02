@@ -956,8 +956,12 @@ mod tests {
         assert_eq!(f.content.shapes[0].stroke, DARK_INK.0, "default ink flips on dark");
         assert_eq!(f.content.shapes[1].stroke, [224, 49, 49, 255], "other colors untouched");
         assert!((f.content.shapes[1].params[3] - ERASING_OPACITY).abs() < 1e-6, "erasing dims");
-        assert_eq!(f.overlay.texts[0].color, DEFAULT_INK.0, "dark ink on amber pill");
-        assert_eq!(f.overlay.texts[1].color, [255, 255, 255, 255], "white on red pill");
+        assert_eq!(f.overlay.texts[0].color, LIGHT_INK.0, "dark ink on amber pill");
+        assert_eq!(f.overlay.texts[1].color, PALE_INK.0, "pale ink on red pill");
+        let mut ink = el(ElementKind::Rectangle, 0.0, 0.0);
+        ink.stroke_color = DEFAULT_INK;
+        let light = build(&[ink], &Overlay::default());
+        assert_eq!(light.content.shapes[0].stroke, LIGHT_INK.0, "default ink draws as the light token");
     }
 
     #[test]
@@ -977,7 +981,7 @@ mod tests {
     fn peer_palette_ink_matches_spec() {
         let pal = [[224, 49, 49], [11, 114, 133], [250, 176, 5], [112, 72, 232], [130, 201, 30], [214, 51, 108], [25, 113, 194], [253, 126, 20], [43, 122, 57], [174, 62, 201], [77, 171, 247], [141, 90, 43]];
         for (i, c) in pal.iter().enumerate() {
-            let dark = ink_for(Color([c[0], c[1], c[2], 255])) == DEFAULT_INK;
+            let dark = ink_for(Color([c[0], c[1], c[2], 255])) == LIGHT_INK;
             assert_eq!(dark, [2, 4, 7, 10].contains(&i), "palette index {i}");
         }
     }

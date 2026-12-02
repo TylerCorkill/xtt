@@ -612,7 +612,8 @@ impl Ui {
         if sticky {
             let _ = s.set_property("white-space", "pre-wrap");
             let _ = s.set_property("box-sizing", "border-box");
-            let _ = s.set_property("color", "#1e1e1e");
+            // Sticky text is the light ink in both themes (render::style::STICKY_TEXT).
+            let _ = s.set_property("color", "var(--sticky-ink)");
         } else {
             let _ = s.set_property("padding", "0px");
             let _ = s.set_property("white-space", "pre");
