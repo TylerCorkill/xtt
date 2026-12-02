@@ -109,7 +109,7 @@ impl Element {
     pub fn stroke_pad(&self) -> f32 {
         let sw = self.stroke_width.max(0.0);
         match self.kind {
-            ElementKind::Arrow => sw / 2.0 + arrowhead_pad(sw),
+            ElementKind::Arrow if self.arrowheads.any() => sw / 2.0 + arrowhead_pad(sw),
             ElementKind::Text => 0.0,
             _ => sw / 2.0,
         }

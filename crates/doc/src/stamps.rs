@@ -6,7 +6,7 @@
 //!
 //! Human-readable formats (JSON: export, clipboard) keep the plain `{ "Transform": {..} }` map.
 
-use crate::{Bindings, Color, Document, Element, ElementId, ElementKind, FieldTag, Point, Stamp, StrokeStyle, Transform};
+use crate::{Arrowheads, Bindings, Color, Document, Element, ElementId, ElementKind, FieldTag, Point, Stamp, StrokeStyle, Transform};
 use serde::de::{self, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -14,8 +14,41 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 /// Number of [`FieldTag`]s; stamps are indexed by `tag as usize`.
-pub const FIELD_COUNT: usize = 13;
+pub const FIELD_COUNT: usize = 14;
+#[cfg(test)]
 const ALL_FIELDS: u16 = (1 << FIELD_COUNT) - 1;
+
+/// Packed-header layout: the first [`LO_BITS`] tags of each mask sit where protocol 2 put
+/// them (bits 0, 13 and 26), and tags added since go from bit 39 up, in [`HI_BITS`]-wide
+/// groups. Headers written before those tags existed therefore decode unchanged.
+const LO_BITS: u32 = 13;
+const HI_BITS: u32 = FIELD_COUNT as u32 - LO_BITS;
+const LO_MASK: u64 = (1 << LO_BITS) - 1;
+const HI_MASK: u64 = (1 << HI_BITS) - 1;
+const HI_SHIFT: u32 = 3 * LO_BITS;
+const HEADER_BITS: u32 = 3 * FIELD_COUNT as u32;
+
+fn pack_header(masks: [u16; 3]) -> u64 {
+    let mut h = 0;
+    for (i, m) in masks.into_iter().enumerate() {
+        let m = m as u64;
+        h |= (m & LO_MASK) << (LO_BITS * i as u32);
+        h |= (m >> LO_BITS & HI_MASK) << (HI_SHIFT + HI_BITS * i as u32);
+    }
+    h
+}
+
+/// `[present, same, same_client]`, or `None` if bits beyond the known tags are set.
+fn unpack_header(h: u64) -> Option<[u16; 3]> {
+    if h >> HEADER_BITS != 0 {
+        return None;
+    }
+    Some(std::array::from_fn(|i| {
+        let lo = h >> (LO_BITS * i as u32) & LO_MASK;
+        let hi = h >> (HI_SHIFT + HI_BITS * i as u32) & HI_MASK;
+        (lo | hi << LO_BITS) as u16
+    }))
+}
 
 /// The winning stamp of each field. Fields never written have none. A fixed table indexed by
 /// tag: no allocation and no hashing per field write.
@@ -82,8 +115,8 @@ impl<'de> Deserialize<'de> for Stamps {
 }
 
 /// Packed stamps (binary formats): a seq of varints. The first is a header with three
-/// 13-bit masks: `present | same << 13 | same_client << 26`, where `same` marks fields
-/// stamped exactly `kind_stamp` and `same_client` fields stamped by `kind_stamp.client`.
+/// masks (see [`pack_header`]): `present`, `same` (fields stamped exactly `kind_stamp`) and
+/// `same_client` (fields stamped by `kind_stamp.client`).
 /// Then, for each present field in tag order that is not `same`: its lamport, followed by its
 /// client unless it is `same_client`.
 struct Packed<'a> {
@@ -112,7 +145,7 @@ impl Serialize for Packed<'_> {
         let rest = (present & !same).count_ones() as usize;
         let clients = (present & !same & !same_client).count_ones() as usize;
         let mut seq = s.serialize_seq(Some(1 + rest + clients))?;
-        seq.serialize_element(&(present as u64 | (same as u64) << 13 | (same_client as u64) << 26))?;
+        seq.serialize_element(&pack_header([present, same, same_client]))?;
         for (tag, st) in self.stamps.iter() {
             let bit = 1 << tag as u16;
             if same & bit == 0 {
@@ -163,10 +196,10 @@ impl<'de> Deserialize<'de> for Unpacked {
                     seq.next_element::<u64>()?.ok_or_else(|| de::Error::custom(format_args!("packed stamps: missing {what}")))
                 };
                 let header = next("header")?;
-                let present = (header & ALL_FIELDS as u64) as u16;
-                let same = (header >> 13 & ALL_FIELDS as u64) as u16;
-                let same_client = (header >> 26 & ALL_FIELDS as u64) as u16;
-                if header >> 39 != 0 || same & !present != 0 || same_client & !present != 0 || same & same_client != 0 {
+                let Some([present, same, same_client]) = unpack_header(header) else {
+                    return Err(de::Error::custom("packed stamps: inconsistent header"));
+                };
+                if same & !present != 0 || same_client & !present != 0 || same & same_client != 0 {
                     return Err(de::Error::custom("packed stamps: inconsistent header"));
                 }
                 let mut stamps = Stamps { present, ..Stamps::default() };
@@ -209,12 +242,15 @@ struct ElementRef<'a, St> {
     locked: bool,
     bindings: Bindings,
     deleted: bool,
+    arrowheads: Arrowheads,
     stamps: St,
     kind_stamp: Stamp,
 }
 
+/// `A` is `Arrowheads`, or `()` to read format 2, which had no such field (a unit takes
+/// no bytes in postcard).
 #[derive(Deserialize)]
-struct ElementOwned<St> {
+struct ElementOwned<St, A = Arrowheads> {
     id: ElementId,
     kind: ElementKind,
     transform: Transform,
@@ -230,6 +266,9 @@ struct ElementOwned<St> {
     locked: bool,
     bindings: Bindings,
     deleted: bool,
+    /// Missing from JSON written before arrowheads existed: the end-only default.
+    #[serde(default)]
+    arrowheads: A,
     stamps: St,
     #[serde(default)]
     kind_stamp: Stamp,
@@ -253,14 +292,15 @@ impl<'a, St> ElementRef<'a, St> {
             locked: e.locked,
             bindings: e.bindings,
             deleted: e.deleted,
+            arrowheads: e.arrowheads,
             stamps,
             kind_stamp: e.kind_stamp,
         }
     }
 }
 
-impl<St> ElementOwned<St> {
-    fn into_element(self, stamps: impl FnOnce(St, Stamp) -> Stamps) -> Element {
+impl<St, A> ElementOwned<St, A> {
+    fn into_element(self, stamps: impl FnOnce(St, Stamp) -> Stamps, arrowheads: impl FnOnce(A) -> Arrowheads) -> Element {
         Element {
             id: self.id,
             kind: self.kind,
@@ -277,6 +317,7 @@ impl<St> ElementOwned<St> {
             locked: self.locked,
             bindings: self.bindings,
             deleted: self.deleted,
+            arrowheads: arrowheads(self.arrowheads),
             stamps: stamps(self.stamps, self.kind_stamp),
             kind_stamp: self.kind_stamp,
         }
@@ -296,9 +337,9 @@ impl Serialize for Element {
 impl<'de> Deserialize<'de> for Element {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         if d.is_human_readable() {
-            Ok(ElementOwned::<Stamps>::deserialize(d)?.into_element(|st, _| st))
+            Ok(ElementOwned::<Stamps>::deserialize(d)?.into_element(|st, _| st, |a| a))
         } else {
-            Ok(ElementOwned::<Unpacked>::deserialize(d)?.into_element(Unpacked::resolve))
+            Ok(ElementOwned::<Unpacked>::deserialize(d)?.into_element(Unpacked::resolve, |a| a))
         }
     }
 }
@@ -322,6 +363,72 @@ impl<'de> Deserialize<'de> for Document {
         let (clock, elements) = <(u64, Vec<Element>)>::deserialize(d)?;
         Ok(Document::from_parts(elements, clock))
     }
+}
+
+/// A [`Document`] in the binary encoding of protocol 2 / snapshot format 2: today's, without
+/// `Element::arrowheads` (every element gets the end-only default).
+pub struct DocumentV2(pub Document);
+
+impl<'de> Deserialize<'de> for DocumentV2 {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ElementV2(Element);
+        impl<'de> Deserialize<'de> for ElementV2 {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let e = ElementOwned::<Unpacked, ()>::deserialize(d)?;
+                Ok(ElementV2(e.into_element(Unpacked::resolve, |()| Arrowheads::default())))
+            }
+        }
+        let (clock, elements) = <(u64, Vec<ElementV2>)>::deserialize(d)?;
+        Ok(DocumentV2(Document::from_parts(elements.into_iter().map(|e| e.0).collect(), clock)))
+    }
+}
+
+/// Encode `d` as protocol 2 / snapshot format 2 did (tests: fixtures for the migration path).
+#[cfg(any(test, feature = "testing"))]
+pub fn encode_v2(d: &Document) -> Vec<u8> {
+    #[derive(Serialize)]
+    struct ElementV2Ref<'a> {
+        id: ElementId,
+        kind: ElementKind,
+        transform: Transform,
+        points: &'a [Point],
+        text: &'a str,
+        stroke_color: Color,
+        fill_color: Color,
+        stroke_width: f32,
+        stroke_style: StrokeStyle,
+        opacity: f32,
+        font_size: f32,
+        z: &'a str,
+        locked: bool,
+        bindings: Bindings,
+        deleted: bool,
+        stamps: Packed<'a>,
+        kind_stamp: Stamp,
+    }
+    let els: Vec<ElementV2Ref> = d
+        .all()
+        .map(|e| ElementV2Ref {
+            id: e.id,
+            kind: e.kind,
+            transform: e.transform,
+            points: &e.points,
+            text: &e.text,
+            stroke_color: e.stroke_color,
+            fill_color: e.fill_color,
+            stroke_width: e.stroke_width,
+            stroke_style: e.stroke_style,
+            opacity: e.opacity,
+            font_size: e.font_size,
+            z: &e.z,
+            locked: e.locked,
+            bindings: e.bindings,
+            deleted: e.deleted,
+            stamps: Packed { stamps: &e.stamps, kind: e.kind_stamp },
+            kind_stamp: e.kind_stamp,
+        })
+        .collect();
+    postcard::to_allocvec(&(d.clock(), els)).expect("encode v2")
 }
 
 #[cfg(test)]
@@ -373,7 +480,10 @@ mod tests {
         // `same` and `same_client` overlap
         assert!(decode(&[1 | 1 << 13 | 1 << 26]).is_err());
         // unknown high bits
-        assert!(decode(&[1 << 39]).is_err());
+        assert!(decode(&[1 << HEADER_BITS]).is_err());
+        // tags past the first 13 sit from bit 39 up
+        assert!(decode(&[1 << 39 | 1 << 40]).is_ok_and(|u| u.stamps.present == 1 << 13 && u.same == 1 << 13));
+        assert!(decode(&[1 << 39 | 1 << 41, 5]).is_ok_and(|u| u.same_client == 1 << 13 && u.stamps.stamps[13].lamport == 5));
         // missing lamport / client, and trailing values
         assert!(decode(&[1]).is_err());
         assert!(decode(&[1, 5]).is_err());
@@ -398,6 +508,44 @@ mod tests {
         old.as_object_mut().unwrap().remove("kind_stamp");
         let back: Element = serde_json::from_value(old).unwrap();
         assert_eq!(back.kind_stamp, Stamp::default());
+    }
+
+    #[test]
+    fn header_packs_old_tags_where_protocol_2_did() {
+        let (p, s, c) = (0b1_0110_0000_0011u16, 0b0_0100_0000_0001u16, 0b1_0010_0000_0010u16);
+        assert_eq!(pack_header([p, s, c]), p as u64 | (s as u64) << 13 | (c as u64) << 26);
+        let all = ALL_FIELDS;
+        assert_eq!(unpack_header(pack_header([all, 0, all])), Some([all, 0, all]));
+        assert_eq!(unpack_header(pack_header([1 << 13, 1 << 13, 0])), Some([1 << 13, 1 << 13, 0]));
+    }
+
+    #[test]
+    fn v2_documents_decode_with_end_arrowheads() {
+        let mut d = Document::new();
+        let a = ops::create(&mut d, 3, ElementKind::Arrow, vec![Field::Points(vec![Point::default(), Point { x: 9.0, y: 1.0 }])]);
+        d.apply(&a);
+        let r = ops::create(&mut d, 4, ElementKind::Rectangle, vec![Field::Opacity(0.5)]);
+        d.apply(&r);
+        let s = ops::set(&mut d, 5, a.id(), Field::Text("x".into()));
+        d.apply(&s);
+        let DocumentV2(got) = postcard::from_bytes(&encode_v2(&d)).unwrap();
+        assert_eq!(got, d);
+        assert_eq!(got.get(a.id()).unwrap().arrowheads, Arrowheads::default());
+        // Neither encoding is mistaken for the other.
+        assert!(postcard::from_bytes::<Document>(&encode_v2(&d)).is_err());
+        assert!(postcard::from_bytes::<DocumentV2>(&postcard::to_allocvec(&d).unwrap()).is_err());
+    }
+
+    #[test]
+    fn json_without_arrowheads_parses() {
+        let id = ElementId(uuid::Uuid::from_u128(1));
+        let mut d = Document::new();
+        d.apply(&Op::Create { id, kind: ElementKind::Arrow, stamp: stamp(3, 4), fields: vec![Field::Arrowheads(Arrowheads::NONE)] });
+        let mut v = serde_json::to_value(d.get(id).unwrap()).unwrap();
+        assert_eq!(v["arrowheads"], serde_json::json!({ "start": "None", "end": "None" }));
+        v.as_object_mut().unwrap().remove("arrowheads");
+        let back: Element = serde_json::from_value(v).unwrap();
+        assert_eq!(back.arrowheads, Arrowheads::default());
     }
 
     proptest! {

@@ -1,4 +1,4 @@
-import { test, expect, openBoard, TOOLS, drawRect, expectExport, live, selectTool } from './fixtures';
+import { test, expect, openBoard, TOOLS, drawRect, drag, expectExport, live, selectTool } from './fixtures';
 
 test.describe('shortcuts, a11y, backend', () => {
   test('letter shortcuts switch tools (aria-pressed)', async ({ alice, board }) => {
@@ -54,6 +54,33 @@ test.describe('shortcuts, a11y, backend', () => {
     await expect(alice.locator('#btn-undo')).toBeEnabled();
     await alice.locator('#btn-undo').click();
     await expect(alice.locator('#btn-redo')).toBeEnabled();
+  });
+
+  test('arrowhead toggles reach the server and undo', async ({ alice, bob, board, request }) => {
+    const heads = (start: string, end: string) => (els: { kind: string; [k: string]: unknown }[]) => {
+      const a = live(els as never).find((e) => e.kind === 'Arrow') as { arrowheads?: { start: string; end: string } } | undefined;
+      return a?.arrowheads?.start === start && a?.arrowheads?.end === end;
+    };
+    await openBoard(alice, board);
+    await selectTool(alice, 'arrow');
+    await expect(alice.locator('#style-head-end')).toHaveAttribute('aria-pressed', 'true');
+    await expect(alice.locator('#style-head-start')).toHaveAttribute('aria-pressed', 'false');
+    await drag(alice, 300, 300, 500, 300);
+    await expectExport(request, board, heads('None', 'Arrow'), 'new arrow: end head only');
+    await alice.locator('#style-head-start').click();
+    await expect(alice.locator('#style-head-start')).toHaveAttribute('aria-pressed', 'true');
+    await expectExport(request, board, heads('Arrow', 'Arrow'), 'both heads');
+    await alice.locator('#style-head-end').click();
+    await expectExport(request, board, heads('Arrow', 'None'), 'start head only');
+    // A peer joining now gets the arrow (snapshot) and sees its heads in the style panel.
+    await openBoard(bob, board);
+    await bob.locator('#board').focus();
+    await bob.keyboard.press('ControlOrMeta+a');
+    await expect(bob.locator('#style-head-start')).toHaveAttribute('aria-pressed', 'true');
+    await expect(bob.locator('#style-head-end')).toHaveAttribute('aria-pressed', 'false');
+    await alice.locator('#btn-undo').click();
+    await expectExport(request, board, heads('Arrow', 'Arrow'), 'undo restores the end head');
+    await expect(bob.locator('#style-head-end')).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('delete key deletes the selection', async ({ alice, board, request }) => {

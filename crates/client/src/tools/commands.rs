@@ -32,6 +32,8 @@ pub enum Command {
     Nudge(f32, f32),
     /// Edit the single selected text/sticky (Enter).
     EditSelected,
+    /// Turn the head at one end of the selected arrows (and of new arrows) on or off.
+    ToggleArrowhead(ArrowEnd),
 }
 
 impl Command {
@@ -63,6 +65,8 @@ impl Command {
             "grid" | "toggle-grid" => Command::ToggleGrid,
             "export" | "export-png" => Command::ExportPng,
             "toggle-tool-lock" | "tool-lock" => Command::ToggleToolLock,
+            "toggle-start-arrowhead" => Command::ToggleArrowhead(ArrowEnd::Start),
+            "toggle-end-arrowhead" => Command::ToggleArrowhead(ArrowEnd::End),
             _ => return None,
         })
     }
@@ -128,6 +132,7 @@ pub fn command_for_key(key: &str, code: &str, m: Modifiers) -> Option<Command> {
 pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
     match cmd {
         Command::SetTool(t) => tools.set_tool(t, ctx),
+        Command::ToggleArrowhead(end) => tools.toggle_arrowhead(ctx, end),
         Command::ToggleToolLock => {
             tools.tool_lock = !tools.tool_lock;
             let msg = if tools.tool_lock { "Tool lock on" } else { "Tool lock off" };

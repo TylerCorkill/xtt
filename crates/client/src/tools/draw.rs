@@ -124,6 +124,9 @@ impl Tools {
         let mut fields = self.base_fields(ctx.store);
         fields.push(Field::Transform(t));
         fields.push(Field::Points(rel));
+        if kind == ElementKind::Arrow {
+            fields.push(Field::Arrowheads(self.style.arrowheads));
+        }
         if start_binding.is_some() {
             fields.push(Field::Bindings(xtt_doc::Bindings { start: start_binding, end: None }));
         }

@@ -269,6 +269,19 @@ pub fn arrowhead(from: Point, tip: Point, stroke_width: f32, seg_len: f32) -> Op
     Some([rot(ux, uy, s), tip, rot(ux, uy, -s)])
 }
 
+/// Stroke an arrowhead at the first point of `pts` (an arrow's points walked from the end
+/// that gets the head), aimed along the last segment leading into it.
+fn arrow_end_head<'a>(mesh: &mut Mesh, mut pts: impl Iterator<Item = &'a Point> + Clone, sw: f32, color: [u8; 4], tol: f32) {
+    let Some(&tip) = pts.next() else { return };
+    let Some(&next) = pts.clone().next() else { return };
+    // Use the first point that's meaningfully far from the tip for direction.
+    let mut far = pts.clone().filter(|p| dist(**p, tip) > sw);
+    let from = far.next().copied().unwrap_or_else(|| pts.last().copied().unwrap_or(next));
+    if let Some(h) = arrowhead(from, tip, sw, dist(next, tip).max(dist(from, tip))) {
+        stroke_polyline(mesh, &h, false, sw, LineCap::Round, color, tol);
+    }
+}
+
 /// Perfect-freehand-style outline: simulated pressure from speed, tapered ends, round caps.
 /// `size` is the nominal stroke diameter in world units.
 pub fn freehand_outline(input: &[Point], size: f32) -> Vec<Point> {
@@ -461,11 +474,11 @@ pub fn tessellate_element(el: &Element, tol: f32, theme: Theme) -> Mesh {
             }
             styled_stroke(&mut mesh, &pts, el.stroke_style, sw, stroke, tol);
             if el.kind == ElementKind::Arrow && pts.len() >= 2 {
-                let tip = pts[pts.len() - 1];
-                // Use the last point that's meaningfully far from the tip for direction.
-                let from = pts.iter().rev().skip(1).find(|p| dist(**p, tip) > sw).copied().unwrap_or(pts[0]);
-                if let Some(h) = arrowhead(from, tip, sw, dist(pts[pts.len() - 2], tip).max(dist(from, tip))) {
-                    stroke_polyline(&mut mesh, &h, false, sw, LineCap::Round, stroke, tol);
+                if el.arrowheads.end.is_some() {
+                    arrow_end_head(&mut mesh, pts.iter().rev(), sw, stroke, tol);
+                }
+                if el.arrowheads.start.is_some() {
+                    arrow_end_head(&mut mesh, pts.iter(), sw, stroke, tol);
                 }
             }
         }
@@ -504,6 +517,7 @@ pub fn geometry_key(el: &Element, theme: Theme) -> u64 {
     h.add(u32::from_le_bytes(el.stroke_color.0) as u64);
     h.add(u32::from_le_bytes(el.fill_color.0) as u64);
     h.add(el.stroke_style as u64);
+    h.add((el.arrowheads.start as u64) << 8 | el.arrowheads.end as u64);
     h.add(theme as u64);
     h.add(el.points.len() as u64);
     for p in &el.points {
@@ -793,6 +807,31 @@ mod tests {
         assert!(l.indices.iter().all(|&i| (i as usize) < l.verts.len()));
         // vertices are in world space near the line
         assert!(l.verts.iter().all(|v| v.pos[0] >= 8.0 && v.pos[0] <= 112.0 && (v.pos[1] - 20.0).abs() <= 2.0));
+    }
+
+    #[test]
+    fn arrowheads_at_either_end_both_or_neither() {
+        use xtt_doc::{Arrowhead::*, Arrowheads};
+        let mut e = line(ElementKind::Arrow, &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]);
+        let mesh = |e: &Element| tessellate_element(e, 0.1, Theme::Light);
+        // Head wings reach off the shaft (y ≈ 20 ± 1) near the tip they decorate.
+        let wings_near = |m: &Mesh, x: f32| m.verts.iter().any(|v| (v.pos[1] - 20.0).abs() > 3.0 && (v.pos[0] - x).abs() < 20.0);
+        let end = mesh(&e);
+        assert!(wings_near(&end, 110.0) && !wings_near(&end, 10.0), "default: end only");
+        e.arrowheads = Arrowheads { start: Arrow, end: None };
+        let start = mesh(&e);
+        assert!(wings_near(&start, 10.0) && !wings_near(&start, 110.0));
+        e.arrowheads = Arrowheads { start: Arrow, end: Arrow };
+        let both = mesh(&e);
+        assert!(wings_near(&both, 10.0) && wings_near(&both, 110.0));
+        e.arrowheads = Arrowheads::NONE;
+        let none = mesh(&e);
+        assert!(!wings_near(&none, 10.0) && !wings_near(&none, 110.0));
+        let plain = mesh(&line(ElementKind::Line, &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]));
+        assert_eq!(none.indices.len(), plain.indices.len(), "no heads draws like a line");
+        assert!(both.indices.len() > end.indices.len());
+        // The content hash sees the change (export and previews have no store version).
+        assert_ne!(geometry_key(&e, Theme::Light), geometry_key(&line(ElementKind::Arrow, &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]), Theme::Light));
     }
 
     #[test]

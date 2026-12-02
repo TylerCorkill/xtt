@@ -744,3 +744,74 @@ fn ui_key_tracks_ui_visible_state() {
     h.cmd(Command::Undo);
     assert_ne!(h.tools.ui_key(), k5, "undo");
 }
+
+#[test]
+fn arrowhead_toggles_apply_to_selection_new_arrows_paste_and_undo() {
+    use xtt_doc::{ArrowEnd, Arrowhead::*, Arrowheads};
+    let mut h = H::new();
+    let heads = |h: &H, id: ElementId| h.store.doc.get(id).unwrap().arrowheads;
+    h.tool(Tool::Arrow);
+    h.drag((0.0, 0.0), (200.0, 0.0), NONE);
+    let a = h.tools.selection[0];
+    assert_eq!(heads(&h, a), Arrowheads::default(), "end only by default");
+    let r = h.rect(0.0, 300.0, 50.0, 50.0);
+    h.tools.take_ops();
+
+    // Toggle with an arrow and a rectangle selected: only the arrow changes, one undo step.
+    h.tools.select(vec![a, r]);
+    h.cmd(Command::ToggleArrowhead(ArrowEnd::Start));
+    assert_eq!(heads(&h, a), Arrowheads { start: Arrow, end: Arrow });
+    assert_eq!(heads(&h, r), Arrowheads::default(), "rectangles are left alone");
+    let ops = h.tools.take_ops();
+    assert_eq!(ops.len(), 1);
+    assert!(matches!(&ops[0], Op::Set { id, field: Field::Arrowheads(_), .. } if *id == a));
+    h.cmd(Command::ToggleArrowhead(ArrowEnd::End));
+    assert_eq!(heads(&h, a), Arrowheads { start: Arrow, end: None });
+    h.cmd(Command::Undo);
+    assert_eq!(heads(&h, a), Arrowheads { start: Arrow, end: Arrow });
+    h.cmd(Command::Undo);
+    assert_eq!(heads(&h, a), Arrowheads::default());
+    h.cmd(Command::Redo);
+    assert_eq!(heads(&h, a), Arrowheads { start: Arrow, end: Arrow });
+
+    // New arrows get the last toggled heads (undo, as with other styles, leaves them).
+    h.tool(Tool::Arrow);
+    h.drag((0.0, 100.0), (200.0, 100.0), NONE);
+    let b = h.tools.selection[0];
+    assert_eq!(heads(&h, b), Arrowheads { start: Arrow, end: None });
+
+    // Mixed selection (a has an end head, b not): turns the head on everywhere, then off.
+    h.tools.select(vec![a, b]);
+    h.cmd(Command::ToggleArrowhead(ArrowEnd::End));
+    assert!([a, b].iter().all(|id| heads(&h, *id).end == Arrow));
+    h.cmd(Command::ToggleArrowhead(ArrowEnd::End));
+    assert!([a, b].iter().all(|id| heads(&h, *id).end == None));
+
+    // Copy/paste and duplicate keep the heads.
+    h.tools.select(vec![a]);
+    let json = h.tools.copy_selection(&h.store).unwrap();
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.paste(&mut ctx, &json);
+    }
+    let pasted = h.tools.selection[0];
+    assert_ne!(pasted, a);
+    assert_eq!(heads(&h, pasted), heads(&h, a));
+    h.cmd(Command::Duplicate);
+    assert_eq!(heads(&h, h.tools.selection[0]), heads(&h, a));
+    // A payload copied before arrowheads existed pastes with the end-only default.
+    let old = json.replace(r#","arrowheads":{"start":"Arrow","end":"None"}"#, "");
+    assert_ne!(old, json);
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.paste(&mut ctx, &old);
+    }
+    assert_eq!(heads(&h, h.tools.selection[0]), Arrowheads::default());
+}
+
+#[test]
+fn arrowhead_actions_parse() {
+    use xtt_doc::ArrowEnd;
+    assert_eq!(Command::from_action("toggle-start-arrowhead"), Some(Command::ToggleArrowhead(ArrowEnd::Start)));
+    assert_eq!(Command::from_action("toggle-end-arrowhead"), Some(Command::ToggleArrowhead(ArrowEnd::End)));
+}

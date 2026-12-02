@@ -58,8 +58,9 @@ Limits: frame ≤ 1 MiB, per-connection rate limit, protocol version mismatch �
 Server frames ≥ 1 KiB go out lz4-compressed (`ServerMsg::Compressed`) when that saves ≥ 1/8;
 `decode_server_msg` unwraps them. Snapshots pack each element's stamps (`xtt-doc` `stamps.rs`):
 a stamp equal to the element's `kind_stamp` costs one bit. Protocol history: `PROTOCOL_VERSION` docs.
-The current version is **3**: v2 packed stamps, batched presence and compressed frames; v3
-added access control (the error codes and close codes above). Identity never travels in
+The current version is **4**: v2 packed stamps, batched presence and compressed frames; v3
+added access control (the error codes and close codes above); v4 added `Element::arrowheads`
+(`Field::Arrowheads`, appended so stored op logs still decode; snapshot format 3). Identity never travels in
 `Hello`: the server reads the `xtt_session` cookie on the WebSocket upgrade.
 
 ## Server

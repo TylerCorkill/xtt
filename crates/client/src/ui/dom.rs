@@ -226,7 +226,7 @@ impl Ui {
             "style-panel", "zoom-level", "btn-undo", "btn-redo", "btn-grid", "tool-lock", "conn-status",
             "conn-pending", "presence", "peer-count", "empty-state", "context-menu", "sr-status",
             "notice-fallback", "fatal", "fatal-detail", "self-avatar", "tpl-avatar", "access-gate",
-            "access-gate-title", "access-gate-msg", "access-gate-signin",
+            "access-gate-title", "access-gate-msg", "access-gate-signin", "style-head-start", "style-head-end",
         ] {
             if let Some(e) = doc.get_element_by_id(id) {
                 el.insert(id, e);
@@ -460,6 +460,14 @@ impl Ui {
             };
             let pressed = !mixed && sw.value.eq_ignore_ascii_case(&current);
             set_attr(&sw.el, "aria-pressed", if pressed { "true" } else { "false" });
+        }
+        for (id, mixed, on) in [
+            ("style-head-start", v.mixed.head_start, s.arrowheads.start.is_some()),
+            ("style-head-end", v.mixed.head_end, s.arrowheads.end.is_some()),
+        ] {
+            if let Some(b) = self.get(id) {
+                set_attr(b, "aria-pressed", if mixed { "mixed" } else if on { "true" } else { "false" });
+            }
         }
         if let Some(o) = &self.opacity {
             if v.mixed.opacity {

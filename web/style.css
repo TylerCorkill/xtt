@@ -322,6 +322,8 @@ body[data-boot="loading"] #board, body:not([data-boot]) #board {
 }
 .seg:hover { background: var(--surface-hover); }
 .seg[aria-pressed="true"] { background: var(--surface); color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+/* Toggle on for some of the selection only (arrowheads). */
+.seg[aria-pressed="mixed"] { color: var(--accent); box-shadow: 0 0 0 1px var(--border-strong); }
 .seg--text { font-weight: 600; font-size: var(--fs-sm); }
 .seg--danger:hover { color: var(--danger); }
 .seg .icon { width: 18px; height: 18px; }

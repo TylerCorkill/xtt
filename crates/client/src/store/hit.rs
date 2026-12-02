@@ -63,11 +63,11 @@ pub fn hit_element(e: &Element, p: Point, tolerance: f32) -> bool {
             if dist_to_polyline(l, &e.points) <= reach {
                 return true;
             }
-            if e.kind == ElementKind::Arrow
-                && let Some(end) = e.points.last()
-            {
-                let d = ((l.x - end.x).powi(2) + (l.y - end.y).powi(2)).sqrt();
-                return d <= tolerance + arrowhead_pad(e.stroke_width) * 0.6;
+            if e.kind == ElementKind::Arrow {
+                let heads = [(e.arrowheads.start, e.points.first()), (e.arrowheads.end, e.points.last())];
+                return heads.into_iter().any(|(head, tip)| {
+                    tip.is_some_and(|t| head.is_some() && ((l.x - t.x).powi(2) + (l.y - t.y).powi(2)).sqrt() <= tolerance + arrowhead_pad(e.stroke_width) * 0.6)
+                });
             }
             false
         }
@@ -136,6 +136,10 @@ mod tests {
         let mut a = l.clone();
         a.kind = ElementKind::Arrow;
         assert!(hit_element(&a, p(104.0, 100.0), 1.0));
+        assert!(!hit_element(&a, p(-4.0, 0.0), 1.0), "no start head by default");
+        a.arrowheads = xtt_doc::Arrowheads { start: xtt_doc::Arrowhead::Arrow, end: xtt_doc::Arrowhead::None };
+        assert!(hit_element(&a, p(-4.0, 0.0), 1.0));
+        assert!(!hit_element(&a, p(104.0, 100.0), 1.0));
         let t = el(ElementKind::Text, 80.0, 20.0);
         assert!(hit_element(&t, p(40.0, 10.0), 0.0));
         assert!(!hit_element(&t, p(85.0, 10.0), 2.0));

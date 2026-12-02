@@ -161,6 +161,9 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
         g.push("width");
         g.push("dash");
     }
+    if any(|k| k == ElementKind::Arrow) {
+        g.push("arrowheads");
+    }
     if any(|k| matches!(k, ElementKind::Text | ElementKind::Sticky)) {
         g.push("font");
     }
@@ -254,5 +257,7 @@ mod tests {
         assert!(g.contains(&"font") && !g.contains(&"fill") && !g.contains(&"width"));
         let g = style_groups(&[ElementKind::Rectangle], true);
         assert!(g.contains(&"fill") && g.contains(&"layers") && !g.contains(&"font"));
+        assert!(!g.contains(&"arrowheads") && !style_groups(&[ElementKind::Line], false).contains(&"arrowheads"));
+        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true).contains(&"arrowheads"));
     }
 }

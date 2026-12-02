@@ -18,6 +18,13 @@ pub mod validate;
 pub mod zindex;
 
 pub use stamps::{FIELD_COUNT, Stamps};
+
+/// Decoders for older binary encodings (the server's stored snapshots).
+pub mod legacy {
+    pub use crate::stamps::DocumentV2;
+    #[cfg(any(test, feature = "testing"))]
+    pub use crate::stamps::encode_v2;
+}
 pub use validate::ValidationError;
 
 use serde::{Deserialize, Serialize};
@@ -112,6 +119,65 @@ pub struct Bindings {
     pub end: Option<ElementId>,
 }
 
+/// The decoration at one end of an arrow. More head styles can be appended; never reorder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Arrowhead {
+    #[default]
+    None,
+    /// Two open strokes meeting at the tip.
+    Arrow,
+}
+
+impl Arrowhead {
+    pub fn is_some(self) -> bool {
+        self != Arrowhead::None
+    }
+}
+
+/// Which end of an arrow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArrowEnd {
+    Start,
+    End,
+}
+
+/// Arrowheads at an arrow's first (`start`) and last (`end`) point. Only arrows draw them.
+/// The default, a head at the end only, is how every arrow looked before this field existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Arrowheads {
+    pub start: Arrowhead,
+    pub end: Arrowhead,
+}
+
+impl Default for Arrowheads {
+    fn default() -> Self {
+        Self { start: Arrowhead::None, end: Arrowhead::Arrow }
+    }
+}
+
+impl Arrowheads {
+    pub const NONE: Arrowheads = Arrowheads { start: Arrowhead::None, end: Arrowhead::None };
+
+    pub fn get(self, end: ArrowEnd) -> Arrowhead {
+        match end {
+            ArrowEnd::Start => self.start,
+            ArrowEnd::End => self.end,
+        }
+    }
+
+    pub fn with(mut self, end: ArrowEnd, head: Arrowhead) -> Self {
+        match end {
+            ArrowEnd::Start => self.start = head,
+            ArrowEnd::End => self.end = head,
+        }
+        self
+    }
+
+    pub fn any(self) -> bool {
+        self.start.is_some() || self.end.is_some()
+    }
+}
+
 /// One LWW-able field and its new value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Field {
@@ -130,6 +196,8 @@ pub enum Field {
     Bindings(Bindings),
     /// Tombstone. Deleted elements are kept so late ops still converge.
     Deleted(bool),
+    /// Arrow decorations (protocol 4). Appended last so older op logs decode unchanged.
+    Arrowheads(Arrowheads),
 }
 
 /// Discriminants index [`Stamps`] and its packed masks: append new tags, never reorder.
@@ -148,6 +216,7 @@ pub enum FieldTag {
     Locked,
     Bindings,
     Deleted,
+    Arrowheads,
 }
 
 impl Field {
@@ -166,6 +235,7 @@ impl Field {
             Field::Locked(_) => FieldTag::Locked,
             Field::Bindings(_) => FieldTag::Bindings,
             Field::Deleted(_) => FieldTag::Deleted,
+            Field::Arrowheads(_) => FieldTag::Arrowheads,
         }
     }
 }
@@ -188,6 +258,7 @@ pub struct Element {
     pub locked: bool,
     pub bindings: Bindings,
     pub deleted: bool,
+    pub arrowheads: Arrowheads,
     /// Per-field winning stamp. Fields absent here have never been written.
     pub stamps: Stamps,
     /// Stamp of the Create that decided `kind` (highest wins, so duplicate/conflicting
@@ -213,6 +284,7 @@ impl Element {
             locked: false,
             bindings: Bindings::default(),
             deleted: false,
+            arrowheads: Arrowheads::default(),
             stamps: Stamps::default(),
             kind_stamp: Stamp::default(),
         }
@@ -234,6 +306,7 @@ impl Element {
             FieldTag::Locked => Field::Locked(self.locked),
             FieldTag::Bindings => Field::Bindings(self.bindings),
             FieldTag::Deleted => Field::Deleted(self.deleted),
+            FieldTag::Arrowheads => Field::Arrowheads(self.arrowheads),
         }
     }
 
@@ -252,6 +325,7 @@ impl Element {
         FieldTag::Locked,
         FieldTag::Bindings,
         FieldTag::Deleted,
+        FieldTag::Arrowheads,
     ];
 
     /// All current field values (e.g. to duplicate an element).
@@ -289,6 +363,7 @@ impl Element {
             Field::Locked(v) => self.locked = v,
             Field::Bindings(v) => self.bindings = v,
             Field::Deleted(v) => self.deleted = v,
+            Field::Arrowheads(v) => self.arrowheads = v,
         }
     }
 }
@@ -584,6 +659,9 @@ fn tie_cmp(a: &Field, el: &Element) -> std::cmp::Ordering {
     fn t(x: &Transform) -> [u32; 5] {
         [f(x.x), f(x.y), f(x.w), f(x.h), f(x.rotation)]
     }
+    fn heads(x: &Arrowheads) -> (u8, u8) {
+        (x.start as u8, x.end as u8)
+    }
     fn bnd(x: &Bindings) -> (Option<ElementId>, Option<ElementId>) {
         (x.start, x.end)
     }
@@ -605,6 +683,7 @@ fn tie_cmp(a: &Field, el: &Element) -> std::cmp::Ordering {
         Field::Locked(x) => x.cmp(&el.locked),
         Field::Deleted(x) => x.cmp(&el.deleted),
         Field::Bindings(x) => bnd(x).cmp(&bnd(&el.bindings)),
+        Field::Arrowheads(x) => heads(x).cmp(&heads(&el.arrowheads)),
     }
 }
 

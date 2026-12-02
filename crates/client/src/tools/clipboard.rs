@@ -5,7 +5,7 @@ use super::geom::*;
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use xtt_doc::{Bindings, Color};
+use xtt_doc::{Arrowheads, Bindings, Color};
 
 pub const MARKER: &str = "xtt/elements";
 
@@ -23,6 +23,9 @@ struct ClipElement {
     opacity: f32,
     font_size: f32,
     bindings: Bindings,
+    /// Absent from payloads copied before arrowheads existed.
+    #[serde(default)]
+    arrowheads: Arrowheads,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,6 +62,7 @@ impl Tools {
                     opacity: e.opacity,
                     font_size: e.font_size,
                     bindings: e.bindings,
+                    arrowheads: e.arrowheads,
                 })
                 .collect(),
         };
@@ -129,7 +133,7 @@ impl Tools {
                 end: e.bindings.end.and_then(|s| ids.get(&s).copied()),
             };
             let t = Transform { x: e.transform.x + offset.x, y: e.transform.y + offset.y, ..e.transform };
-            let fields = vec![
+            let mut fields = vec![
                 Field::Transform(t),
                 Field::Points(e.points),
                 Field::Text(e.text),
@@ -143,6 +147,9 @@ impl Tools {
                 Field::Locked(false),
                 Field::Bindings(bindings),
             ];
+            if e.kind == ElementKind::Arrow {
+                fields.push(Field::Arrowheads(e.arrowheads));
+            }
             self.editor.create(ctx.store, id, e.kind, fields);
             new_ids.push(id);
         }

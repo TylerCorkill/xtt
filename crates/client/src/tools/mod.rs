@@ -25,7 +25,7 @@ use crate::render::{Overlay, SelectionBox};
 use crate::store::Store;
 use edit::Editor;
 use geom::*;
-use xtt_doc::{ClientId, Color, Element, ElementId, ElementKind, Field, Point, StrokeStyle, Transform};
+use xtt_doc::{ArrowEnd, Arrowhead, Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
 pub use commands::{Command, command_for_key};
@@ -242,6 +242,8 @@ pub struct Style {
     pub stroke_style: StrokeStyle,
     pub opacity: f32,
     pub font_size: f32,
+    /// Only arrows use it, so [`Style::fields`] leaves it out; the arrow tool adds it.
+    pub arrowheads: Arrowheads,
 }
 
 impl Default for Style {
@@ -253,6 +255,7 @@ impl Default for Style {
             stroke_style: StrokeStyle::Solid,
             opacity: 1.0,
             font_size: 20.0,
+            arrowheads: Arrowheads::default(),
         }
     }
 }
@@ -266,6 +269,7 @@ impl Style {
             stroke_style: e.stroke_style,
             opacity: e.opacity,
             font_size: e.font_size,
+            arrowheads: e.arrowheads,
         }
     }
     pub fn fields(&self) -> Vec<Field> {
@@ -286,6 +290,7 @@ impl Style {
             Field::StrokeStyle(s) => self.stroke_style = *s,
             Field::Opacity(o) => self.opacity = *o,
             Field::FontSize(s) => self.font_size = *s,
+            Field::Arrowheads(a) => self.arrowheads = *a,
             _ => {}
         }
     }
@@ -567,6 +572,33 @@ impl Tools {
                     self.editor.set(ctx.store, id, Field::Transform(t));
                 }
                 self.editor.set(ctx.store, id, field.clone());
+            }
+            self.editor.commit();
+        }
+        self.touch();
+    }
+
+    /// Flip the head at `end`: on for every selected arrow unless all of them have one there
+    /// already, then off. Also sets it for new arrows. One undo step.
+    pub fn toggle_arrowhead(&mut self, ctx: &mut Ctx, end: ArrowEnd) {
+        let arrows: Vec<&Element> =
+            self.selected_elements(ctx.store).into_iter().filter(|e| e.kind == ElementKind::Arrow).collect();
+        let on = if arrows.is_empty() {
+            !self.style.arrowheads.get(end).is_some()
+        } else {
+            !arrows.iter().all(|e| e.arrowheads.get(end).is_some())
+        };
+        let head = if on { Arrowhead::Arrow } else { Arrowhead::None };
+        self.style.arrowheads = self.style.arrowheads.with(end, head);
+        let changes: Vec<(ElementId, Arrowheads)> = arrows
+            .iter()
+            .filter(|e| !e.locked && e.arrowheads.get(end) != head)
+            .map(|e| (e.id, e.arrowheads.with(end, head)))
+            .collect();
+        if !changes.is_empty() {
+            self.editor.begin();
+            for (id, heads) in changes {
+                self.editor.set(ctx.store, id, Field::Arrowheads(heads));
             }
             self.editor.commit();
         }
