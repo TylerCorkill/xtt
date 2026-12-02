@@ -19,7 +19,7 @@ test.describe('collaboration (two contexts on one board)', () => {
     await alice.locator('#toolbar [data-tool-group="rect"]').hover();
     await alice.locator('#rect-menu [data-tool="rounded-rectangle"]').click();
     await expect(alice.locator('#toolbar [data-tool-group="rect"]')).toHaveAttribute('aria-pressed', 'true');
-    await alice.locator('#style-panel [data-style="fill"][data-value="#ffc9c9ff"]').click();
+    await alice.locator('#style-panel [data-style="fill"][aria-label="Fill: red"]').click();
     // 200×120 → corner radius 30.
     await drag(alice, 400, 300, 600, 420);
     await expectExport(request, board, (els) => live(els).some((e) => e.kind === 'RoundedRectangle'), 'server has the rounded rectangle');

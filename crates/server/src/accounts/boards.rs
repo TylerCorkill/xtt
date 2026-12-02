@@ -1,8 +1,11 @@
 //! Board management for owners: visibility, invite links, members and deletion.
 //!
-//! * `GET /api/boards` — boards I own or am a member of.
-//! * `GET /api/boards/{id}` — my role, the visibility and the owner.
-//! * `PATCH /api/boards/{id} {visibility}`, `DELETE /api/boards/{id}` (owner).
+//! * `GET /api/boards?page=&limit=&filter=&q=` — boards I own or am a member of, a page
+//!   at a time, last edited first.
+//! * `GET /api/boards/{id}` — my role, the title, the visibility and the owner.
+//! * `GET /api/boards/{id}/thumbnail` — an SVG preview (`thumbnail.rs`), same access as
+//!   export.
+//! * `PATCH /api/boards/{id} {visibility?, title?}`, `DELETE /api/boards/{id}` (owner).
 //! * `GET /api/boards/{id}/members`, `DELETE /api/boards/{id}/members/{user}` (owner).
 //! * `GET|POST /api/boards/{id}/invites`, `DELETE /api/boards/{id}/invites/{invite}` (owner).
 //! * `POST /api/invites/{token}/accept` (signed in) — become a member; returns the board id.
@@ -22,10 +25,10 @@
 use super::session::{MaybeUser, RequireUser, Token, now_secs};
 use crate::AppState;
 use crate::acl::{self, Acl, Denied, UserId, Visibility};
-use crate::board::BoardCmd;
+use crate::board::{self, BoardCmd, ThumbnailSource};
 use crate::validate::valid_board_id;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -37,6 +40,14 @@ use tokio::sync::oneshot;
 /// How long an invite link works: 7 days.
 pub const INVITE_TTL: i64 = 7 * 24 * 3600;
 
+/// Boards per page of `GET /api/boards`: the default and the most a client may ask for.
+pub const PAGE_SIZE: u32 = 12;
+pub const MAX_PAGE_SIZE: u32 = 100;
+/// Longest board title, in characters.
+pub const MAX_TITLE_CHARS: usize = 120;
+/// Longest search string, in characters.
+const MAX_QUERY_CHARS: usize = 100;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/boards", get(list_boards))
@@ -44,6 +55,7 @@ pub fn router() -> Router<AppState> {
             "/api/boards/{id}",
             get(board_info).patch(set_visibility).delete(delete_board),
         )
+        .route("/api/boards/{id}/thumbnail", get(thumbnail))
         .route("/api/boards/{id}/members", get(list_members))
         .route("/api/boards/{id}/members/{user}", delete(remove_member))
         .route("/api/boards/{id}/invites", get(list_invites).post(create_invite))
@@ -118,23 +130,72 @@ fn role(acl: &Acl, user: Option<UserId>) -> &'static str {
     }
 }
 
-/// `GET /api/boards` → `{boards: [{id, role, visibility, owner: {id, display_name}, since}]}`,
-/// newest first. `since` is when the board was created (owner) or I joined (member).
-async fn list_boards(State(state): State<AppState>, RequireUser(s): RequireUser) -> Response {
-    let rows = sqlx::query(
-        "SELECT b.board_id, 'owner' AS role, b.visibility, b.owner_id, u.display_name, b.created_at AS since
-           FROM boards b JOIN users u ON u.id = b.owner_id
-          WHERE b.owner_id = ?1
-         UNION ALL
-         SELECT b.board_id, 'member', b.visibility, b.owner_id, u.display_name, m.added_at
-           FROM board_members m
-           JOIN boards b ON b.board_id = m.board_id
-           JOIN users u ON u.id = b.owner_id
-          WHERE m.user_id = ?1 AND b.owner_id != ?1
-         ORDER BY since DESC, board_id",
-    )
+#[derive(Deserialize)]
+struct ListParams {
+    page: Option<u32>,
+    limit: Option<u32>,
+    /// `all` (default), `owned` (boards I own) or `shared` (boards I'm a member of).
+    filter: Option<String>,
+    /// Case-insensitive substring of the title or id.
+    q: Option<String>,
+}
+
+/// `GET /api/boards?page=1&limit=12&filter=all|owned|shared&q=` → `{boards: [{id, title,
+/// role, visibility, owner: {id, display_name}, since, created_at, edited_at}], total, page,
+/// limit}`, last edited first (a board never edited counts as edited when created).
+/// `since` is when the board was created (owner) or I joined (member); `title` is null
+/// for an untitled board. `page` starts at 1; past the end, `boards` is empty.
+async fn list_boards(
+    State(state): State<AppState>,
+    RequireUser(s): RequireUser,
+    Query(p): Query<ListParams>,
+) -> Response {
+    let limit = p.limit.unwrap_or(PAGE_SIZE).clamp(1, MAX_PAGE_SIZE);
+    let page = p.page.unwrap_or(1).max(1);
+    let role = match p.filter.as_deref().unwrap_or("all") {
+        "all" => "",
+        "owned" => "owner",
+        "shared" => "member",
+        _ => return error(StatusCode::BAD_REQUEST, "invalid_filter"),
+    };
+    let q: String = p.q.unwrap_or_default().trim().to_lowercase().chars().take(MAX_QUERY_CHARS).collect();
+    // My boards (owned, then joined) with role and `since`; filtered by role and search.
+    const MINE: &str = "WITH mine AS (
+            SELECT board_id, 'owner' AS role, created_at AS since FROM boards WHERE owner_id = ?1
+            UNION ALL
+            SELECT m.board_id, 'member', m.added_at FROM board_members m
+              JOIN boards b ON b.board_id = m.board_id
+             WHERE m.user_id = ?1 AND b.owner_id != ?1
+        )";
+    const WHERE: &str = "WHERE (?2 = '' OR mine.role = ?2)
+           AND (?3 = '' OR instr(lower(COALESCE(b.title, '')), ?3) > 0 OR instr(lower(b.board_id), ?3) > 0)";
+    let pool = state.store().pool();
+    let total: sqlx::Result<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "{MINE} SELECT COUNT(*) FROM mine JOIN boards b ON b.board_id = mine.board_id {WHERE}"
+    )))
     .bind(s.user.id)
-    .fetch_all(state.store().pool())
+    .bind(role)
+    .bind(&q)
+    .fetch_one(pool)
+    .await;
+    let total = match total {
+        Ok(t) => t,
+        Err(e) => return internal(e),
+    };
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{MINE} SELECT b.board_id, mine.role, b.visibility, b.owner_id, u.display_name, mine.since,
+                b.title, b.created_at, COALESCE(b.edited_at, b.created_at) AS edited
+           FROM mine JOIN boards b ON b.board_id = mine.board_id JOIN users u ON u.id = b.owner_id
+           {WHERE}
+          ORDER BY edited DESC, b.board_id
+          LIMIT ?4 OFFSET ?5"
+    )))
+    .bind(s.user.id)
+    .bind(role)
+    .bind(&q)
+    .bind(limit as i64)
+    .bind((page as i64 - 1) * limit as i64)
+    .fetch_all(pool)
     .await;
     let rows = match rows {
         Ok(r) => r,
@@ -149,18 +210,21 @@ async fn list_boards(State(state): State<AppState>, RequireUser(s): RequireUser)
                 "visibility": Visibility::parse(&r.try_get::<String, _>(2)?).as_str(),
                 "owner": { "id": r.try_get::<i64, _>(3)?, "display_name": r.try_get::<String, _>(4)? },
                 "since": r.try_get::<i64, _>(5)?,
+                "title": r.try_get::<Option<String>, _>(6)?,
+                "created_at": r.try_get::<i64, _>(7)?,
+                "edited_at": r.try_get::<i64, _>(8)?,
             }))
         })
         .collect();
     match boards {
-        Ok(b) => Json(json!({ "boards": b })).into_response(),
+        Ok(b) => Json(json!({ "boards": b, "total": total, "page": page, "limit": limit })).into_response(),
         Err(e) => internal(e),
     }
 }
 
-/// `GET /api/boards/{id}` → `{id, owned, role, visibility, owner}`. `role` is
-/// `owner|member|none`; an unowned board is `{owned: false, visibility: "public", owner:
-/// null}`. A private board answers only its owner and members (401/403 like a join).
+/// `GET /api/boards/{id}` → `{id, owned, role, title, visibility, owner}`. `role` is
+/// `owner|member|none`; an unowned board is `{owned: false, title: null, visibility:
+/// "public", owner: null}`. A private board answers only its owner and members (401/403 like a join).
 async fn board_info(
     Path(id): Path<String>,
     State(state): State<AppState>,
@@ -180,7 +244,8 @@ async fn board_info(
             return denied(Denied::SignInRequired);
         }
         return Json(json!({
-            "id": id, "owned": false, "role": "none", "visibility": Visibility::Public.as_str(), "owner": null,
+            "id": id, "owned": false, "role": "none", "title": null,
+            "visibility": Visibility::Public.as_str(), "owner": null,
         }))
         .into_response();
     };
@@ -191,10 +256,15 @@ async fn board_info(
         Ok(n) => n,
         Err(e) => return internal(e),
     };
+    let title = match board_title(&state, &id).await {
+        Ok(t) => t,
+        Err(e) => return internal(e),
+    };
     Json(json!({
         "id": id,
         "owned": true,
         "role": role(&acl, user),
+        "title": title,
         "visibility": acl.visibility.as_str(),
         "owner": { "id": acl.owner, "display_name": owner_name },
     }))
@@ -208,38 +278,197 @@ async fn display_name(state: &AppState, user: UserId) -> sqlx::Result<String> {
         .await
 }
 
-#[derive(Deserialize)]
-struct SetVisibility {
-    visibility: String,
+async fn board_title(state: &AppState, id: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT title FROM boards WHERE board_id = ?")
+        .bind(id)
+        .fetch_one(state.store().pool())
+        .await
 }
 
-/// `PATCH /api/boards/{id} {visibility: "private"|"public"}` (owner) → `{visibility}`.
-/// Making a board private closes live connections of everyone but the owner and members.
+#[derive(Deserialize)]
+struct UpdateBoard {
+    visibility: Option<String>,
+    title: Option<String>,
+}
+
+/// A title as stored: trimmed, None when empty. Err for one that's too long or holds
+/// control characters.
+fn clean_title(t: &str) -> Result<Option<String>, ()> {
+    let t = t.trim();
+    if t.chars().count() > MAX_TITLE_CHARS || t.chars().any(char::is_control) {
+        return Err(());
+    }
+    Ok((!t.is_empty()).then(|| t.to_string()))
+}
+
+/// `PATCH /api/boards/{id} {visibility?: "private"|"public", title?: string}` (owner) →
+/// `{visibility, title}`. An empty title makes the board untitled (`title: null`). Making a
+/// board private closes live connections of everyone but the owner and members.
 async fn set_visibility(
     Path(id): Path<String>,
     State(state): State<AppState>,
     RequireUser(s): RequireUser,
-    Json(body): Json<SetVisibility>,
+    Json(body): Json<UpdateBoard>,
 ) -> Response {
-    let v = match body.visibility.as_str() {
-        "private" => Visibility::Private,
-        "public" => Visibility::Public,
-        _ => return error(StatusCode::BAD_REQUEST, "invalid_visibility"),
+    let v = match body.visibility.as_deref() {
+        None => None,
+        Some("private") => Some(Visibility::Private),
+        Some("public") => Some(Visibility::Public),
+        Some(_) => return error(StatusCode::BAD_REQUEST, "invalid_visibility"),
     };
-    if let Err(r) = owned(&state, &id, s.user.id).await {
-        return r.into_response();
+    let title = match body.title.as_deref().map(clean_title) {
+        None => None,
+        Some(Ok(t)) => Some(t),
+        Some(Err(())) => return error(StatusCode::BAD_REQUEST, "invalid_title"),
+    };
+    if v.is_none() && title.is_none() {
+        return error(StatusCode::BAD_REQUEST, "nothing_to_change");
     }
-    if let Err(e) = sqlx::query("UPDATE boards SET visibility = ? WHERE board_id = ?")
-        .bind(v.as_str())
-        .bind(&id)
-        .execute(state.store().pool())
-        .await
+    let acl = match owned(&state, &id, s.user.id).await {
+        Ok(a) => a,
+        Err(r) => return r.into_response(),
+    };
+    let pool = state.store().pool();
+    if let Some(t) = &title {
+        if let Err(e) = sqlx::query("UPDATE boards SET title = ? WHERE board_id = ?")
+            .bind(t)
+            .bind(&id)
+            .execute(pool)
+            .await
+        {
+            return internal(e);
+        }
+        tracing::info!(board_id = %id, "title changed");
+    }
+    if let Some(v) = v {
+        if let Err(e) = sqlx::query("UPDATE boards SET visibility = ? WHERE board_id = ?")
+            .bind(v.as_str())
+            .bind(&id)
+            .execute(pool)
+            .await
+        {
+            return internal(e);
+        }
+        tracing::info!(board_id = %id, visibility = v.as_str(), "visibility changed");
+        acl_changed(&state, &id).await;
+    }
+    let title = match title {
+        Some(t) => t,
+        None => match board_title(&state, &id).await {
+            Ok(t) => t,
+            Err(e) => return internal(e),
+        },
+    };
+    let v = v.unwrap_or(acl.visibility);
+    Json(json!({ "visibility": v.as_str(), "title": title })).into_response()
+}
+
+/// `GET /api/boards/{id}/thumbnail` → `image/svg+xml` (`thumbnail.rs`), 204 for a board
+/// with nothing on it, 404 for an unowned board (only owned boards are listed, so only
+/// they keep thumbnails; the answer is the same whether or not it has data). Access is
+/// decided like export: the running actor's ACL, otherwise the DB's (401/403).
+///
+/// The stored SVG is redrawn when the board actor snapshots, and here when the running
+/// actor is ahead of it; a board never drawn (older than thumbnails) is drawn from the DB
+/// on first request. `ETag` is the board seq it was drawn at; `Cache-Control: private,
+/// no-cache`, so every use revalidates (and re-checks access) but a 304 is cheap.
+async fn thumbnail(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    MaybeUser(session): MaybeUser,
+    headers: HeaderMap,
+) -> Response {
+    if !valid_board_id(&id) {
+        return error(StatusCode::BAD_REQUEST, "invalid_board_id");
+    }
+    let user = session.filter(|s| !s.mfa_pending).map(|s| s.user.id);
+    let store = state.store();
+    let acl = match store.board_acl(&id).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "not_found"),
+        Err(e) => return internal(e),
+    };
+    let stored = match store.thumbnail(&id).await {
+        Ok(t) => t,
+        Err(e) => return internal(e),
+    };
+    let have = stored.as_ref().map(|(seq, _)| *seq);
+    // The running actor decides access and says whether the stored one is current.
+    let mut live = None;
+    if let Some(board) = state.registry().get(&id) {
+        let (reply, rx) = oneshot::channel();
+        if board.send(BoardCmd::Thumbnail { user, have, reply }).await.is_ok()
+            && let Ok(res) = rx.await
+        {
+            match res {
+                Ok(src) => live = Some(src),
+                Err(d) => return denied(d),
+            }
+        }
+    }
+    if live.is_none()
+        && let Err(d) = acl::decide(Some(&acl), user, 0, false, true).as_read()
     {
-        return internal(e);
+        return denied(d);
     }
-    tracing::info!(board_id = %id, visibility = v.as_str(), "visibility changed");
-    acl_changed(&state, &id).await;
-    Json(json!({ "visibility": v.as_str() })).into_response()
+    let (seq, svg) = match (live, stored) {
+        (Some(ThumbnailSource::Doc { seq, doc }), _) => match draw(&state, &id, seq, doc).await {
+            Some(svg) => (seq, svg),
+            None => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
+        (_, Some(stored)) => stored,
+        (_, None) => {
+            // Never drawn: draw what's in the DB.
+            let m = match board::load(store, &id, 0, 0).await {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::error!(board_id = %id, error = %e, "thumbnail load failed");
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+            };
+            match draw(&state, &id, m.seq, m.doc).await {
+                Some(svg) => (m.seq, svg),
+                None => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        }
+    };
+    let etag = format!("\"{seq}\"");
+    let mut res = if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag))
+    {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        match svg {
+            Some(svg) => ([(header::CONTENT_TYPE, "image/svg+xml")], svg).into_response(),
+            None => StatusCode::NO_CONTENT.into_response(),
+        }
+    };
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    // Opened on its own (not as an <img>), the SVG still can't run or load anything.
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&etag) {
+        h.insert(header::ETAG, v);
+    }
+    res
+}
+
+/// Draw `doc` on a blocking thread and store it (a no-op if the board lost its owner
+/// meanwhile). None if the drawing task failed.
+async fn draw(state: &AppState, id: &str, seq: u64, doc: xtt_doc::Document) -> Option<Option<String>> {
+    let svg = tokio::task::spawn_blocking(move || crate::thumbnail::render(doc.visible_sorted()))
+        .await
+        .ok()?;
+    if let Err(e) = state.store().put_thumbnail(id, seq, svg.as_deref()).await {
+        tracing::warn!(board_id = %id, error = %e, "thumbnail write failed");
+    }
+    Some(svg)
 }
 
 /// `DELETE /api/boards/{id}` (owner) → 204. Closes every live connection (4403) and
@@ -537,6 +766,15 @@ async fn accept_invite(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_are_trimmed_and_checked() {
+        assert_eq!(clean_title("  Roadmap  "), Ok(Some("Roadmap".into())));
+        assert_eq!(clean_title("   "), Ok(None));
+        assert_eq!(clean_title("a\u{7}b"), Err(()));
+        assert_eq!(clean_title(&"é".repeat(MAX_TITLE_CHARS)).map(|t| t.is_some()), Ok(true));
+        assert_eq!(clean_title(&"é".repeat(MAX_TITLE_CHARS + 1)), Err(()));
+    }
 
     #[test]
     fn hex_round_trips() {

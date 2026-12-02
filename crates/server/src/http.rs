@@ -2,8 +2,10 @@
 //!
 //! Static files are served precompressed when a `.br`/`.gz` sibling exists (written by
 //! `scripts/dist-web.sh` in the Docker build), so there is no per-request compression CPU.
-//! Caching: `/pkg/<hash>/…` (content-hashed by the same script) is immutable for a year;
-//! every other static response is `no-cache`, so a deploy shows up on the next load.
+//! Caching: `/pkg/<hash>/…` (content-hashed by the same script: the wasm client under one
+//! build hash, and each page asset such as `style.css` or `auth.js` under its own) is
+//! immutable for a year; every other static response, the HTML pages above all, is
+//! `no-cache`, so a deploy shows up on the next load.
 
 use crate::AppState;
 use crate::accounts::session::MaybeUser;
@@ -46,6 +48,8 @@ pub fn router(state: AppState) -> Router {
         // Sign-in (providers, the `#2fa` code step) and account settings.
         .route_service("/login", page("login.html"))
         .route_service("/account", page("account.html"))
+        // My boards (signed out → /login?next=/boards, client side).
+        .route_service("/boards", page("boards.html"))
         .nest_service("/pkg", pkg)
         .fallback_service(files)
         .layer(middleware::from_fn(cache_control));

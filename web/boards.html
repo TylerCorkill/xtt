@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>Boards — xtt</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script>
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem('xtt:theme'); } catch (e) {}
+    if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+  })();
+</script>
+</head>
+<!-- Served at /boards (signed out → /login?next=/boards). Filled by boards.js from
+     GET /api/boards?page=&limit=&filter=&q=; thumbnails are <img>s of
+     /api/boards/{id}/thumbnail. The page, filter and search live in the query string. -->
+<body class="page boards-page" data-status="loading" data-view="grid">
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M5 16c2-6 4-9 6-9s1 7 3 7 3-5 5-7" stroke-width="2.4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 018 0v2.5"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+    <symbol id="i-view-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-view-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.5M4.5 12h.5M4.5 18h.5"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 01-1.5 1.5h-11A1.5 1.5 0 014 18.5v-11A1.5 1.5 0 015.5 6H10"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 4v11M7 9l5-5 5 5M5 14v5h14v-5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/></symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24"><path d="M19 12a7 7 0 11-2.05-4.95M19 4v4h-4"/></symbol>
+    <symbol id="i-squiggle" viewBox="0 0 32 32"><path d="M7 21c2.7-8 5.3-12 8-12s1.3 9.3 4 9.3S23.3 11.7 26 9"/></symbol>
+  </defs>
+</svg>
+
+<header class="site-head">
+  <a class="auth-brand" href="/" aria-label="xtt — new board"><svg class="icon"><use href="#i-logo"/></svg><span>xtt</span></a>
+  <nav class="site-nav" aria-label="Main">
+    <a href="/boards" aria-current="page">Boards</a>
+    <a href="/account">Account</a>
+  </nav>
+  <span class="site-head-fill"></span>
+  <!-- Account chip (web/account.js) -->
+  <div id="account" class="account" data-state="unknown">
+    <a id="account-signin" class="btn account-signin" href="/login?next=/boards" hidden>Sign in</a>
+    <button type="button" id="account-btn" class="avatar account-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu" hidden>
+      <span class="avatar-initials" id="account-initials">?</span>
+    </button>
+    <div id="account-menu" class="menu island account-menu" role="menu" aria-label="Account" hidden>
+      <div class="account-menu-head" role="presentation">
+        <span id="account-name" class="account-name"></span>
+        <span id="account-email" class="account-email"></span>
+      </div>
+      <div class="menu-sep" role="separator"></div>
+      <a role="menuitem" href="/boards" data-account-item="boards"><span>Boards</span></a>
+      <a role="menuitem" href="/account" data-account-item="account"><span>Account</span></a>
+      <div class="menu-sep" role="separator"></div>
+      <button type="button" role="menuitem" data-account-item="sign-out"><span>Sign out</span></button>
+    </div>
+  </div>
+</header>
+
+<main class="boards-main">
+  <div class="boards-bar">
+    <h1>Boards</h1>
+    <div class="boards-search">
+      <label for="boards-search" class="sr-only">Search boards</label>
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="boards-search" class="input" type="search" placeholder="Search boards" autocomplete="off" maxlength="100">
+    </div>
+    <a class="btn btn--primary" href="/" id="boards-new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>New board</span></a>
+  </div>
+
+  <div class="boards-bar boards-bar--sub">
+    <div class="segmented boards-filters" role="radiogroup" aria-label="Show" id="boards-filter">
+      <button type="button" role="radio" class="seg" data-filter="all" aria-checked="true">All</button>
+      <button type="button" role="radio" class="seg" data-filter="owned" aria-checked="false">Owned by me</button>
+      <button type="button" role="radio" class="seg" data-filter="shared" aria-checked="false">Shared with me</button>
+    </div>
+    <span class="boards-fill"></span>
+    <span class="boards-sort hide-sm">Sorted by last edited</span>
+    <div class="segmented" role="radiogroup" aria-label="View" id="boards-view">
+      <button type="button" role="radio" class="seg seg--icon" data-view="grid" aria-checked="true" aria-label="Grid view" title="Grid view"><svg class="icon" aria-hidden="true"><use href="#i-view-grid"/></svg></button>
+      <button type="button" role="radio" class="seg seg--icon" data-view="list" aria-checked="false" aria-label="List view" title="List view"><svg class="icon" aria-hidden="true"><use href="#i-view-list"/></svg></button>
+    </div>
+  </div>
+
+  <!-- Ready: one of these two, by data-view -->
+  <ul id="boards-grid" class="boards-grid" aria-label="Boards"></ul>
+  <div id="boards-list" class="boards-table-wrap">
+    <table class="boards-table">
+      <caption class="sr-only">Boards</caption>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col" class="hide-sm col-access">Access</th>
+          <th scope="col" class="hide-sm col-role">Role</th>
+          <th scope="col" class="hide-sm col-edited">Last edited</th>
+          <th scope="col" class="col-actions"><span class="sr-only">Actions</span></th>
+        </tr>
+      </thead>
+      <tbody id="boards-rows"></tbody>
+    </table>
+  </div>
+
+  <section id="boards-empty" class="boards-state boards-state--dashed" aria-labelledby="boards-empty-h">
+    <div class="board-thumb boards-empty-art" aria-hidden="true"><svg viewBox="0 0 32 32"><use href="#i-squiggle"/></svg></div>
+    <h2 id="boards-empty-h">No boards yet</h2>
+    <p id="boards-empty-msg">Boards you create, and boards you join through an invite link, show up here.</p>
+    <a class="btn btn--primary" href="/" id="boards-empty-new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>New board</span></a>
+    <button type="button" class="btn" id="boards-empty-clear" hidden>Clear search and filters</button>
+  </section>
+
+  <div id="boards-loading" aria-busy="true">
+    <span class="sr-only" role="status">Loading boards…</span>
+    <ul class="boards-grid" aria-hidden="true">
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+    </ul>
+  </div>
+
+  <section id="boards-error" class="boards-state" role="alert">
+    <span class="boards-error-icon"><svg class="icon" aria-hidden="true"><use href="#i-warning"/></svg></span>
+    <h2>Couldn’t load your boards</h2>
+    <p>The server didn’t answer. Check your connection and try again. Your boards are safe.</p>
+    <div class="boards-state-actions">
+      <button type="button" class="btn btn--primary" id="boards-retry"><svg class="icon" aria-hidden="true"><use href="#i-retry"/></svg><span>Try again</span></button>
+      <a class="btn" href="/">New board</a>
+    </div>
+  </section>
+
+  <nav id="boards-pager" class="boards-pager" aria-label="Pagination" hidden>
+    <span class="boards-range hide-sm" id="boards-range"></span>
+    <div class="boards-pager-controls">
+      <button type="button" class="btn" id="boards-prev"><svg class="icon" aria-hidden="true"><use href="#i-prev"/></svg><span>Previous</span></button>
+      <span id="boards-pages" class="boards-pages hide-sm"></span>
+      <span id="boards-page-of" class="boards-page-of show-sm"></span>
+      <button type="button" class="btn" id="boards-next"><span>Next</span><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button>
+    </div>
+  </nav>
+</main>
+
+<!-- One card menu, moved next to whichever ⋯ button opened it -->
+<div id="board-menu" class="menu island board-menu" role="menu" hidden>
+  <a role="menuitem" href="#" target="_blank" rel="noopener" data-board-action="open-tab"><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg><span>Open in new tab</span></a>
+  <button type="button" role="menuitem" data-board-action="rename" data-owner-only><svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg><span>Rename…</span></button>
+  <button type="button" role="menuitem" data-board-action="share" data-owner-only><svg class="icon" aria-hidden="true"><use href="#i-share"/></svg><span>Share…</span></button>
+  <button type="button" role="menuitem" data-board-action="copy-link"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span>Copy link</span></button>
+  <div class="menu-sep" role="separator"></div>
+  <button type="button" role="menuitem" class="menu-danger" data-board-action="delete" data-owner-only><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete…</span></button>
+  <p class="board-menu-note" data-member-only>Only the owner can rename, share or delete this board.</p>
+</div>
+
+<dialog id="rename-dialog" class="dialog" aria-labelledby="rename-title">
+  <form id="rename-form" method="dialog">
+    <header class="dialog-head">
+      <h2 id="rename-title">Rename board</h2>
+      <button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+    </header>
+    <label for="rename-input" class="field-label">Name</label>
+    <input id="rename-input" class="input" type="text" maxlength="120" autocomplete="off" placeholder="Untitled board">
+    <p class="field-hint">Members see the new name on their boards page too.</p>
+    <footer class="dialog-foot">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn btn--primary">Save</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="boards-share-dialog" class="dialog" aria-labelledby="share-title">
+  <header class="dialog-head">
+    <h2 id="share-title">Share</h2>
+    <button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+  </header>
+  <div class="field-row">
+    <label for="share-url" class="sr-only">Board link</label>
+    <input id="share-url" class="input" type="text" readonly value="">
+    <button type="button" id="share-copy" class="btn btn--primary"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span>Copy link</span></button>
+  </div>
+  <h3 class="share-h" id="share-access-title">Who can open this board</h3>
+  <div class="segmented" role="radiogroup" aria-labelledby="share-access-title" id="share-access">
+    <button type="button" role="radio" class="segmented-btn" data-visibility="private" aria-checked="true"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>Private</span></button>
+    <button type="button" role="radio" class="segmented-btn" data-visibility="public" aria-checked="false"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span>Anyone with the link</span></button>
+  </div>
+  <p class="share-note share-summary"><span id="share-counts"></span> <a id="share-manage" href="#">Manage invites and members on the board</a></p>
+  <footer class="dialog-foot dialog-foot--rule">
+    <button type="button" class="btn" data-close>Done</button>
+  </footer>
+</dialog>
+
+<dialog id="delete-dialog" class="dialog" aria-labelledby="delete-title" aria-describedby="delete-msg">
+  <header class="dialog-head">
+    <h2 id="delete-title">Delete board?</h2>
+    <button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+  </header>
+  <p id="delete-msg" class="muted">This deletes the board and everything on it for everyone, members included. Anyone on it now is disconnected. This can’t be undone.</p>
+  <footer class="dialog-foot dialog-foot--rule">
+    <button type="button" class="btn" data-close>Cancel</button>
+    <button type="button" class="btn btn--danger" id="delete-confirm"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete board</span></button>
+  </footer>
+</dialog>
+
+<div id="toasts" class="toasts page-toasts" aria-live="polite"></div>
+<script src="/auth.js"></script>
+<script src="/account.js"></script>
+<script src="/boards.js"></script>
+</body>
+</html>

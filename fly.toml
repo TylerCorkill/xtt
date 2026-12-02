@@ -22,7 +22,7 @@ primary_region = "iad"
   # "0" stops new accounts being created; existing accounts can still sign in.
   # Flip it without editing this file: `fly secrets set XTT_ALLOW_SIGNUP=0`
   # (a secret overrides this value; `fly secrets unset XTT_ALLOW_SIGNUP` reverts).
-  XTT_ALLOW_SIGNUP = "1"
+  XTT_ALLOW_SIGNUP = "0"
   # "0" turns off boards without an owner: anonymous visitors must sign in, a signed-in
   # user's new board is claimed (private), and old unowned boards are refused. Flip it the
   # same way: `fly secrets set XTT_ALLOW_UNOWNED_BOARDS=1`.

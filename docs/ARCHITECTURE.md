@@ -81,7 +81,8 @@ added access control (the error codes and close codes above). Identity never tra
 Accounts are optional: an anonymous visitor can still create and edit public boards. The code
 is in `crates/server/src/accounts/` and `acl.rs`; the pages are `web/login.html`,
 `web/account.html`, `web/invite.html`, plus the account chip and the share dialog's owner
-section in `web/account.js`.
+section in `web/account.js`. The full strategy and setup guide (env vars, provider
+registration, production checklist) is `docs/AUTH.md`.
 
 * **Sessions** (`session.rs`): the `xtt_session` cookie (`HttpOnly`, `SameSite=Lax`, `Secure`
   on https) holds 32 random bytes; the DB keeps only their sha256. A session lasts 30 days
@@ -110,7 +111,17 @@ section in `web/account.js`.
   (`/i/{token}`, 7 days, stored as sha256, redeemed by POST only so link previews can't use
   them), removes members and deletes the board. Each write sends the actor
   `BoardCmd::AclChanged`; it reloads the ACL and closes peers who lost access with 4401/4403.
-  `GET /api/boards` lists the boards a user owns or belongs to (the account page's My boards).
+  `GET /api/boards?page=&limit=&filter=&q=` lists the boards a user owns or belongs to, a
+  page at a time, last edited first (`boards.edited_at`, set by the op writer when it commits
+  a board's ops); it backs `/boards`. The owner can also rename a board (`boards.title`).
+* **Thumbnails** (`thumbnail.rs`): an SVG drawn on the server from the document (no GPU
+  needed; a few KB, sharp at any size), stored in `board_thumbnails` with the seq it shows.
+  The actor draws one with each snapshot of an owned board (so also when it's evicted), and
+  `GET /api/boards/{id}/thumbnail` redraws from the running actor's document when that's
+  ahead of the stored seq, or from the DB for a board never drawn. It decides access like
+  export, answers `private, no-cache` with the seq as ETag, and keeps nothing for unowned
+  boards (404). The default ink is a CSS class that `prefers-color-scheme: dark` flips, which
+  an `<img>` follows from the page's `color-scheme`.
 * `GET /api/auth/config` always answers 200 with the enabled providers and the signed-in user
   (or null, and `mfa_pending`), so the board page's chip never logs a 401.
 
@@ -132,8 +143,15 @@ make e2e    # Playwright, 2+ browser contexts
 ```
 
 Static delivery: the Docker image serves the `make dist` layout. `index.html` imports the client
-from `/pkg/<content hash>/`, which the server marks `Cache-Control: public, max-age=31536000,
-immutable`; every other static response is `no-cache` (revalidated with `Last-Modified`), so a
-deploy shows up on the next load and a repeat visit downloads no wasm. `ServeDir`/`ServeFile`
+from `/pkg/<content hash>/`, and every page asset the HTML pages reference (`style.css`,
+`auth.js`, `account.js`, `login.js`, `account-page.js`, `favicon.svg`) is moved to
+`/pkg/<its own content hash>/<name>` with the references rewritten. The server marks
+`/pkg/<hash>/…` `Cache-Control: public, max-age=31536000, immutable`; every other static
+response (in practice the HTML pages) is `no-cache` (revalidated with `Last-Modified`). So a
+deploy shows up on the next load, a repeat visit costs one conditional request per page and
+downloads nothing else, and changing one file busts only that file. `dist-web.sh` fails the
+build if a page still references a root `.css`/`.js`/`.svg` it did not fingerprint.
+A tab left open across a deploy keeps running its old client; if the wire format changed
+(`PROTOCOL_VERSION`), the server's `VersionMismatch` tells it to reload. `ServeDir`/`ServeFile`
 pick the prebuilt `.br`/`.gz` sibling by `Accept-Encoding`, so the server never compresses at
 request time. A plain `web/` (from `make dev`) has no hash or siblings and is served as is.

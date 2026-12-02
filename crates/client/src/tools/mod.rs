@@ -264,7 +264,7 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             stroke_color: Color::BLACK,
-            fill_color: Color::TRANSPARENT,
+            fill_color: DEFAULT_FILL,
             stroke_width: 2.0,
             stroke_style: StrokeStyle::Solid,
             opacity: 1.0,
@@ -284,10 +284,14 @@ impl Style {
             font_size: e.font_size,
         }
     }
-    pub fn fields(&self) -> Vec<Field> {
+    /// Initial style fields for a new element of `kind`. The default fill is for box shapes
+    /// only: lines, arrows, freehand and text start without one.
+    pub fn fields(&self, kind: ElementKind) -> Vec<Field> {
+        let boxy = matches!(kind, ElementKind::Rectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky);
+        let fill = if self.fill_color == DEFAULT_FILL && !boxy { Color::TRANSPARENT } else { self.fill_color };
         vec![
             Field::StrokeColor(self.stroke_color),
-            Field::FillColor(self.fill_color),
+            Field::FillColor(fill),
             Field::StrokeWidth(self.stroke_width),
             Field::StrokeStyle(self.stroke_style),
             Field::Opacity(self.opacity),
@@ -308,7 +312,10 @@ impl Style {
 }
 
 pub const STICKY_SIZE: f32 = 200.0;
-pub const STICKY_FILL: Color = Color([255, 224, 102, 255]);
+/// Default sticky color (yellow-300, the first sticky swatch).
+pub const STICKY_FILL: Color = crate::render::tokens::STICKY_PALETTE[0].1;
+/// Fill of new rectangles, ellipses and diamonds (translucent grey, design system `--fill-default`).
+pub const DEFAULT_FILL: Color = crate::render::style::DEFAULT_FILL;
 /// Default size for click-without-drag shapes (DESIGN.md §3).
 pub const DEFAULT_SHAPE_SIZE: f32 = 100.0;
 /// Screen-px constants shared with the renderer's overlay pass (see eng4 notes).
@@ -1152,7 +1159,7 @@ impl Tools {
                 if !blank {
                     let size = measured.unwrap_or(pt(text.len() as f32 * edit.font_size * 0.6, edit.font_size * 1.25));
                     let z = xtt_doc::zindex::between(ctx.store.doc.top_z(), None);
-                    let mut fields = self.style.fields();
+                    let mut fields = self.style.fields(ElementKind::Text);
                     fields.push(Field::FontSize(edit.font_size));
                     fields.push(Field::Transform(Transform { x: edit.origin.x, y: edit.origin.y, w: size.x, h: size.y, rotation: 0.0 }));
                     fields.push(Field::Text(text.to_string()));

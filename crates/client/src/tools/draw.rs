@@ -83,15 +83,15 @@ impl Tools {
         xtt_doc::zindex::between(store.doc.top_z(), None)
     }
 
-    fn base_fields(&self, store: &Store) -> Vec<Field> {
-        let mut f = self.style.fields();
+    fn base_fields(&self, store: &Store, kind: ElementKind) -> Vec<Field> {
+        let mut f = self.style.fields(kind);
         f.push(Field::Z(Self::new_z(store)));
         f
     }
 
     /// Initial fields for a box-like element of `kind` placed at `t`.
     fn shape_fields(&self, store: &Store, kind: ElementKind, t: Transform) -> Vec<Field> {
-        let mut fields = self.base_fields(store);
+        let mut fields = self.base_fields(store, kind);
         if kind == ElementKind::Sticky {
             let fill = if is_sticky_color(self.style.fill_color) { self.style.fill_color } else { STICKY_FILL };
             fields.retain(|f| !matches!(f, Field::FillColor(_) | Field::StrokeWidth(_) | Field::StrokeColor(_)));
@@ -121,7 +121,7 @@ impl Tools {
         }
         let id = ElementId::new();
         let (t, rel) = path_from_abs(&abs, 0.0);
-        let mut fields = self.base_fields(ctx.store);
+        let mut fields = self.base_fields(ctx.store, kind);
         fields.push(Field::Transform(t));
         fields.push(Field::Points(rel));
         if start_binding.is_some() {
@@ -335,15 +335,8 @@ fn segment_hits(e: &Element, a: Point, b: Point, tol: f32) -> bool {
     })
 }
 
-/// Is `c` one of the designer's sticky colours (DESIGN.md §9.4)?
+/// Is `c` one of the sticky colours (DESIGN.md §9.4), current or from before the OKLCH palette?
 pub fn is_sticky_color(c: Color) -> bool {
-    const STICKY: [[u8; 4]; 6] = [
-        [255, 224, 102, 255],
-        [250, 162, 193, 255],
-        [116, 192, 252, 255],
-        [140, 233, 154, 255],
-        [255, 192, 120, 255],
-        [177, 151, 252, 255],
-    ];
-    STICKY.contains(&c.0)
+    use crate::render::tokens::{LEGACY_STICKY, STICKY_PALETTE};
+    STICKY_PALETTE.iter().any(|(_, s)| *s == c) || LEGACY_STICKY.contains(&c)
 }

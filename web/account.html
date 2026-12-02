@@ -9,6 +9,8 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 <script>
+  /* My boards moved to /boards; keep old links working. */
+  if (location.hash === '#boards') location.replace('/boards');
   (function () {
     var t = null;
     try { t = localStorage.getItem('xtt:theme'); } catch (e) {}
@@ -18,8 +20,8 @@
 </script>
 </head>
 <!-- Served at /account (signed out → /login?next=/account). Filled by account-page.js from
-     /api/me and /api/boards. `#boards` jumps to My boards; `#error=<code>` comes back from
-     a failed provider link. -->
+     /api/me and /api/boards?limit=3 (a preview; the full list is /boards, where `#boards`
+     redirects). `#error=<code>` comes back from a failed provider link. -->
 <body class="page account-page" data-loading>
 <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
   <defs>
@@ -27,13 +29,35 @@
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 018 0v2.5"/></symbol>
     <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 017.6-1.7"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-squiggle" viewBox="0 0 32 32"><path d="M7 21c2.7-8 5.3-12 8-12s1.3 9.3 4 9.3S23.3 11.7 26 9"/></symbol>
   </defs>
 </svg>
-<header class="page-head">
-  <a class="auth-brand" href="/"><svg class="icon"><use href="#i-logo"/></svg><span>xtt</span></a>
-  <div class="page-head-actions">
-    <a class="btn" href="/"><svg class="icon"><use href="#i-plus"/></svg><span>New board</span></a>
-    <button type="button" id="account-signout" class="btn">Sign out</button>
+<header class="site-head">
+  <a class="auth-brand" href="/" aria-label="xtt — new board"><svg class="icon"><use href="#i-logo"/></svg><span>xtt</span></a>
+  <nav class="site-nav" aria-label="Main">
+    <a href="/boards">Boards</a>
+    <a href="/account" aria-current="page">Account</a>
+  </nav>
+  <span class="site-head-fill"></span>
+  <!-- Account chip (web/account.js) -->
+  <div id="account" class="account" data-state="unknown">
+    <a id="account-signin" class="btn account-signin" href="/login?next=/account" hidden>Sign in</a>
+    <button type="button" id="account-btn" class="avatar account-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu" hidden>
+      <span class="avatar-initials" id="account-initials">?</span>
+    </button>
+    <div id="account-menu" class="menu island account-menu" role="menu" aria-label="Account" hidden>
+      <div class="account-menu-head" role="presentation">
+        <span id="account-name" class="account-name"></span>
+        <span id="account-email" class="account-email"></span>
+      </div>
+      <div class="menu-sep" role="separator"></div>
+      <a role="menuitem" href="/boards" data-account-item="boards"><span>Boards</span></a>
+      <a role="menuitem" href="/account" data-account-item="account"><span>Account</span></a>
+      <div class="menu-sep" role="separator"></div>
+      <button type="button" role="menuitem" data-account-item="sign-out"><span>Sign out</span></button>
+    </div>
   </div>
 </header>
 
@@ -42,10 +66,13 @@
   <p class="auth-sub" id="account-who">Loading…</p>
   <p id="account-error" class="auth-error" role="alert" hidden></p>
 
-  <section class="account-card" id="boards" aria-labelledby="boards-title">
-    <h2 id="boards-title">My boards</h2>
-    <p class="share-note">Boards you own or were invited to. A new board you open while signed in becomes yours, and private.</p>
-    <ul id="account-boards" class="share-list account-list" aria-labelledby="boards-title"></ul>
+  <section class="account-card" id="recent-boards" aria-labelledby="boards-title">
+    <div class="recent-head">
+      <h2 id="boards-title">My boards</h2>
+      <a class="btn" href="/boards" id="account-all-boards">View all boards<svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></a>
+    </div>
+    <p class="share-note">Your 3 most recently edited boards. A new board you open while signed in becomes yours, and private.</p>
+    <ul id="account-boards" class="recent-boards" aria-labelledby="boards-title"></ul>
     <p id="account-boards-empty" class="share-empty" hidden>No boards yet. <a href="/">Start one</a>.</p>
   </section>
 
@@ -108,6 +135,7 @@
 </main>
 <div id="toasts" class="toasts page-toasts" aria-live="polite"></div>
 <script src="/auth.js"></script>
+<script src="/account.js"></script>
 <script src="/account-page.js"></script>
 </body>
 </html>

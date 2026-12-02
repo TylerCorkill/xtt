@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#121417" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fdfdfe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16171a" media="(prefers-color-scheme: dark)">
 <title>xtt — whiteboard</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
@@ -159,7 +159,7 @@
           <span id="account-email" class="account-email"></span>
         </div>
         <div class="menu-sep" role="separator"></div>
-        <a role="menuitem" href="/account#boards" data-account-item="boards"><span>My boards</span></a>
+        <a role="menuitem" href="/boards" data-account-item="boards"><span>Boards</span></a>
         <a role="menuitem" href="/account" data-account-item="account"><span>Account</span></a>
         <div class="menu-sep" role="separator"></div>
         <button type="button" role="menuitem" data-account-item="sign-out"><span>Sign out</span></button>
@@ -180,35 +180,35 @@
       <div class="style-group" data-group="stroke" role="group" aria-labelledby="lbl-stroke">
         <h3 class="style-label" id="lbl-stroke"><span class="ctx-default">Stroke</span><span class="ctx-text">Text color</span></h3>
         <div class="swatches">
-          <button type="button" class="swatch" data-style="stroke" data-value="#1e1e1eff" style="--c:#1e1e1e" aria-pressed="true" aria-label="Stroke: ink" title="Ink"></button>
-          <button type="button" class="swatch" data-style="stroke" data-value="#868e96ff" style="--c:#868e96" aria-pressed="false" aria-label="Stroke: gray" title="Gray"></button>
-          <button type="button" class="swatch" data-style="stroke" data-value="#e03131ff" style="--c:#e03131" aria-pressed="false" aria-label="Stroke: red" title="Red"></button>
-          <button type="button" class="swatch" data-style="stroke" data-value="#f08c00ff" style="--c:#f08c00" aria-pressed="false" aria-label="Stroke: orange" title="Orange"></button>
-          <button type="button" class="swatch" data-style="stroke" data-value="#2f9e44ff" style="--c:#2f9e44" aria-pressed="false" aria-label="Stroke: green" title="Green"></button>
-          <button type="button" class="swatch" data-style="stroke" data-value="#1971c2ff" style="--c:#1971c2" aria-pressed="false" aria-label="Stroke: blue" title="Blue"></button>
-          <button type="button" class="swatch" data-style="stroke" data-value="#6741d9ff" style="--c:#6741d9" aria-pressed="false" aria-label="Stroke: violet" title="Violet"></button>
-          <button type="button" class="swatch" data-style="stroke" data-value="#c2255cff" style="--c:#c2255c" aria-pressed="false" aria-label="Stroke: pink" title="Pink"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#1e1e1eff" style="--c:var(--ink)" aria-pressed="true" aria-label="Stroke: ink" title="Ink"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#787d87ff" style="--c:var(--neutral-600);--cd:var(--neutral-400)" aria-pressed="false" aria-label="Stroke: gray" title="Gray"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#dd3438ff" style="--c:var(--red-600);--cd:var(--red-400)" aria-pressed="false" aria-label="Stroke: red" title="Red"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#c15d00ff" style="--c:var(--orange-600);--cd:var(--orange-400)" aria-pressed="false" aria-label="Stroke: orange" title="Orange"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#13963eff" style="--c:var(--green-600);--cd:var(--green-400)" aria-pressed="false" aria-label="Stroke: green" title="Green"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#1a7fdbff" style="--c:var(--blue-600);--cd:var(--blue-400)" aria-pressed="false" aria-label="Stroke: blue" title="Blue"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#8360e2ff" style="--c:var(--violet-600);--cd:var(--violet-400)" aria-pressed="false" aria-label="Stroke: violet" title="Violet"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#ca4383ff" style="--c:var(--pink-600);--cd:var(--pink-400)" aria-pressed="false" aria-label="Stroke: pink" title="Pink"></button>
         </div>
       </div>
 
       <div class="style-group" data-group="fill" role="group" aria-labelledby="lbl-fill">
         <h3 class="style-label" id="lbl-fill"><span class="ctx-default">Fill</span><span class="ctx-sticky">Note color</span></h3>
         <div class="swatches">
-          <button type="button" class="swatch swatch--none" data-style="fill" data-sticky="false" data-value="#00000000" aria-pressed="true" aria-label="Fill: none" title="No fill"></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#e9ecefff" style="--c:#e9ecef" aria-pressed="false" aria-label="Fill: gray" title="Gray"></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#ffc9c9ff" style="--c:#ffc9c9" aria-pressed="false" aria-label="Fill: red" title="Red"></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#ffd8a8ff" style="--c:#ffd8a8" aria-pressed="false" aria-label="Fill: orange" title="Orange"></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#ffec99ff" style="--c:#ffec99" aria-pressed="false" aria-label="Fill: yellow" title="Yellow"></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#b2f2bbff" style="--c:#b2f2bb" aria-pressed="false" aria-label="Fill: green" title="Green"></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#a5d8ffff" style="--c:#a5d8ff" aria-pressed="false" aria-label="Fill: blue" title="Blue"></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#d0bfffff" style="--c:#d0bfff" aria-pressed="false" aria-label="Fill: violet" title="Violet"></button>
+          <button type="button" class="swatch swatch--none" data-style="fill" data-sticky="false" data-value="#00000000" aria-pressed="false" aria-label="Fill: none" title="No fill"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#9399a226" style="--c:var(--fill-default)" aria-pressed="true" aria-label="Fill: default grey" title="Default grey"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#ffd4cfff" style="--c:var(--red-200);--cd:var(--red-800)" aria-pressed="false" aria-label="Fill: red" title="Red"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#ffd6beff" style="--c:var(--orange-200);--cd:var(--orange-800)" aria-pressed="false" aria-label="Fill: orange" title="Orange"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#f4dea7ff" style="--c:var(--yellow-200);--cd:var(--yellow-800)" aria-pressed="false" aria-label="Fill: yellow" title="Yellow"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#bfeec4ff" style="--c:var(--green-200);--cd:var(--green-800)" aria-pressed="false" aria-label="Fill: green" title="Green"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#cae2ffff" style="--c:var(--blue-200);--cd:var(--blue-800)" aria-pressed="false" aria-label="Fill: blue" title="Blue"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#e0daffff" style="--c:var(--violet-200);--cd:var(--violet-800)" aria-pressed="false" aria-label="Fill: violet" title="Violet"></button>
           <!-- sticky-only colours (Rust un-hides for sticky tool/selection, hides the above) -->
-          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#ffe066ff" style="--c:#ffe066" aria-pressed="false" aria-label="Sticky: yellow" title="Yellow" hidden></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#faa2c1ff" style="--c:#faa2c1" aria-pressed="false" aria-label="Sticky: pink" title="Pink" hidden></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#74c0fcff" style="--c:#74c0fc" aria-pressed="false" aria-label="Sticky: blue" title="Blue" hidden></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#8ce99aff" style="--c:#8ce99a" aria-pressed="false" aria-label="Sticky: green" title="Green" hidden></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#ffc078ff" style="--c:#ffc078" aria-pressed="false" aria-label="Sticky: orange" title="Orange" hidden></button>
-          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#b197fcff" style="--c:#b197fc" aria-pressed="false" aria-label="Sticky: violet" title="Violet" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#edca71ff" style="--c:var(--yellow-300)" aria-pressed="false" aria-label="Sticky: yellow" title="Yellow" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#ffb5d1ff" style="--c:var(--pink-300)" aria-pressed="false" aria-label="Sticky: pink" title="Pink" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#aad2ffff" style="--c:var(--blue-300)" aria-pressed="false" aria-label="Sticky: blue" title="Blue" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#99e3a3ff" style="--c:var(--green-300)" aria-pressed="false" aria-label="Sticky: green" title="Green" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#ffbd95ff" style="--c:var(--orange-300)" aria-pressed="false" aria-label="Sticky: orange" title="Orange" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#cec5ffff" style="--c:var(--violet-300)" aria-pressed="false" aria-label="Sticky: violet" title="Violet" hidden></button>
         </div>
       </div>
 
@@ -461,6 +461,7 @@
     <p id="access-gate-msg">This board is private. Sign in with an account that has access.</p>
     <div class="access-gate-actions">
       <a id="access-gate-signin" class="btn btn--primary" href="/login">Sign in</a>
+      <a id="access-gate-boards" class="btn" href="/boards">Go to your boards</a>
       <a class="btn" href="/">New board</a>
     </div>
   </div>
@@ -604,6 +605,15 @@
     if (b && JS_ACTIONS[b.dataset.action]) { JS_ACTIONS[b.dataset.action](b, e); }
     if (e.target.closest('#context-menu [role=menuitem]')) closeContextMenu();
   });
+
+  /* `/b/{id}#share` (from the boards page) opens the share dialog. After the deferred
+   * account.js, so its owner section sees the dialog open. */
+  if (location.hash === '#share') {
+    history.replaceState(null, '', location.pathname + location.search);
+    document.addEventListener('DOMContentLoaded', function () {
+      if (!document.body.hasAttribute('data-gate')) openDialog('share-dialog');
+    });
+  }
 
   /* ---- Keys: ? opens help, Escape closes menu. Rust owns the rest. ---- */
   document.addEventListener('keydown', function (e) {

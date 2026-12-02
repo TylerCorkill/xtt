@@ -10,6 +10,7 @@
 //! OWNER: Eng 2 (sync & doc model). Public API changes must be announced to the team.
 
 pub mod geom;
+pub mod oklab;
 pub mod ops;
 mod stamps;
 #[cfg(any(test, feature = "testing"))]

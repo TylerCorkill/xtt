@@ -856,3 +856,34 @@ fn ui_key_tracks_ui_visible_state() {
     h.cmd(Command::Undo);
     assert_ne!(h.tools.ui_key(), k5, "undo");
 }
+
+#[test]
+fn new_box_shapes_get_the_default_fill_and_no_fill_sticks() {
+    let mut h = H::new();
+    for (i, t) in [Tool::Rectangle, Tool::Ellipse, Tool::Diamond].into_iter().enumerate() {
+        h.tool(t);
+        let x = i as f32 * 200.0;
+        h.drag((x, 0.0), (x + 100.0, 100.0), NONE);
+        let id = h.tools.selection[0];
+        assert_eq!(h.store.doc.get(id).unwrap().fill_color, DEFAULT_FILL, "{t:?}");
+    }
+    // Lines, arrows and pen strokes start without a fill (a closed line would otherwise fill).
+    for (i, t) in [Tool::Line, Tool::Arrow, Tool::Pen].into_iter().enumerate() {
+        h.tool(t);
+        let y = 300.0 + i as f32 * 100.0;
+        h.drag((0.0, y), (100.0, y + 50.0), NONE);
+        let kind = [ElementKind::Line, ElementKind::Arrow, ElementKind::Freehand][i];
+        let e = h.live().into_iter().find(|e| e.kind == kind).unwrap();
+        assert_eq!(e.fill_color, xtt_doc::Color::TRANSPARENT, "{t:?}");
+    }
+    // "No fill" is a stored value: it sticks on the element and for the next shape.
+    let id = h.rect(0.0, 600.0, 50.0, 50.0);
+    h.tools.select(vec![id]);
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.set_style(&mut ctx, Field::FillColor(xtt_doc::Color::TRANSPARENT));
+    }
+    assert_eq!(h.store.doc.get(id).unwrap().fill_color, xtt_doc::Color::TRANSPARENT);
+    let next = h.rect(200.0, 600.0, 50.0, 50.0);
+    assert_eq!(h.store.doc.get(next).unwrap().fill_color, xtt_doc::Color::TRANSPARENT);
+}

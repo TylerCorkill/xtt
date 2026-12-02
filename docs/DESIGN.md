@@ -85,7 +85,7 @@ Rust doesn't touch these; none carries `data-action`. State comes from `GET /api
 | `#account[data-state]` | JS | `unknown` (before the fetch) \| `signed-out` \| `signed-in`. |
 | `a#account-signin` | JS `hidden`, `href` | "Sign in", shown when signed out. `href` is `/login?next=/b/<id>`, so sign-in returns to the board. |
 | `button#account-btn` | JS `hidden`, `aria-expanded` | Avatar with the account's initials (`#account-initials`), shown when signed in. Opens `#account-menu` (`aria-haspopup="menu"`). Dark ink fill, so it reads differently from the presence `#self-avatar`. |
-| `#account-menu` | JS `hidden` | `role="menu"` under the chip: `#account-name`, `#account-email`, then items `[data-account-item="boards"]` (→ `/account#boards`), `[data-account-item="account"]` (→ `/account`), `[data-account-item="sign-out"]` (POST `/auth/logout`, then reload). Closes on Escape, outside pointerdown, Tab; arrows/Home/End move focus, and keys are stopped before the canvas shortcuts. |
+| `#account-menu` | JS `hidden` | `role="menu"` under the chip: `#account-name`, `#account-email`, then items `[data-account-item="boards"]` (→ `/boards`), `[data-account-item="account"]` (→ `/account`), `[data-account-item="sign-out"]` (POST `/auth/logout`, then reload). Closes on Escape, outside pointerdown, Tab; arrows/Home/End move focus, and keys are stopped before the canvas shortcuts. |
 
 ### Name (localStorage)
 | item | dir | meaning |
@@ -146,14 +146,31 @@ Standalone documents (`body.page`, normal scrolling), sharing `web/auth.js` (`wi
 | `#login-2fa` | At `#2fa`, or whenever the session is `mfa_pending`. `#login-2fa-form` / `#login-2fa-code` take a 6-digit TOTP code or a recovery code; `#login-2fa-error`; `#login-2fa-cancel` signs out and goes back to the providers. Too many wrong codes return to the providers with an error. |
 | `#login-done` | Already signed in and no `next`: name, Continue, Account settings, Sign out. With a `next`, the page goes straight there. |
 
-**`/account`** (`web/account.html`, `web/account-page.js`). Signed out → `/login?next=/account`.
-`body[data-loading]` until `/api/me` answers. `#error=<code>` (a failed link) shows in `#account-error`.
+**`/boards`** (`web/boards.html`, `web/boards.js`). Signed out → `/login?next=/boards`. The
+same `.site-head` as `/account`: brand (→ `/`, a new board), `.site-nav` Boards / Account
+(hidden under 640px, where the account chip's menu has both) and the account chip
+(`web/account.js`). The page, filter and search are in the query string (`?page=&filter=&q=`).
 | selector | meaning |
 |---|---|
-| `#boards` / `#account-boards` | My boards: `li[data-board-id][data-role="owner"\|"member"]`, linking to `/b/<id>`, with visibility or owner and date. `#account-boards-empty` when none. `/account#boards` scrolls here. |
+| `body[data-status]` | `loading` (skeleton `#boards-loading`) \| `ready` \| `empty` (`#boards-empty`; with a search or filter it offers `#boards-empty-clear`) \| `error` (`#boards-error`, `#boards-retry`). |
+| `body[data-view]` | `grid` (`#boards-grid`) \| `list` (`#boards-list` table). Picked with `#boards-view [role=radio][data-view]`, kept in `localStorage` `xtt:boards-view`. |
+| `#boards-search` | Title or id substring, debounced 250 ms; back to page 1. |
+| `#boards-filter [role=radio][data-filter]` | `all` \| `owned` \| `shared`. |
+| `#boards-grid li.board-card` / `#boards-rows tr.board-row` | `[data-board-id][data-role="owner"\|"member"]`: thumbnail (`.board-thumb`, `[data-thumb="ready"]` once the SVG loaded, else "No preview yet"), title ("Untitled board" when none), access, role, last edited, and `button.board-more` (`aria-expanded`). |
+| `#board-menu` | One `role="menu"` placed under the ⋯ that opened it: `[data-board-action]` `open-tab`, `rename`, `share`, `copy-link`, `delete`; owner-only items `[data-owner-only]`, else the `[data-member-only]` note. Escape / outside pointerdown / Tab close it; arrows move. |
+| `#rename-dialog` | `#rename-input` (≤ 120 chars; empty = untitled) → PATCH `{title}`. |
+| `#boards-share-dialog` | `#share-url` + `#share-copy`, `#share-access [data-visibility]` → PATCH `{visibility}`, member and invite counts, and `#share-manage` → `/b/<id>#share` (the board's own share dialog, which `#share` opens). |
+| `#delete-dialog` | `#delete-confirm` → DELETE `/api/boards/<id>`, then reload the page. |
+| `#boards-pager` | Shown past 12 boards: `#boards-range` ("1–12 of 31 boards"), `#boards-prev`, `#boards-pages` (`button[aria-current="page"]`, gaps as …), `#boards-page-of` on phones, `#boards-next`. |
+
+**`/account`** (`web/account.html`, `web/account-page.js`). Signed out → `/login?next=/account`.
+`body[data-loading]` until `/api/me` answers. `#error=<code>` (a failed link) shows in `#account-error`.
+`/account#boards` redirects to `/boards`. Signing out is the account chip's menu.
+| selector | meaning |
+|---|---|
+| `#recent-boards` / `#account-boards` | The 3 most recently edited boards (`GET /api/boards?limit=3`): `li[data-board-id][data-role]` with thumbnail, title and "access · role · edited". `#account-all-boards` → `/boards`. `#account-boards-empty` when none. |
 | `#account-providers` | `li[data-provider]` for every enabled or linked provider: `a[data-link]` (`/auth/<p>/start?intent=link&next=/account`) or `button[data-unlink]` (DELETE `/api/me/identities/<p>`, disabled for the last one). |
 | `#two-factor` | One of `#totp-off` (`#totp-setup`), `#totp-enroll` (`#totp-qr` SVG, `#totp-secret`, `#totp-uri` otpauth link, `#totp-enable-form`), `#totp-codes` (`#totp-codes-list`, shown once, with Copy / Download / `#totp-codes-done`), `#totp-on` (`#totp-disable-form`, a code or recovery code). `#totp-badge` "On"; errors in `#totp-error`. |
-| `#account-signout` | POST `/auth/logout`, then `/login`. |
 
 **`/i/{token}`** (`web/invite.html`): signed out → `/login?next=/i/{token}`; signed in →
 `#invite-join` POSTs `/api/invites/{token}/accept`, then opens the board.
@@ -338,31 +355,51 @@ Mod = ⌘ on macOS, Ctrl elsewhere.
 Single-letter shortcuts fire only with no modifiers and not while typing.
 
 ## 8. Design tokens
-Defined in `web/style.css` `:root` (light) and `[data-theme=dark]`.
+Colors are authored in **OKLCH** (issue #40). Nine hue ramps (neutral 262°, accent 284°, blue
+252°, red 25°, orange 52°, yellow 88°, green 148°, violet 292°, pink 355°) share thirteen steps
+(25, 50, 100, 200 … 900, 950, 975). A step fixes OKLab lightness (0.995 … 0.205) and a chroma
+curve, so it looks equally light in every hue. Dark mode mirrors the step (s → 1000 − s) unless
+noted below.
 
-| token | light | dark |
-|---|---|---|
-| `--canvas-bg` | `#ffffff` rgba(255,255,255,1) | `#121417` rgba(18,20,23,1) |
-| `--canvas-grid` | `#e9ecef` | `#24282e` |
-| `--surface` (islands) | `#ffffff` | `#1e2126` |
-| `--surface-hover` | `#f1f3f5` | `#2a2e35` |
-| `--surface-sunken` | `#f8f9fa` | `#16181c` |
-| `--border` | `#dee2e6` | `#343a40` |
-| `--text` | `#1e1e1e` (16.8:1 on surface) | `#e9ecef` (13.6:1) |
-| `--text-muted` | `#5c636a` (6.2:1) | `#a5acb4` (7.6:1) |
-| `--accent` | `#5b4ccc` (6.4:1) | `#a79bff` (7.4:1) |
-| `--accent-soft` | `#ece9ff` | `#2f2a52` |
-| `--accent-ink` (text on accent) | `#ffffff` | `#121417` |
-| `--focus` | `#1c7ed6` | `#74c0fc` |
-| `--danger` | `#c92a2a` | `#ff8787` |
-| `--success` | `#2b8a3e` | `#69db7c` |
-| `--warning` | `#e67700` | `#ffd43b` |
-| selection (renderer) | `#5b4ccc` | `#a79bff` |
+Where they live:
+* `web/style.css`: the ramps as `--<hue>-<step>: oklch(…)`, then the semantic tokens in `:root`
+  (light) and `:root[data-theme=dark]`. UI rules use only semantic tokens; blends use
+  `color-mix(in oklab, …)`.
+* `crates/client/src/render/tokens.rs`: the same ramps, converted to sRGB at compile time by
+  `xtt_doc::oklab` (`const fn`). Its tests fail if the CSS, the Rust ramps or the swatch
+  `data-value`s drift apart.
+* The document still stores sRGB `Color([u8; 4])`; the wire format and stored data are unchanged.
+
+| token | light | dark | role |
+|---|---|---|---|
+| `--canvas-bg` | neutral-25 | neutral-975 | board background (renderer too) |
+| `--canvas-grid` | neutral-100 | neutral-900 | dot grid (renderer too) |
+| `--surface` | neutral-25 | neutral-950 | islands, dialogs (dark: mirror + one step lift) |
+| `--surface-hover` | neutral-100 | neutral-900 | |
+| `--surface-sunken` | neutral-50 | neutral-975 | segmented track, kbd |
+| `--border` | neutral-200 | neutral-800 | |
+| `--border-strong` | neutral-600 | neutral-400 | control edges, 3:1 |
+| `--text` | neutral-950 | neutral-50 | body text; the canvas draws default ink with it |
+| `--text-muted` | neutral-700 | neutral-400 | |
+| `--accent` | accent-700 | accent-400 | primary action, pressed tool |
+| `--accent-hover` | accent-800 | accent-300 | |
+| `--accent-soft` | accent-100 | accent-950 | |
+| `--accent-ink` | neutral-25 | neutral-975 | text on accent |
+| `--focus` | blue-600 | blue-400 | |
+| `--danger` / `-soft` / `-ink` | red-700 / red-100 / neutral-25 | red-400 / red-950 / neutral-975 | |
+| `--success` / `-soft` | green-700 / green-100 | green-400 / green-950 | also `--online` |
+| `--warning` / `-soft` | orange-700 / orange-100 | orange-400 / orange-950 | also `--reconnect` |
+| `--selection` | accent-600 | accent-400 | selection box, handles, marquee (renderer) |
+| `--idle` | neutral-600 | neutral-400 | |
+| `--sticky-ink` | neutral-950 | neutral-950 | sticky text |
+| `--fill-default` | neutral-500 at 15% | same | reserved for #42 |
+
+`--offline` = `--danger`, `--checker` = `--border`, `--ink` = `--text`.
 
 Type: `--font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
 canvas text font `--font-canvas` = same stack (glyphon: bundle Inter or use the default sans).
-Sizes 12/13/14/16/20. Spacing scale 4/8/12/16/24/32 (`--space-1…6`). Radii 6/8/12/999.
-Shadow island: `0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.08)` (dark: stronger alpha).
+Sizes 12/13/14/16/20/28 (`--fs-xs…2xl`). Spacing scale 4/8/12/16/24/32/48 (`--space-1…7`). Radii 6/8/12/999.
+Shadows are OKLCH with alpha: neutral-975 in light, black (stronger alpha) in dark.
 Motion: `--dur-fast 120ms`, `--dur 200ms`, `cubic-bezier(.2,.8,.2,1)`; all zeroed under
 `prefers-reduced-motion: reduce`.
 
@@ -370,7 +407,8 @@ Motion: `--dur-fast 120ms`, `--dur 200ms`, `cubic-bezier(.2,.8,.2,1)`; all zeroe
 
 ### 9.1 Peer palette (server assigns `peer index % 12`, in this order)
 Order maximises contrast between consecutive joiners. `ink` = text colour on the peer colour
-(cursor pill, avatar initials); every pair ≥ 4.5:1.
+(cursor pill, avatar initials). The peer colors predate the OKLCH ramps and are unchanged; the
+ink drawn is neutral-950 where this table says `#1e1e1e` and neutral-25 where it says `#ffffff`.
 
 | # | name | color | ink | contrast |
 |---|---|---|---|---|
@@ -405,45 +443,38 @@ pub const PEER_PALETTE: [([u8; 4], [u8; 4]); 12] = [
     ([141, 90, 43, 255], [255, 255, 255, 255]), // 11 Brown
 ];
 ```
-The client only needs `color`; derive ink with: `ink = if relative_luminance(color) > 0.207 { [30,30,30,255] } else { [255,255,255,255] }` (0.207 is where contrast vs #1e1e1e equals contrast vs white)
-(matches this table).
+The client only needs `color`; it derives ink with `render::style::ink_for`: whichever of
+neutral-950 and neutral-25 is farther from the color in OKLab lightness (threshold L ≈ 0.625).
+That matches this table.
 
 ### 9.2 Stroke palette (8) — style panel order
-| name | hex | rgba |
-|---|---|---|
-| Ink (default) | `#1e1e1e` | 30,30,30,255 |
-| Gray | `#868e96` | 134,142,150,255 |
-| Red | `#e03131` | 224,49,49,255 |
-| Orange | `#f08c00` | 240,140,0,255 |
-| Green | `#2f9e44` | 47,158,68,255 |
-| Blue | `#1971c2` | 25,113,194,255 |
-| Violet | `#6741d9` | 103,65,217,255 |
-| Pink | `#c2255c` | 194,37,92,255 |
+Ink, then step 600 of gray (neutral), red, orange, green, blue, violet, pink
+(`render::tokens::STROKE_PALETTE`). Yellow has no stroke: at 600 it falls under 3:1 on the canvas.
 
-**Dark theme:** the renderer draws the default ink `[30,30,30,255]` as `[233,236,239,255]`
-when `html[data-theme=dark]` (theme-adaptive ink, like Excalidraw/tldraw). Other colours render as stored.
+**Ink** is stored as `Color::BLACK` (`[30,30,30,255]`, unchanged so existing boards keep working)
+and drawn with the theme's ink, neutral-950 on light and neutral-50 on dark.
 
-### 9.3 Fill palette (8)
-| name | hex | rgba |
-|---|---|---|
-| Transparent (default) | — | 0,0,0,0 |
-| Gray | `#e9ecef` | 233,236,239,255 |
-| Red | `#ffc9c9` | 255,201,201,255 |
-| Orange | `#ffd8a8` | 255,216,168,255 |
-| Yellow | `#ffec99` | 255,236,153,255 |
-| Green | `#b2f2bb` | 178,242,187,255 |
-| Blue | `#a5d8ff` | 165,216,255,255 |
-| Violet | `#d0bfff` | 208,191,255,255 |
+**Dark theme (#42):** the document stores the light value; on the dark theme the renderer draws
+the same hue at the mirrored step (s → 1000 − s: strokes 600 → 400, fills 200 → 800), through
+`Theme::color` and `render::style::DARK_PAIRS`. The swatch values from before the OKLCH palette
+(strokes `#868e96 #e03131 #f08c00 #2f9e44 #1971c2 #6741d9 #c2255c`, fills `#e9ecef #ffc9c9
+#ffd8a8 #ffec99 #b2f2bb #a5d8ff #d0bfff`) map to the dark variant of their hue too. Other colours
+render as stored on both themes. Each swatch carries `--c` (light) and `--cd` (dark), and the
+`render::tokens` tests keep them in step with the renderer. PNG export draws in the theme shown.
 
-### 9.4 Sticky notes (6) — fill; text is always ink `#1e1e1e`
-| name | hex | rgba |
-|---|---|---|
-| Yellow (default) | `#ffe066` | 255,224,102,255 |
-| Pink | `#faa2c1` | 250,162,193,255 |
-| Blue | `#74c0fc` | 116,192,252,255 |
-| Green | `#8ce99a` | 140,233,154,255 |
-| Orange | `#ffc078` | 255,192,120,255 |
-| Violet | `#b197fc` | 177,151,252,255 |
+### 9.3 Fill palette — style panel order
+None (`Color::TRANSPARENT`, `[0,0,0,0]`), default grey, then step 200 of red, orange, yellow,
+green, blue, violet. `FILL_PALETTE` also has gray (neutral-200): it maps to neutral-800 on dark
+for boards that use it but isn't in the picker.
+
+**Default grey** is `--fill-default`, neutral-500 at 15 % (`#9399a226`, `style::DEFAULT_FILL`),
+drawn as stored on both themes. New rectangles, ellipses and diamonds get it; lines, arrows,
+freehand and text start with none. "None" is a stored value, so it survives a reload and sticks
+for the next shape.
+
+### 9.4 Sticky notes (6) — fill; text is always neutral-950
+Step 300 of yellow (default), pink, blue, green, orange, violet (`STICKY_PALETTE`), the same in
+both themes. The pre-OKLCH sticky colours (`LEGACY_STICKY`) still count as sticky colours.
 Sticky: 200×200 default, radius 6 px, drop shadow `0 2 6 rgba(0,0,0,.15)`, padding 16 px,
 font M (20), text top-left aligned, stroke none.
 
@@ -452,7 +483,7 @@ font M (20), text top-left aligned, stroke none.
 * Stroke style: solid (default), dashed (dash 8 gap 6 × width), dotted (dot = width, gap 2×width + 2).
 * Font sizes: S **16**, M **20** (default), L **28**, XL **36**; line-height 1.25.
 * Opacity: 0–100 step 10, default 100.
-* Defaults for new elements: stroke Ink, fill Transparent, width 2, solid, opacity 100, font 20.
+* Defaults for new elements: stroke Ink, fill Default grey (rectangle, ellipse, diamond; none for the rest), width 2, solid, opacity 100, font 20.
   The style panel edits the **current style** (used for the next element) when nothing is
   selected, and the selection's style when something is selected (and also updates the current style).
 

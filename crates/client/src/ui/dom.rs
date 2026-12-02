@@ -640,18 +640,22 @@ impl Ui {
         if sticky {
             let _ = s.set_property("white-space", "pre-wrap");
             let _ = s.set_property("box-sizing", "border-box");
-            let _ = s.set_property("color", "#1e1e1e");
+            // Sticky text is the light ink in both themes (render::style::STICKY_TEXT).
+            let _ = s.set_property("color", "var(--sticky-ink)");
         } else {
             let _ = s.set_property("padding", "0px");
             let _ = s.set_property("white-space", "pre");
             let _ = s.set_property("min-height", "");
             let _ = s.set_property("box-sizing", "content-box");
             let c = edit.color.0;
-            // Default ink follows the theme (designer: CSS --text); others render as stored.
+            // Default ink follows the theme (designer: CSS --text); other palette colors take
+            // their dark variant on the dark theme, as the renderer draws them.
             if c == xtt_doc::Color::BLACK.0 {
                 let _ = s.set_property("color", "");
             } else {
-                let _ = s.set_property("color", &css_rgba(c));
+                let dark = self.doc.document_element().and_then(|e| e.get_attribute("data-theme")).as_deref() == Some("dark");
+                let theme = if dark { crate::render::Theme::Dark } else { crate::render::Theme::Light };
+                let _ = s.set_property("color", &css_rgba(theme.color(Color(c)).0));
             }
             autosize(&ta, false);
         }

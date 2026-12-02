@@ -115,18 +115,21 @@ test.describe('accounts', () => {
     await signIn(alice, 'Alice Liddell', `/b/${board}`);
     await openBoard(alice, board);
 
-    // The chip opens a menu with My boards, Account and Sign out.
+    // The chip opens a menu with Boards, Account and Sign out.
     await alice.locator('#account-btn').click();
     const menu = alice.locator('#account-menu');
     await expect(menu).toBeVisible();
     await expect(alice.locator('#account-name')).toHaveText('Alice Liddell');
-    await expect(menu.locator('[role=menuitem]')).toHaveText(['My boards', 'Account', 'Sign out']);
+    await expect(menu.locator('[role=menuitem]')).toHaveText(['Boards', 'Account', 'Sign out']);
     await alice.keyboard.press('Escape');
     await expect(menu).toBeHidden();
 
-    // My boards lists the board she just claimed.
+    // Boards lists the board she just claimed; the account page previews it too.
     await alice.locator('#account-btn').click();
     await menu.locator('[data-account-item="boards"]').click();
+    await alice.waitForURL((u) => u.pathname === '/boards');
+    await expect(alice.locator(`#boards-grid [data-board-id="${board}"]`)).toHaveAttribute('data-role', 'owner');
+    await alice.locator('.site-nav a[href="/account"]').click();
     await alice.waitForURL((u) => u.pathname === '/account');
     const row = alice.locator(`#account-boards [data-board-id="${board}"]`);
     await expect(row).toBeVisible();
@@ -144,8 +147,9 @@ test.describe('accounts', () => {
     await alice.locator('#totp-enroll-cancel').click();
     await expect(alice.locator('#totp-off')).toBeVisible();
 
-    // Sign out from the page: back to /login, and the board chip says "Sign in".
-    await alice.locator('#account-signout').click();
+    // Sign out from the header's chip: back to /login, and the board chip says "Sign in".
+    await alice.locator('#account-btn').click();
+    await alice.locator('#account-menu [data-account-item="sign-out"]').click();
     await alice.waitForURL((u) => u.pathname === '/login');
     await alice.goto(`/b/${board}`);
     await expect(alice.locator('#account')).toHaveAttribute('data-state', 'signed-out');
