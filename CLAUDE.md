@@ -48,7 +48,7 @@ make e2e           # builds release wasm, then Playwright (tests/e2e) in webgpu 
 
 ## Architecture
 
-The design doc is `docs/ARCHITECTURE.md`. The UX spec and DOM contract (ids, `data-*` attributes, shortcuts) are in `docs/DESIGN.md`. The bug tracker is `docs/notes/bugs.md`.
+The design doc is `docs/ARCHITECTURE.md`. The UX spec and DOM contract (ids, `data-*` attributes, shortcuts) are in `docs/DESIGN.md`. Auth strategy and sign-in setup (providers, keys, prod checklist) are in `docs/AUTH.md`. The bug tracker is `docs/notes/bugs.md`.
 
 **Shared crates (compiled for both targets):**
 - `xtt-doc` is the I/O-free document model. Each element field is an LWW register stamped `(lamport, client_id)`, kept in a fixed `Stamps` table (packed on the wire by `stamps.rs`). `Document::apply` is commutative and idempotent, so replicas converge in any order. Deletion is a tombstone field. Z-order uses fractional-index strings (`zindex::between`), with ties broken by id; `paint_cmp` is the canonical order.

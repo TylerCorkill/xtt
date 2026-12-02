@@ -81,7 +81,8 @@ added access control (the error codes and close codes above). Identity never tra
 Accounts are optional: an anonymous visitor can still create and edit public boards. The code
 is in `crates/server/src/accounts/` and `acl.rs`; the pages are `web/login.html`,
 `web/account.html`, `web/invite.html`, plus the account chip and the share dialog's owner
-section in `web/account.js`.
+section in `web/account.js`. The full strategy and setup guide (env vars, provider
+registration, production checklist) is `docs/AUTH.md`.
 
 * **Sessions** (`session.rs`): the `xtt_session` cookie (`HttpOnly`, `SameSite=Lax`, `Secure`
   on https) holds 32 random bytes; the DB keeps only their sha256. A session lasts 30 days
