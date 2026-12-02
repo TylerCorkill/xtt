@@ -122,7 +122,7 @@
   </div>
 
   <!-- Rectangle variants (outside #toolbar, which scrolls and would clip it; JS positions it) -->
-  <div id="rect-menu" class="menu island tool-menu" role="menu" aria-label="Rectangle shapes" aria-orientation="horizontal" hidden>
+  <div id="rect-menu" class="menu island tool-menu" role="menu" aria-label="Rectangle shapes" hidden>
     <button type="button" class="tool" role="menuitemradio" aria-checked="true" data-tool="rectangle" aria-label="Rectangle" title="Rectangle — R"><svg class="icon"><use href="#i-rectangle"/></svg></button>
     <button type="button" class="tool" role="menuitemradio" aria-checked="false" data-tool="rounded-rectangle" aria-label="Rounded rectangle" title="Rounded rectangle — R R"><svg class="icon"><use href="#i-rounded-rectangle"/></svg></button>
   </div>
@@ -663,9 +663,9 @@
     });
     menu.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' || e.key === 'Tab') { setOpen(false); if (e.key === 'Escape') { btn.focus(); e.preventDefault(); } e.stopPropagation(); return; }
-      if (['ArrowRight', 'ArrowLeft', 'Home', 'End'].indexOf(e.key) < 0) { e.stopPropagation(); return; }
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].indexOf(e.key) < 0) { e.stopPropagation(); return; }
       var bs = items(), i = bs.indexOf(document.activeElement);
-      var n = e.key === 'Home' ? 0 : e.key === 'End' ? bs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + bs.length) % bs.length;
+      var n = e.key === 'Home' ? 0 : e.key === 'End' ? bs.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + bs.length) % bs.length;
       bs[n].focus(); e.preventDefault(); e.stopPropagation();
     });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !menu.hidden) setOpen(false); });

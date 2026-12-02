@@ -181,8 +181,8 @@ body[data-boot="loading"] #board, body:not([data-boot]) #board {
 }
 #toolbar::-webkit-scrollbar { display: none; }
 #toolbar .sep { flex: none; width: 1px; height: 22px; margin: 0 4px; background: var(--border); }
-/* Rectangle variants: a row of tool buttons under the shared rectangle tool. */
-.menu.tool-menu { min-width: 0; flex-direction: row; gap: 2px; padding: 4px; }
+/* Rectangle variants: a column of tool buttons under the shared rectangle tool. */
+.menu.tool-menu { min-width: 0; flex-direction: column; gap: 2px; padding: 4px; }
 .tool-menu .tool[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); }
 .tool-menu .tool[aria-checked="true"] .icon { stroke-width: 2; }
 .tool-menu .tool:focus-visible { outline-offset: -2px; }
