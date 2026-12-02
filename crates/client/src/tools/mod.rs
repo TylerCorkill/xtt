@@ -296,7 +296,8 @@ impl Style {
 }
 
 pub const STICKY_SIZE: f32 = 200.0;
-pub const STICKY_FILL: Color = Color([255, 224, 102, 255]);
+/// Default sticky color (yellow-300, the first sticky swatch).
+pub const STICKY_FILL: Color = crate::render::tokens::STICKY_PALETTE[0].1;
 /// Fill of new rectangles, ellipses and diamonds (translucent grey, design system `--fill-default`).
 pub const DEFAULT_FILL: Color = crate::render::style::DEFAULT_FILL;
 /// Default size for click-without-drag shapes (DESIGN.md §3).

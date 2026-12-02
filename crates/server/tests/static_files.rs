@@ -7,6 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const HASH: &str = "0123456789abcdef";
+const CSS_HASH: &str = "00112233445566ff";
 
 /// A web dir shaped like `scripts/dist-web.sh` output.
 fn web_dir() -> tempfile::TempDir {
@@ -27,6 +28,10 @@ fn web_dir() -> tempfile::TempDir {
     }
     std::fs::write(p.join("login.html.br"), "BR-LOGIN").unwrap();
     std::fs::write(pkg.join("xtt_client_bg.wasm"), "\0asm").unwrap();
+    // A fingerprinted page asset: dist-web.sh gives each its own hash directory.
+    let css = p.join("pkg").join(CSS_HASH);
+    std::fs::create_dir_all(&css).unwrap();
+    std::fs::write(css.join("style.css"), "body{}").unwrap();
     std::fs::write(pkg.join("xtt_client_bg.wasm.br"), "BR-WASM").unwrap();
     dir
 }
@@ -135,8 +140,13 @@ async fn hashed_pkg_is_immutable_everything_else_revalidates() {
     let srv = start(web.path(), &db).await;
     let immutable = Some("public, max-age=31536000, immutable");
 
-    let r = get(&srv, &format!("/pkg/{HASH}/xtt_client_bg.wasm"), None).await;
-    assert_eq!((r.status, r.header("cache-control")), (200, immutable));
+    for path in [
+        format!("/pkg/{HASH}/xtt_client_bg.wasm"),
+        format!("/pkg/{CSS_HASH}/style.css"),
+    ] {
+        let r = get(&srv, &path, None).await;
+        assert_eq!((r.status, r.header("cache-control")), (200, immutable), "{path}");
+    }
 
     for path in ["/", "/b/board1", "/index.html", "/style.css", "/unknown/route"] {
         let r = get(&srv, path, None).await;

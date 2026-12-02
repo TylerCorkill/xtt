@@ -26,14 +26,9 @@ pub fn css_rgba(c: [u8; 4]) -> String {
     format!("rgba({r},{g},{b},{:.3})", a as f32 / 255.0)
 }
 
-/// Text colour on a peer colour (DESIGN.md §9.1).
+/// Text colour on a peer colour (DESIGN.md §9.1), picked in OKLab (`render::style::ink_for`).
 pub fn ink_for(c: [u8; 4]) -> [u8; 4] {
-    let lin = |v: u8| {
-        let v = v as f32 / 255.0;
-        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    let l = 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
-    if l > 0.207 { [30, 30, 30, 255] } else { [255, 255, 255, 255] }
+    crate::render::style::ink_for(Color(c)).0
 }
 
 /// 1–2 letter initials for avatars.
@@ -225,10 +220,11 @@ mod tests {
 
     #[test]
     fn ink_matches_palette() {
-        assert_eq!(ink_for([224, 49, 49, 255]), [255, 255, 255, 255]);
-        assert_eq!(ink_for([250, 176, 5, 255]), [30, 30, 30, 255]);
-        assert_eq!(ink_for([77, 171, 247, 255]), [30, 30, 30, 255]);
-        assert_eq!(ink_for([141, 90, 43, 255]), [255, 255, 255, 255]);
+        use crate::render::style::{LIGHT_INK, PALE_INK};
+        assert_eq!(ink_for([224, 49, 49, 255]), PALE_INK.0);
+        assert_eq!(ink_for([250, 176, 5, 255]), LIGHT_INK.0);
+        assert_eq!(ink_for([77, 171, 247, 255]), LIGHT_INK.0);
+        assert_eq!(ink_for([141, 90, 43, 255]), PALE_INK.0);
     }
 
     #[test]
