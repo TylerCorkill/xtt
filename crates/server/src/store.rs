@@ -106,7 +106,26 @@ const SCHEMA: &[&str] = &[
         revoked INTEGER NOT NULL DEFAULT 0
     )",
     "CREATE INDEX IF NOT EXISTS board_invites_board ON board_invites(board_id)",
+    // Thumbnails (see `thumbnail.rs`), for owned boards only. `seq` is the board seq the
+    // SVG was drawn at; NULL `svg` means the board was empty then.
+    "CREATE TABLE IF NOT EXISTS board_thumbnails (
+        board_id TEXT PRIMARY KEY REFERENCES boards(board_id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        svg BLOB NULL,
+        updated_at INTEGER NOT NULL
+    )",
 ];
+
+/// Columns added to `boards` after it first shipped: (name, `ALTER TABLE` to add it).
+/// `title` is the owner's name for the board (NULL: untitled); `edited_at` is when an op
+/// was last committed (NULL: never edited since this column existed).
+const BOARDS_COLUMNS: &[(&str, &str)] = &[
+    ("title", "ALTER TABLE boards ADD COLUMN title TEXT NULL"),
+    ("edited_at", "ALTER TABLE boards ADD COLUMN edited_at INTEGER NULL"),
+];
+
+/// Created after `BOARDS_COLUMNS` exist.
+const BOARDS_INDEXES: &[&str] = &["CREATE INDEX IF NOT EXISTS boards_owner_edited ON boards(owner_id, edited_at)"];
 
 /// Databases created before snapshot formats existed lack the column; their rows are format 1.
 const ADD_FORMAT: &str = "ALTER TABLE snapshots ADD COLUMN format INTEGER NOT NULL DEFAULT 1";
@@ -163,6 +182,8 @@ enum SnapCmd {
         bytes: Vec<u8>,
         /// Delete ops with seq ≤ this (retention window).
         prune_through: Option<u64>,
+        /// The board's thumbnail at `seq`, for an owned board (`Some(None)`: it's empty).
+        thumbnail: Option<Option<String>>,
     },
     Flush(oneshot::Sender<()>),
 }
@@ -210,6 +231,22 @@ impl Store {
                 .await
                 .context("add snapshots.format")?;
         }
+        for (col, alter) in BOARDS_COLUMNS {
+            let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('boards') WHERE name = ?")
+                .bind(col)
+                .fetch_one(&pool)
+                .await
+                .context("inspect schema")?;
+            if has == 0 {
+                sqlx::query(*alter)
+                    .execute(&pool)
+                    .await
+                    .with_context(|| format!("add boards.{col}"))?;
+            }
+        }
+        for stmt in BOARDS_INDEXES {
+            sqlx::query(*stmt).execute(&pool).await.context("create schema")?;
+        }
         let (ops_tx, ops_rx) = mpsc::channel(OP_QUEUE);
         let (snap_tx, snap_rx) = mpsc::channel(SNAP_QUEUE);
         let tasks = vec![
@@ -249,13 +286,22 @@ impl Store {
         }
     }
 
-    /// Queue a snapshot from a blocking (non-async) thread.
-    pub fn snapshot_blocking(&self, board: Arc<str>, seq: u64, bytes: Vec<u8>, prune_through: Option<u64>) {
+    /// Queue a snapshot (and, for an owned board, its thumbnail) from a blocking
+    /// (non-async) thread.
+    pub fn snapshot_blocking(
+        &self,
+        board: Arc<str>,
+        seq: u64,
+        bytes: Vec<u8>,
+        prune_through: Option<u64>,
+        thumbnail: Option<Option<String>>,
+    ) {
         let cmd = SnapCmd::Write {
             board,
             seq,
             bytes,
             prune_through,
+            thumbnail,
         };
         if self.snap_tx.blocking_send(cmd).is_err() {
             tracing::error!("snapshot writer gone; snapshot dropped");
@@ -322,11 +368,31 @@ impl Store {
             "DELETE FROM snapshots WHERE board_id = ?",
             "DELETE FROM board_invites WHERE board_id = ?",
             "DELETE FROM board_members WHERE board_id = ?",
+            "DELETE FROM board_thumbnails WHERE board_id = ?",
             "DELETE FROM boards WHERE board_id = ?",
         ] {
             sqlx::query(stmt).bind(board).execute(&mut *tx).await?;
         }
         tx.commit().await
+    }
+
+    /// The stored thumbnail: `(seq, svg)`, where a None svg means the board was empty at
+    /// `seq`. None if none was stored.
+    pub async fn thumbnail(&self, board: &str) -> sqlx::Result<Option<(u64, Option<String>)>> {
+        let row = sqlx::query("SELECT seq, svg FROM board_thumbnails WHERE board_id = ?")
+            .bind(board)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else { return Ok(None) };
+        let seq: i64 = row.try_get(0)?;
+        let svg: Option<Vec<u8>> = row.try_get(1)?;
+        Ok(Some((seq as u64, svg.map(|b| String::from_utf8_lossy(&b).into_owned()))))
+    }
+
+    /// Store a thumbnail drawn at `seq` unless a newer one is stored. Owned boards only:
+    /// a no-op for a board with no `boards` row.
+    pub async fn put_thumbnail(&self, board: &str, seq: u64, svg: Option<&str>) -> sqlx::Result<()> {
+        put_thumbnail(&self.pool, board, seq, svg).await
     }
 
     /// Read a board's ACL, latest snapshot and retained ops (undecoded).
@@ -496,7 +562,38 @@ async fn commit_ops(pool: &SqlitePool, writes: &[AppendRow]) -> sqlx::Result<()>
             .execute(&mut *tx)
             .await?;
     }
+    // Last edited, for the boards list (unowned boards have no row: a no-op).
+    let now = crate::accounts::session::now_secs();
+    let mut seen: Vec<&str> = Vec::new();
+    for (board, ..) in writes {
+        if seen.contains(&&**board) {
+            continue;
+        }
+        seen.push(board);
+        sqlx::query("UPDATE boards SET edited_at = ? WHERE board_id = ?")
+            .bind(now)
+            .bind(&**board)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await
+}
+
+async fn put_thumbnail(pool: &SqlitePool, board: &str, seq: u64, svg: Option<&str>) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO board_thumbnails (board_id, seq, svg, updated_at)
+         SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM boards WHERE board_id = ?1)
+         ON CONFLICT (board_id) DO UPDATE SET seq = excluded.seq, svg = excluded.svg,
+             updated_at = excluded.updated_at
+           WHERE excluded.seq >= board_thumbnails.seq",
+    )
+    .bind(board)
+    .bind(seq as i64)
+    .bind(svg.map(str::as_bytes))
+    .bind(crate::accounts::session::now_secs())
+    .execute(pool)
+    .await
+    .map(|_| ())
 }
 
 async fn snapshot_writer(pool: SqlitePool, mut rx: mpsc::Receiver<SnapCmd>) {
@@ -510,7 +607,14 @@ async fn snapshot_writer(pool: SqlitePool, mut rx: mpsc::Receiver<SnapCmd>) {
                 seq,
                 bytes,
                 prune_through,
+                thumbnail,
             } => {
+                if let Some(svg) = &thumbnail {
+                    with_retry("sqlite thumbnail write", || async {
+                        put_thumbnail(&pool, &board, seq, svg.as_deref()).await
+                    })
+                    .await;
+                }
                 let wrote = with_retry("sqlite snapshot write", || async {
                     let mut tx = pool.begin().await?;
                     sqlx::query(
@@ -601,7 +705,7 @@ mod tests {
         // board actor does).
         let s2 = store.clone();
         let bytes = postcard::to_allocvec(&got).unwrap();
-        tokio::task::spawn_blocking(move || s2.snapshot_blocking("b".into(), 5, bytes, None))
+        tokio::task::spawn_blocking(move || s2.snapshot_blocking("b".into(), 5, bytes, None, None))
             .await
             .unwrap();
         store.flush().await;

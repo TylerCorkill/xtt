@@ -1,5 +1,5 @@
-/* Shared helpers for the account pages (login.html, account.html) and the board page's
- * account chip (account.js). Plain JS over the JSON API in crates/server/src/accounts/;
+/* Shared helpers for the account pages (login.html, account.html, boards.html) and the
+ * board page's account chip (account.js). Plain JS over the JSON API in crates/server/src/accounts/;
  * nothing here touches canvas state. Exposes window.xttAuth. */
 (function () {
   'use strict';
@@ -24,11 +24,11 @@
   var LABELS = { github: 'GitHub', google: 'Google', apple: 'Apple', dev: 'Dev sign-in' };
   function providerLabel(p) { return LABELS[p] || p; }
 
-  /* Mirrors the server's `oauth::safe_next`: a board, an invite or the account page;
-   * anything else (or anything that could leave the site) is "/". */
+  /* Mirrors the server's `oauth::safe_next`: a board, an invite, the account page or the
+   * boards page; anything else (or anything that could leave the site) is "/". */
   function safeNext(n) {
     if (!n) return '/';
-    if (n === '/account') return n;
+    if (n === '/account' || n === '/boards') return n;
     if (!/^\/[bi]\/./.test(n) || n.length > 512) return '/';
     if (!/^[\x21-\x7e]+$/.test(n) || n.indexOf('\\') >= 0 || n.indexOf('//') >= 0) return '/';
     if (n.split(/[/?#]/).indexOf('..') >= 0) return '/';
@@ -61,6 +61,43 @@
     return new Date(secs * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
   }
 
+  /* ---- Boards (boards.js, account-page.js) ---- */
+  function boardTitle(b) { return (b && b.title) || 'Untitled board'; }
+  function visLabel(v) { return v === 'private' ? 'Private' : 'Anyone with the link'; }
+  function roleLabel(r) { return r === 'owner' ? 'Owner' : 'Member'; }
+
+  function sameDay(a, b) {
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  }
+
+  /* Short "last edited": "Just now", "12 min ago", "2 h ago", "Yesterday", "3 days ago",
+   * "Nov 24" (or "Nov 24, 2025" in another year). */
+  function fmtAgo(secs, now) {
+    now = now || Date.now();
+    var d = new Date(secs * 1000), n = new Date(now);
+    var s = Math.max(0, Math.round((now - d.getTime()) / 1000));
+    if (s < 60) return 'Just now';
+    if (s < 3600) return Math.floor(s / 60) + ' min ago';
+    if (sameDay(d, n)) return Math.floor(s / 3600) + ' h ago';
+    var y = new Date(n); y.setDate(n.getDate() - 1);
+    if (sameDay(d, y)) return 'Yesterday';
+    var days = Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+    if (days < 7) return days + ' days ago';
+    var o = { month: 'short', day: 'numeric' };
+    if (d.getFullYear() !== n.getFullYear()) o.year = 'numeric';
+    return d.toLocaleDateString(undefined, o);
+  }
+
+  /* Long "last edited": "Today, 9:41 AM", "Yesterday, 4:12 PM", "Nov 28, 2026". */
+  function fmtWhen(secs, now) {
+    var d = new Date(secs * 1000), n = new Date(now || Date.now());
+    var time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    if (sameDay(d, n)) return 'Today, ' + time;
+    var y = new Date(n); y.setDate(n.getDate() - 1);
+    if (sameDay(d, y)) return 'Yesterday, ' + time;
+    return fmtDate(secs);
+  }
+
   /* `#error=<code>` → code, removing it from the address bar so a reload doesn't repeat it. */
   function takeHashError() {
     var m = /^#error=([a-z_]+)$/.exec(location.hash);
@@ -80,6 +117,11 @@
     errorText: errorText,
     initials: initials,
     fmtDate: fmtDate,
+    fmtAgo: fmtAgo,
+    fmtWhen: fmtWhen,
+    boardTitle: boardTitle,
+    visLabel: visLabel,
+    roleLabel: roleLabel,
     takeHashError: takeHashError,
     signOut: signOut
   };

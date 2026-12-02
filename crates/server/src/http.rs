@@ -48,6 +48,8 @@ pub fn router(state: AppState) -> Router {
         // Sign-in (providers, the `#2fa` code step) and account settings.
         .route_service("/login", page("login.html"))
         .route_service("/account", page("account.html"))
+        // My boards (signed out → /login?next=/boards, client side).
+        .route_service("/boards", page("boards.html"))
         .nest_service("/pkg", pkg)
         .fallback_service(files)
         .layer(middleware::from_fn(cache_control));

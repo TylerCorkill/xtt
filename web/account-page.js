@@ -1,5 +1,6 @@
 /* /account: linked sign-in methods (link with intent=link, unlink), TOTP enrolment with
- * recovery codes shown once, disabling TOTP, and My boards. */
+ * recovery codes shown once, disabling TOTP, and a preview of the 3 most recently edited
+ * boards (the full list is /boards). Sign-out is the header's account chip (account.js). */
 (function () {
   'use strict';
   var A = window.xttAuth;
@@ -186,18 +187,38 @@
     }, function () { b.disabled = false; failed(null, $('totp-error')); });
   });
 
-  /* ---- My boards ---- */
+  /* ---- My boards (preview) ---- */
   function renderBoards(boards) {
     var list = $('account-boards');
     list.textContent = '';
     boards.forEach(function (b) {
-      var vis = b.visibility === 'private' ? 'Private' : 'Anyone with the link';
-      var sub = b.role === 'owner'
-        ? 'Owner · ' + vis + ' · created ' + A.fmtDate(b.since)
-        : 'Member · owned by ' + b.owner.display_name + ' · joined ' + A.fmtDate(b.since);
-      var li = item(b.id, sub, null, '/b/' + encodeURIComponent(b.id));
+      var li = document.createElement('li');
+      li.className = 'recent-board';
       li.dataset.boardId = b.id;
       li.dataset.role = b.role;
+      var url = '/b/' + encodeURIComponent(b.id);
+      var thumb = document.createElement('span');
+      thumb.className = 'board-thumb board-thumb--small';
+      thumb.innerHTML = '<span class="board-thumb-none"><svg viewBox="0 0 32 32" aria-hidden="true"><use href="#i-squiggle"/></svg></span>';
+      var img = new Image();
+      img.alt = '';
+      img.addEventListener('load', function () { thumb.dataset.thumb = 'ready'; });
+      img.addEventListener('error', function () { img.remove(); });
+      img.src = '/api/boards/' + encodeURIComponent(b.id) + '/thumbnail?v=' + b.edited_at;
+      thumb.appendChild(img);
+      li.appendChild(thumb);
+      var text = document.createElement('span');
+      text.className = 'recent-board-text';
+      var a = document.createElement('a');
+      a.className = 'recent-board-title';
+      a.href = url;
+      a.textContent = A.boardTitle(b);
+      text.appendChild(a);
+      var sub = document.createElement('span');
+      sub.className = 'recent-board-sub';
+      sub.textContent = A.visLabel(b.visibility) + ' · ' + A.roleLabel(b.role) + ' · ' + A.fmtAgo(b.edited_at);
+      text.appendChild(sub);
+      li.appendChild(text);
       list.appendChild(li);
     });
     $('account-boards-empty').hidden = boards.length > 0;
@@ -205,7 +226,7 @@
 
   /* ---- Load ---- */
   function load() {
-    return Promise.all([A.api('GET', '/api/me'), A.api('GET', '/api/boards')]).then(function (r) {
+    return Promise.all([A.api('GET', '/api/me'), A.api('GET', '/api/boards?limit=3')]).then(function (r) {
       var meRes = r[0], boardsRes = r[1];
       if (meRes.status === 401) return toLogin();
       if (!meRes.ok) return failed(meRes);
@@ -224,13 +245,12 @@
     }, function () { failed(null); });
   }
 
-  $('account-signout').addEventListener('click', function () {
-    A.signOut().then(function () { location.href = '/login'; });
+  /* My boards moved to /boards (the <head> handles a full load of /account#boards). */
+  window.addEventListener('hashchange', function () {
+    if (location.hash === '#boards') location.replace('/boards');
   });
 
   var err = A.takeHashError();
   if (err) showError($('account-error'), A.errorText(err));
-  load().then(function () {
-    if (location.hash === '#boards') $('boards').scrollIntoView();
-  });
+  load();
 })();

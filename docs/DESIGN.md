@@ -84,7 +84,7 @@ Rust doesn't touch these; none carries `data-action`. State comes from `GET /api
 | `#account[data-state]` | JS | `unknown` (before the fetch) \| `signed-out` \| `signed-in`. |
 | `a#account-signin` | JS `hidden`, `href` | "Sign in", shown when signed out. `href` is `/login?next=/b/<id>`, so sign-in returns to the board. |
 | `button#account-btn` | JS `hidden`, `aria-expanded` | Avatar with the account's initials (`#account-initials`), shown when signed in. Opens `#account-menu` (`aria-haspopup="menu"`). Dark ink fill, so it reads differently from the presence `#self-avatar`. |
-| `#account-menu` | JS `hidden` | `role="menu"` under the chip: `#account-name`, `#account-email`, then items `[data-account-item="boards"]` (→ `/account#boards`), `[data-account-item="account"]` (→ `/account`), `[data-account-item="sign-out"]` (POST `/auth/logout`, then reload). Closes on Escape, outside pointerdown, Tab; arrows/Home/End move focus, and keys are stopped before the canvas shortcuts. |
+| `#account-menu` | JS `hidden` | `role="menu"` under the chip: `#account-name`, `#account-email`, then items `[data-account-item="boards"]` (→ `/boards`), `[data-account-item="account"]` (→ `/account`), `[data-account-item="sign-out"]` (POST `/auth/logout`, then reload). Closes on Escape, outside pointerdown, Tab; arrows/Home/End move focus, and keys are stopped before the canvas shortcuts. |
 
 ### Name (localStorage)
 | item | dir | meaning |
@@ -145,14 +145,31 @@ Standalone documents (`body.page`, normal scrolling), sharing `web/auth.js` (`wi
 | `#login-2fa` | At `#2fa`, or whenever the session is `mfa_pending`. `#login-2fa-form` / `#login-2fa-code` take a 6-digit TOTP code or a recovery code; `#login-2fa-error`; `#login-2fa-cancel` signs out and goes back to the providers. Too many wrong codes return to the providers with an error. |
 | `#login-done` | Already signed in and no `next`: name, Continue, Account settings, Sign out. With a `next`, the page goes straight there. |
 
-**`/account`** (`web/account.html`, `web/account-page.js`). Signed out → `/login?next=/account`.
-`body[data-loading]` until `/api/me` answers. `#error=<code>` (a failed link) shows in `#account-error`.
+**`/boards`** (`web/boards.html`, `web/boards.js`). Signed out → `/login?next=/boards`. The
+same `.site-head` as `/account`: brand (→ `/`, a new board), `.site-nav` Boards / Account
+(hidden under 640px, where the account chip's menu has both) and the account chip
+(`web/account.js`). The page, filter and search are in the query string (`?page=&filter=&q=`).
 | selector | meaning |
 |---|---|
-| `#boards` / `#account-boards` | My boards: `li[data-board-id][data-role="owner"\|"member"]`, linking to `/b/<id>`, with visibility or owner and date. `#account-boards-empty` when none. `/account#boards` scrolls here. |
+| `body[data-status]` | `loading` (skeleton `#boards-loading`) \| `ready` \| `empty` (`#boards-empty`; with a search or filter it offers `#boards-empty-clear`) \| `error` (`#boards-error`, `#boards-retry`). |
+| `body[data-view]` | `grid` (`#boards-grid`) \| `list` (`#boards-list` table). Picked with `#boards-view [role=radio][data-view]`, kept in `localStorage` `xtt:boards-view`. |
+| `#boards-search` | Title or id substring, debounced 250 ms; back to page 1. |
+| `#boards-filter [role=radio][data-filter]` | `all` \| `owned` \| `shared`. |
+| `#boards-grid li.board-card` / `#boards-rows tr.board-row` | `[data-board-id][data-role="owner"\|"member"]`: thumbnail (`.board-thumb`, `[data-thumb="ready"]` once the SVG loaded, else "No preview yet"), title ("Untitled board" when none), access, role, last edited, and `button.board-more` (`aria-expanded`). |
+| `#board-menu` | One `role="menu"` placed under the ⋯ that opened it: `[data-board-action]` `open-tab`, `rename`, `share`, `copy-link`, `delete`; owner-only items `[data-owner-only]`, else the `[data-member-only]` note. Escape / outside pointerdown / Tab close it; arrows move. |
+| `#rename-dialog` | `#rename-input` (≤ 120 chars; empty = untitled) → PATCH `{title}`. |
+| `#boards-share-dialog` | `#share-url` + `#share-copy`, `#share-access [data-visibility]` → PATCH `{visibility}`, member and invite counts, and `#share-manage` → `/b/<id>#share` (the board's own share dialog, which `#share` opens). |
+| `#delete-dialog` | `#delete-confirm` → DELETE `/api/boards/<id>`, then reload the page. |
+| `#boards-pager` | Shown past 12 boards: `#boards-range` ("1–12 of 31 boards"), `#boards-prev`, `#boards-pages` (`button[aria-current="page"]`, gaps as …), `#boards-page-of` on phones, `#boards-next`. |
+
+**`/account`** (`web/account.html`, `web/account-page.js`). Signed out → `/login?next=/account`.
+`body[data-loading]` until `/api/me` answers. `#error=<code>` (a failed link) shows in `#account-error`.
+`/account#boards` redirects to `/boards`. Signing out is the account chip's menu.
+| selector | meaning |
+|---|---|
+| `#recent-boards` / `#account-boards` | The 3 most recently edited boards (`GET /api/boards?limit=3`): `li[data-board-id][data-role]` with thumbnail, title and "access · role · edited". `#account-all-boards` → `/boards`. `#account-boards-empty` when none. |
 | `#account-providers` | `li[data-provider]` for every enabled or linked provider: `a[data-link]` (`/auth/<p>/start?intent=link&next=/account`) or `button[data-unlink]` (DELETE `/api/me/identities/<p>`, disabled for the last one). |
 | `#two-factor` | One of `#totp-off` (`#totp-setup`), `#totp-enroll` (`#totp-qr` SVG, `#totp-secret`, `#totp-uri` otpauth link, `#totp-enable-form`), `#totp-codes` (`#totp-codes-list`, shown once, with Copy / Download / `#totp-codes-done`), `#totp-on` (`#totp-disable-form`, a code or recovery code). `#totp-badge` "On"; errors in `#totp-error`. |
-| `#account-signout` | POST `/auth/logout`, then `/login`. |
 
 **`/i/{token}`** (`web/invite.html`): signed out → `/login?next=/i/{token}`; signed in →
 `#invite-join` POSTs `/api/invites/{token}/accept`, then opens the board.

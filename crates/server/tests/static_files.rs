@@ -19,7 +19,7 @@ fn web_dir() -> tempfile::TempDir {
     std::fs::write(p.join("index.html.br"), "BR-INDEX").unwrap();
     std::fs::write(p.join("index.html.gz"), "GZ-INDEX").unwrap();
     std::fs::write(p.join("style.css"), "body{}").unwrap();
-    for page in ["login", "account", "invite"] {
+    for page in ["login", "account", "boards", "invite"] {
         std::fs::write(
             p.join(format!("{page}.html")),
             format!("<html>{page}</html>"),
@@ -122,6 +122,7 @@ async fn account_pages_have_their_own_routes() {
         ("/login", "<html>login</html>"),
         ("/login?next=/b/x", "<html>login</html>"),
         ("/account", "<html>account</html>"),
+        ("/boards", "<html>boards</html>"),
         ("/i/sometoken", "<html>invite</html>"),
     ] {
         let r = get(&srv, path, None).await;
