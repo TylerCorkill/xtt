@@ -132,8 +132,15 @@ make e2e    # Playwright, 2+ browser contexts
 ```
 
 Static delivery: the Docker image serves the `make dist` layout. `index.html` imports the client
-from `/pkg/<content hash>/`, which the server marks `Cache-Control: public, max-age=31536000,
-immutable`; every other static response is `no-cache` (revalidated with `Last-Modified`), so a
-deploy shows up on the next load and a repeat visit downloads no wasm. `ServeDir`/`ServeFile`
+from `/pkg/<content hash>/`, and every page asset the HTML pages reference (`style.css`,
+`auth.js`, `account.js`, `login.js`, `account-page.js`, `favicon.svg`) is moved to
+`/pkg/<its own content hash>/<name>` with the references rewritten. The server marks
+`/pkg/<hash>/…` `Cache-Control: public, max-age=31536000, immutable`; every other static
+response (in practice the HTML pages) is `no-cache` (revalidated with `Last-Modified`). So a
+deploy shows up on the next load, a repeat visit costs one conditional request per page and
+downloads nothing else, and changing one file busts only that file. `dist-web.sh` fails the
+build if a page still references a root `.css`/`.js`/`.svg` it did not fingerprint.
+A tab left open across a deploy keeps running its old client; if the wire format changed
+(`PROTOCOL_VERSION`), the server's `VersionMismatch` tells it to reload. `ServeDir`/`ServeFile`
 pick the prebuilt `.br`/`.gz` sibling by `Accept-Encoding`, so the server never compresses at
 request time. A plain `web/` (from `make dev`) has no hash or siblings and is served as is.
