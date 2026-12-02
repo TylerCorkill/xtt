@@ -314,6 +314,20 @@ mod tests {
     use super::*;
     use xtt_doc::{ElementKind, Transform};
 
+    /// The shaders only compile inside a device (wasm, or the GPU bench), so parse and
+    /// validate them here to catch WGSL mistakes in plain `cargo test`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn shaders_validate() {
+        use wgpu::naga;
+        for (name, src) in [("shape.wgsl", include_str!("shaders/shape.wgsl")), ("path.wgsl", include_str!("shaders/path.wgsl"))] {
+            let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+    }
+
     #[test]
     fn content_bounds_unions_and_pads() {
         let mut a = Element::new(ElementId::new(), ElementKind::Rectangle);

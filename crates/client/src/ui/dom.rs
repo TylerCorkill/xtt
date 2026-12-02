@@ -93,6 +93,8 @@ pub fn toast(msg: &str, kind: &str) {
 /// Everything the DOM reflects, gathered by the app each frame.
 pub struct View<'a> {
     pub tool: Tool,
+    /// Rectangle variant the shared toolbar button shows (`Tools::rect_variant`).
+    pub rect_variant: Tool,
     pub tool_lock: bool,
     pub style: Style,
     pub mixed: Mixed,
@@ -178,12 +180,16 @@ pub struct Ui {
     pub canvas: HtmlCanvasElement,
     pub text_editor: Option<HtmlTextAreaElement>,
     tool_buttons: Vec<(Element, Tool)>,
+    /// The toolbar button shared by the rectangle variants (`data-tool-group="rect"`).
+    rect_button: Option<Element>,
+    /// `#rect-menu` items, one per variant.
+    rect_items: Vec<(Element, Tool)>,
     swatches: Vec<Swatch>,
     groups: Vec<(Element, String)>,
     opacity: Option<HtmlInputElement>,
     el: HashMap<&'static str, Element>,
     // diff caches
-    last_tool: Option<Tool>,
+    last_tool: Option<(Tool, Tool)>,
     last_style: Option<(Style, Mixed, bool, Vec<ElementKind>, bool)>,
     last_cursor: Option<Option<&'static str>>,
     reflected: Reflected,
@@ -198,7 +204,15 @@ impl Ui {
     pub fn new(canvas: HtmlCanvasElement) -> Self {
         let doc = document();
         let body = doc.body().expect("body");
-        let tool_buttons = query_all(&doc, "#toolbar [data-tool]")
+        let tool_buttons = query_all(&doc, "#toolbar [data-tool]:not([data-tool-group])")
+            .into_iter()
+            .filter_map(|e| {
+                let t = Tool::from_name(&e.get_attribute("data-tool")?)?;
+                Some((e, t))
+            })
+            .collect();
+        let rect_button = query_all(&doc, "#toolbar [data-tool-group=\"rect\"]").into_iter().next();
+        let rect_items = query_all(&doc, "#rect-menu [data-tool]")
             .into_iter()
             .filter_map(|e| {
                 let t = Tool::from_name(&e.get_attribute("data-tool")?)?;
@@ -239,6 +253,8 @@ impl Ui {
             body,
             canvas,
             tool_buttons,
+            rect_button,
+            rect_items,
             swatches,
             groups,
             el,
@@ -356,12 +372,24 @@ impl Ui {
 
     /// Reflect app state into the DOM (diffed).
     pub fn sync(&mut self, v: &View) {
-        if self.last_tool != Some(v.tool) {
+        if self.last_tool != Some((v.tool, v.rect_variant)) {
             for (b, t) in &self.tool_buttons {
                 set_attr(b, "aria-pressed", if *t == v.tool { "true" } else { "false" });
             }
+            if let Some(b) = &self.rect_button {
+                let label = tool_label(v.rect_variant);
+                set_attr(b, "data-tool", v.rect_variant.name());
+                set_attr(b, "aria-label", label);
+                set_attr(b, "aria-pressed", if v.tool.is_rect() { "true" } else { "false" });
+                if let Ok(Some(u)) = b.query_selector("use") {
+                    set_attr(&u, "href", &format!("#i-{}", v.rect_variant.name()));
+                }
+            }
+            for (b, t) in &self.rect_items {
+                set_attr(b, "aria-checked", if *t == v.rect_variant { "true" } else { "false" });
+            }
             set_attr(&self.body, "data-tool", v.tool.name());
-            self.last_tool = Some(v.tool);
+            self.last_tool = Some((v.tool, v.rect_variant));
         }
         let tf = |b: bool| if b { "true" } else { "false" };
         let (r, el) = (&mut self.reflected, &self.el);

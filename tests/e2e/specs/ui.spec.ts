@@ -23,6 +23,54 @@ test.describe('shortcuts, a11y, backend', () => {
     }
   });
 
+  test('2 cycles the rectangle variants on one toolbar button; hovering it shows a menu', async ({ alice, board }) => {
+    await openBoard(alice, board);
+    await alice.locator('#board').focus();
+    const rect = alice.locator('#toolbar [data-tool-group="rect"]');
+    const expectTool = async (tool: string) => {
+      await expect(rect).toHaveAttribute('data-tool', tool);
+      await expect(rect).toHaveAttribute('aria-pressed', 'true');
+      await expect(alice.locator('body')).toHaveAttribute('data-tool', tool);
+      await expect(alice.locator('#toolbar button[data-tool][aria-pressed="true"]')).toHaveCount(1);
+    };
+    await alice.keyboard.press('2');
+    await expectTool('rectangle');
+    await alice.keyboard.press('2');
+    await expectTool('rounded-rectangle');
+    await expect(rect).toHaveAttribute('aria-label', 'Rounded rectangle');
+    await expect(rect.locator('use')).toHaveAttribute('href', '#i-rounded-rectangle');
+    await alice.keyboard.press('2');
+    await expectTool('rectangle');
+    // The button remembers the last variant while another tool is active.
+    await alice.keyboard.press('2');
+    await alice.keyboard.press('v');
+    await expect(rect).toHaveAttribute('aria-pressed', 'false');
+    await expect(rect).toHaveAttribute('data-tool', 'rounded-rectangle');
+    await alice.keyboard.press('r');
+    await expectTool('rounded-rectangle');
+
+    // Hover menu: lists both, marks the current one, picks and closes.
+    const menu = alice.locator('#rect-menu');
+    await expect(alice.locator('#rect-menu-btn')).toHaveCount(0); // no separate caret
+    await rect.hover();
+    await expect(menu).toBeVisible();
+    await expect(rect).toHaveAttribute('aria-expanded', 'true');
+    await expect(menu.locator('[aria-checked="true"]')).toHaveAttribute('data-tool', 'rounded-rectangle');
+    await menu.locator('[data-tool="rectangle"]').click(); // pointer crosses the gap from the button
+    await expect(menu).toBeHidden();
+    await expectTool('rectangle');
+    // Moving away closes it without changing the tool. Escape closes it too.
+    await rect.hover();
+    await expect(menu).toBeVisible();
+    await alice.mouse.move(640, 600);
+    await expect(menu).toBeHidden();
+    await expect(rect).toHaveAttribute('aria-expanded', 'false');
+    await rect.hover();
+    await expect(menu).toBeVisible();
+    await alice.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+  });
+
   test('shortcuts are ignored while typing text', async ({ alice, board, request }) => {
     await openBoard(alice, board);
     await selectTool(alice, 'text');

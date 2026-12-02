@@ -33,6 +33,28 @@ async fn server_restart_preserves_board() {
 }
 
 #[tokio::test]
+async fn rounded_rectangle_syncs_and_survives_restart_and_snapshot() {
+    // Snapshot after every batch so the restart reads the kind back from a snapshot too.
+    let mut server = TestServer::start_with(&[("XTT_SNAPSHOT_EVERY", "1"), ("XTT_SNAPSHOT_SECS", "0")]).await;
+    let board = unique_board("roundrect");
+    let mut a = Client::join(&server, &board, 1).await;
+    let mut b = Client::join(&server, &board, 2).await;
+    let (id, op) = a.create(ElementKind::RoundedRectangle, 10.0, 20.0);
+    a.send_ops(vec![op]);
+    a.wait_acked().await;
+    b.pump_until("rounded rect", Duration::from_secs(5), |c| c.doc.get(id).is_some()).await;
+    assert_eq!(b.doc.get(id).unwrap().kind, ElementKind::RoundedRectangle);
+    let off = a.disconnect();
+    drop(b);
+    server.restart().await;
+    let a = off.reconnect().await;
+    assert_eq!(a.doc.get(id).map(|e| e.kind), Some(ElementKind::RoundedRectangle));
+    let fresh = Client::join(&server, &board, 3).await;
+    assert_eq!(fresh.doc.get(id).map(|e| e.kind), Some(ElementKind::RoundedRectangle));
+    assert_converged(&server, &board, &[a, fresh]).await;
+}
+
+#[tokio::test]
 async fn many_batches_survive_restart_past_snapshot_threshold() {
     // Small thresholds so a few hundred batches cross snapshot + truncation several times.
     let mut server = TestServer::start_with(&[("XTT_SNAPSHOT_EVERY", "50"), ("XTT_SNAPSHOT_SECS", "0"), ("XTT_RETAIN_OPS", "100")]).await;

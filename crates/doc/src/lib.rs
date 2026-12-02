@@ -74,6 +74,8 @@ impl Color {
     pub const BLACK: Color = Color([30, 30, 30, 255]);
 }
 
+/// Serialized (postcard) by variant index: append new kinds, never reorder, so stored
+/// snapshots and op logs keep decoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ElementKind {
     Rectangle,
@@ -84,6 +86,8 @@ pub enum ElementKind {
     Freehand,
     Text,
     Sticky,
+    /// Rectangle with corners rounded by [`geom::round_rect_radius`].
+    RoundedRectangle,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -612,6 +616,28 @@ fn tie_cmp(a: &Field, el: &Element) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stored snapshots and op logs hold postcard variant indices: a new kind must not
+    /// shift the bytes of an existing one.
+    #[test]
+    fn element_kind_encoding_is_stable() {
+        let kinds = [
+            ElementKind::Rectangle,
+            ElementKind::Ellipse,
+            ElementKind::Diamond,
+            ElementKind::Line,
+            ElementKind::Arrow,
+            ElementKind::Freehand,
+            ElementKind::Text,
+            ElementKind::Sticky,
+            ElementKind::RoundedRectangle,
+        ];
+        for (i, k) in kinds.into_iter().enumerate() {
+            let bytes = postcard::to_allocvec(&k).unwrap();
+            assert_eq!(bytes, vec![i as u8], "{k:?}");
+            assert_eq!(postcard::from_bytes::<ElementKind>(&bytes).unwrap(), k);
+        }
+    }
 
     #[test]
     fn lww_converges_regardless_of_order() {

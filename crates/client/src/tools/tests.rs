@@ -332,6 +332,116 @@ fn arrow_binds_and_follows_shape() {
 }
 
 #[test]
+fn rounded_rect_tool_draws_styles_resizes_and_rotates() {
+    let mut h = H::new();
+    // 2 picks the rectangle; pressing it again switches to the rounded one.
+    for _ in 0..2 {
+        h.ev(InputEvent::KeyDown { key: "2".into(), code: "Digit2".into(), mods: NONE, repeat: false });
+    }
+    assert_eq!(h.tools.tool, Tool::RoundedRectangle);
+    h.drag((100.0, 100.0), (300.0, 200.0), NONE);
+    let ops = h.tools.take_ops();
+    let Some(Op::Create { kind, id, .. }) = ops.iter().find(|o| matches!(o, Op::Create { .. })) else { panic!("create op") };
+    assert_eq!(*kind, ElementKind::RoundedRectangle);
+    let id = *id;
+    assert_eq!(h.tools.tool, Tool::Select);
+    assert_eq!(h.tools.selection, vec![id]);
+    let t = h.t_of(id);
+    assert_eq!((t.x, t.y, t.w, t.h), (100.0, 100.0, 200.0, 100.0));
+
+    // Fill and stroke style, one undo step each.
+    let fill = xtt_doc::Color([0, 200, 0, 255]);
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.set_style(&mut ctx, Field::FillColor(fill));
+        h.tools.set_style(&mut ctx, Field::StrokeStyle(xtt_doc::StrokeStyle::Dashed));
+    }
+    let e = h.store.doc.get(id).unwrap();
+    assert_eq!((e.fill_color, e.stroke_style), (fill, xtt_doc::StrokeStyle::Dashed));
+    h.cmd(Command::Undo);
+    assert_eq!(h.store.doc.get(id).unwrap().stroke_style, xtt_doc::StrokeStyle::Solid);
+    h.cmd(Command::Redo);
+
+    // Selection respects the rounded corner: the box corner is empty space.
+    h.tools.select(vec![]);
+    h.down(102.0, 102.0, NONE);
+    h.up(102.0, 102.0, NONE);
+    assert!(h.tools.selection.is_empty(), "click in the cut-off corner");
+    h.down(200.0, 150.0, NONE);
+    h.up(200.0, 150.0, NONE);
+    assert_eq!(h.tools.selection, vec![id], "filled interior");
+
+    // Resize from the SE handle, then undo.
+    h.drag((300.0, 200.0), (400.0, 250.0), NONE);
+    let t = h.t_of(id);
+    assert!(approx(t.w, 300.0) && approx(t.h, 150.0), "{t:?}");
+    h.cmd(Command::Undo);
+    assert_eq!(h.t_of(id).w, 200.0);
+
+    // Rotate with shift snaps like any shape.
+    h.down(200.0, 100.0 - ROTATE_HANDLE_OFFSET_PX, NONE);
+    h.mv(320.0, 160.0, SHIFT);
+    h.up(320.0, 160.0, SHIFT);
+    let r = h.t_of(id).rotation;
+    let step = std::f32::consts::PI / 12.0;
+    assert!(approx((r / step).round() * step, r) && r > 1.2 && r < 2.0, "{r}");
+    assert_eq!(h.store.doc.get(id).unwrap().kind, ElementKind::RoundedRectangle);
+}
+
+#[test]
+fn rect_key_cycles_variants_and_remembers_the_last() {
+    let mut h = H::new();
+    let press = |h: &mut H| h.cmd(Command::CycleRect);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::Rectangle, "first press: the default variant");
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::RoundedRectangle);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::Rectangle, "wraps around");
+    press(&mut h);
+    // Another tool, then back: R / 2 returns to the last variant, not the first.
+    h.tool(Tool::Ellipse);
+    assert_eq!(h.tools.rect_variant, Tool::RoundedRectangle);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::RoundedRectangle);
+    // Drawing hands back to select; the variant sticks for the next press.
+    h.drag((100.0, 100.0), (200.0, 200.0), NONE);
+    assert_eq!(h.tools.tool, Tool::Select);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::RoundedRectangle);
+    // Picking a variant directly (the dropdown) also updates it.
+    h.tool(Tool::Rectangle);
+    h.tool(Tool::Select);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::Rectangle);
+}
+
+#[test]
+fn arrow_binds_to_rounded_rect_outline() {
+    let mut h = H::new();
+    h.tool(Tool::RoundedRectangle);
+    h.drag((0.0, 0.0), (100.0, 100.0), NONE);
+    let a = h.tools.selection[0];
+    let b = h.rect(300.0, 0.0, 100.0, 100.0);
+    // Straight across: leaves through the flat right edge.
+    h.tool(Tool::Arrow);
+    h.drag((50.0, 50.0), (350.0, 50.0), NONE);
+    let e = h.store.doc.get(h.tools.selection[0]).unwrap().clone();
+    assert_eq!((e.bindings.start, e.bindings.end), (Some(a), Some(b)));
+    assert!(approx(geom::abs_points(&e)[0].x, 100.0 + arrows::BIND_GAP), "{:?}", e.points);
+    // Diagonal into empty space: the start sits BIND_GAP off the rounded corner, not the box corner.
+    h.tool(Tool::Arrow);
+    h.drag((50.0, 50.0), (600.0, 600.0), NONE);
+    let e = h.store.doc.get(h.tools.selection[0]).unwrap().clone();
+    assert_eq!((e.bindings.start, e.bindings.end), (Some(a), None));
+    let s = geom::abs_points(&e)[0];
+    let half = pt(50.0, 50.0);
+    let d = xtt_doc::geom::sd_round_box(pt(s.x - 50.0, s.y - 50.0), half, xtt_doc::geom::round_rect_radius(100.0, 100.0));
+    assert!((d - arrows::BIND_GAP).abs() < 1e-2, "start {s:?} is {d} off the outline");
+    assert!(s.x < 100.0 + arrows::BIND_GAP, "inside the sharp corner: {s:?}");
+}
+
+#[test]
 fn text_tool_commit_and_empty_deletes() {
     let mut h = H::new();
     h.tool(Tool::Text);
@@ -517,7 +627,9 @@ fn keymap_basics() {
     let cmd = Modifiers { ctrl: true, ..NONE };
     assert_eq!(command_for_key("z", "KeyZ", cmd), Some(Command::Undo));
     assert_eq!(command_for_key("Z", "KeyZ", Modifiers { shift: true, ..cmd }), Some(Command::Redo));
-    assert_eq!(command_for_key("r", "KeyR", NONE), Some(Command::SetTool(Tool::Rectangle)));
+    assert_eq!(command_for_key("r", "KeyR", NONE), Some(Command::CycleRect));
+    assert_eq!(command_for_key("2", "Digit2", NONE), Some(Command::CycleRect));
+    assert_eq!(command_for_key("u", "KeyU", NONE), None);
     assert_eq!(command_for_key("]", "BracketRight", cmd), Some(Command::BringToFront));
     assert_eq!(command_for_key("c", "KeyC", cmd), None, "copy handled by DOM copy event");
     // DOM contract action names (DESIGN.md §Actions).

@@ -6,6 +6,9 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     SetTool(Tool),
+    /// R / 2: pick the rectangle tool, or switch to the next rectangle variant when one is
+    /// already active (see [`Tool::RECTS`]).
+    CycleRect,
     ToggleToolLock,
     Undo,
     Redo,
@@ -108,7 +111,7 @@ pub fn command_for_key(key: &str, code: &str, m: Modifiers) -> Option<Command> {
         "2" if m.shift => Command::ZoomToSelection,
         "v" | "1" => Command::SetTool(Tool::Select),
         "h" => Command::SetTool(Tool::Hand),
-        "r" | "2" => Command::SetTool(Tool::Rectangle),
+        "r" | "2" => Command::CycleRect,
         "o" | "3" => Command::SetTool(Tool::Ellipse),
         "d" | "4" => Command::SetTool(Tool::Diamond),
         "l" | "5" => Command::SetTool(Tool::Line),
@@ -128,6 +131,10 @@ pub fn command_for_key(key: &str, code: &str, m: Modifiers) -> Option<Command> {
 pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
     match cmd {
         Command::SetTool(t) => tools.set_tool(t, ctx),
+        Command::CycleRect => {
+            let next = if tools.tool.is_rect() { tools.tool.next_rect() } else { tools.rect_variant };
+            tools.set_tool(next, ctx);
+        }
         Command::ToggleToolLock => {
             tools.tool_lock = !tools.tool_lock;
             let msg = if tools.tool_lock { "Tool lock on" } else { "Tool lock off" };

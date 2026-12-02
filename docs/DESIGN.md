@@ -37,7 +37,8 @@ presentational and may change without notice. **R** = Rust reads, **W** = Rust w
 | selector | dir | meaning |
 |---|---|---|
 | `#toolbar` | — | `role="toolbar"`. |
-| `#toolbar button[data-tool="<name>"]` | R click, **W** `aria-pressed` | One per tool: `select hand rectangle ellipse diamond line arrow pen text sticky eraser`. Exactly one has `aria-pressed="true"`. Also carries `data-shortcut` (display only). |
+| `#toolbar button[data-tool="<name>"]` | R click, **W** `aria-pressed` | One per tool: `select hand rectangle ellipse diamond line arrow pen text sticky eraser`. Exactly one has `aria-pressed="true"`. Also carries `data-shortcut` (display only). The rectangle variants share one button marked `data-tool-group="rect"`: Rust sets its `data-tool` (`rectangle` or `rounded-rectangle`), `aria-label` and icon `<use href>` to the last variant used. Hovering it with a mouse, or ArrowDown while it has focus, opens `#rect-menu` (JS; **W** `aria-expanded`). It has no `title`, which would cover the menu. |
+| `#rect-menu [role=menuitemradio][data-tool]` | R click, **W** `aria-checked` | Icon-only tool buttons in a column (`aria-label` and a `title` with the shortcut), one per rectangle variant, centred under the rectangle tool, outside `#toolbar` (which scrolls). Click picks that tool (Rust) and closes the menu (JS); the current variant has `aria-checked="true"`. The menu closes 200 ms after the pointer leaves both the button and the menu, on Escape and on an outside click. |
 | `button[data-action="toggle-tool-lock"]` `#tool-lock` | **W** `aria-pressed` | Keep current tool after drawing (Q). |
 
 ### Style panel
@@ -243,7 +244,8 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
 |---|---|---|---|
 | Select | V | 1 | Click selects, shift-click toggles, drag on empty canvas = marquee (touching items, like Excalidraw: fully-contained only; alt = touching). Drag selected = move; 8 handles resize (shift = keep aspect, alt = from centre); rotate handle above top edge (shift = 15° snaps). Double-click shape/sticky → edit text; double-click empty → new text. |
 | Hand | H | — | Drag pans. Space (hold) temporarily = hand from any tool. Middle-mouse drag & wheel/trackpad pan always work; ctrl/⌘+wheel or pinch zooms around pointer. |
-| Rectangle | R | 2 | Drag from corner; shift = square; alt = from centre. Click without drag → 100×100 default centred on click. |
+| Rectangle | R | 2 | Shares a toolbar button with Rounded rectangle; hovering the button opens a menu of both. R / 2 picks the last variant used, and pressing it again while a variant is active switches to the next. Drag from corner; shift = square; alt = from centre. Click without drag → 100×100 default centred on click. |
+| Rounded rectangle | R R | 2 2 | as rectangle. Corner radius is a quarter of the short side, capped at 32 world units, so it scales with the shape. |
 | Ellipse | O | 3 | as rectangle (shift = circle). |
 | Diamond | D | 4 | as rectangle. |
 | Line | L | 5 | Drag start→end; shift snaps to 15°. |
@@ -321,7 +323,7 @@ Mod = ⌘ on macOS, Ctrl elsewhere.
 |---|---|---|
 | V / 1 | Select | Rust |
 | H | Hand | Rust |
-| R / 2 | Rectangle | Rust |
+| R / 2 | Rectangle (last variant used); again: next variant (Rounded rectangle) | Rust |
 | O / 3 | Ellipse | Rust |
 | D / 4 | Diamond | Rust |
 | L / 5 | Line | Rust |

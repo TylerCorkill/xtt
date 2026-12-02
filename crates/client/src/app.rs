@@ -1044,6 +1044,7 @@ mod imp {
             let conn = format::conn_state_attr(self.net.state, self.ever_online);
             let view = View {
                 tool: self.tools.tool,
+                rect_variant: self.tools.rect_variant,
                 tool_lock: self.tools.tool_lock,
                 style,
                 mixed,

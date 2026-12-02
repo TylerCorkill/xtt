@@ -20,6 +20,7 @@ use super::{Scene, SelectionBox};
 use crate::idmap::{IdMap, IdSet};
 use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
+use xtt_doc::geom::round_rect_radius;
 use xtt_doc::{Color, Element, ElementId, ElementKind, StrokeStyle};
 use xtt_protocol::Rect;
 
@@ -153,7 +154,11 @@ pub enum Pipe {
 
 pub fn pipe_of(kind: ElementKind) -> Pipe {
     match kind {
-        ElementKind::Rectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky => Pipe::Shape,
+        ElementKind::Rectangle
+        | ElementKind::RoundedRectangle
+        | ElementKind::Ellipse
+        | ElementKind::Diamond
+        | ElementKind::Sticky => Pipe::Shape,
         ElementKind::Line | ElementKind::Arrow | ElementKind::Freehand => Pipe::Path,
         ElementKind::Text => Pipe::Text,
     }
@@ -348,6 +353,7 @@ fn shape_instance(el: &Element, theme: Theme) -> ShapeInstance {
     let center = [t.x + t.w * 0.5, t.y + t.h * 0.5];
     let (kind, radius, fill, flags) = match el.kind {
         ElementKind::Rectangle => (KIND_RECT, RECT_CORNER_RADIUS.min(w.min(h) * 0.25), theme.color(el.fill_color), 0),
+        ElementKind::RoundedRectangle => (KIND_RECT, round_rect_radius(w, h), theme.color(el.fill_color), 0),
         ElementKind::Ellipse => (KIND_ELLIPSE, 0.0, theme.color(el.fill_color), 0),
         ElementKind::Diamond => (KIND_DIAMOND, 0.0, theme.color(el.fill_color), 0),
         _ => {
@@ -664,6 +670,7 @@ pub fn element_outline(el: &Element, zoom: f32, color: Color, px: f32, offset_px
         ElementKind::Ellipse => (KIND_ELLIPSE, 0.0),
         ElementKind::Diamond => (KIND_DIAMOND, 0.0),
         ElementKind::Sticky => (KIND_RECT, STICKY_CORNER_RADIUS + grow),
+        ElementKind::RoundedRectangle => (KIND_RECT, round_rect_radius(t.w, t.h) + grow),
         _ => (KIND_RECT, 2.0 / zoom),
     };
     outline_rect(center, half, t.rotation, kind, radius, px / zoom, color)
@@ -809,6 +816,34 @@ mod tests {
         let st = shape_instance(&el(ElementKind::Sticky, 0.0, 0.0), Theme::Light);
         assert_eq!(st.fill, STICKY_DEFAULT.0);
         assert!(st.kind & FLAG_NO_STROKE != 0);
+    }
+
+    #[test]
+    fn rounded_rect_instance_and_outline() {
+        // 100×60: a quarter of the short side.
+        let mut e = el(ElementKind::RoundedRectangle, 10.0, 20.0);
+        e.fill_color = Color([10, 20, 30, 255]);
+        e.stroke_style = StrokeStyle::Dashed;
+        assert_eq!(pipe_of(e.kind), Pipe::Shape);
+        let s = shape_instance(&e, Theme::Light);
+        assert_eq!(s.kind & 0xff, KIND_RECT);
+        assert_eq!((s.kind >> 8) & 0xff, 1);
+        assert_eq!(s.kind & FLAG_NO_STROKE, 0);
+        assert_eq!(s.params[2], 15.0);
+        assert_eq!(s.fill, [10, 20, 30, 255]);
+        // Big shapes cap the radius; a plain rectangle keeps its small one.
+        e.transform.w = 2000.0;
+        e.transform.h = -900.0;
+        assert_eq!(shape_instance(&e, Theme::Light).params[2], xtt_doc::geom::ROUND_RECT_MAX_RADIUS);
+        assert_eq!(shape_instance(&el(ElementKind::Rectangle, 0.0, 0.0), Theme::Light).params[2], RECT_CORNER_RADIUS);
+        // Hover / remote-selection outline follows the rounded corner, grown with the offset.
+        let r = el(ElementKind::RoundedRectangle, 0.0, 0.0);
+        let o = element_outline(&r, 1.0, Color::BLACK, 1.0, 2.0);
+        assert_eq!(o.kind, KIND_RECT);
+        assert_eq!(o.params[2], 15.0 + r.stroke_width * 0.5 + 2.0);
+        // It renders in the content pass like the other shapes.
+        let f = build(&[r], &Overlay::default());
+        assert_eq!(f.content.shapes.len(), 1);
     }
 
     #[test]

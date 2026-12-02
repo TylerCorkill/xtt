@@ -1,4 +1,4 @@
-import { test, expect, openBoard, drawRect, exportBoard, expectExport, live, inkPixels, selectTool } from './fixtures';
+import { test, expect, openBoard, drawRect, drag, exportBoard, expectExport, live, inkPixels, selectTool } from './fixtures';
 
 test.describe('collaboration (two contexts on one board)', () => {
   test('rectangle drawn in A appears in B', async ({ alice, bob, board, request }) => {
@@ -11,6 +11,26 @@ test.describe('collaboration (two contexts on one board)', () => {
     await expect.poll(() => inkPixels(bob, 380, 280, 200, 140), { message: 'rectangle pixels visible in B' })
       .toBeGreaterThan(before + 50);
     await expect(bob.locator('#empty-state')).toBeHidden();
+  });
+
+  test('rounded rectangle drawn in A appears in B with rounded corners', async ({ alice, bob, board, request }) => {
+    await openBoard(alice, board);
+    await openBoard(bob, board);
+    await alice.locator('#toolbar [data-tool-group="rect"]').hover();
+    await alice.locator('#rect-menu [data-tool="rounded-rectangle"]').click();
+    await expect(alice.locator('#toolbar [data-tool-group="rect"]')).toHaveAttribute('aria-pressed', 'true');
+    await alice.locator('#style-panel [data-style="fill"][aria-label="Fill: red"]').click();
+    // 200×120 → corner radius 30.
+    await drag(alice, 400, 300, 600, 420);
+    await expectExport(request, board, (els) => live(els).some((e) => e.kind === 'RoundedRectangle'), 'server has the rounded rectangle');
+    // inkPixels takes a clip's first pixel as the background, so each clip starts outside the shape.
+    await expect.poll(() => inkPixels(bob, 370, 340, 80, 40), { message: 'filled body visible in B' }).toBeGreaterThan(1000);
+    // Deselect, so A's selection outline (drawn in B too) is gone from the corner.
+    await alice.keyboard.press('Escape');
+    // The sharp box corner lies ~12px outside the 30px arc: nothing is drawn there,
+    // while the same-size clip on the straight top edge catches the stroke.
+    await expect.poll(() => inkPixels(bob, 401, 301, 6, 6), { message: 'cut-off corner is empty in B' }).toBe(0);
+    expect(await inkPixels(bob, 500, 296, 6, 6)).toBeGreaterThan(5);
   });
 
   test('remote cursor and presence avatar are visible', async ({ alice, bob, board }) => {

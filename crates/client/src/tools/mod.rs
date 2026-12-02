@@ -36,6 +36,7 @@ pub enum Tool {
     Select,
     Hand,
     Rectangle,
+    RoundedRectangle,
     Ellipse,
     Diamond,
     Line,
@@ -47,8 +48,8 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 11] = [
-        Tool::Select, Tool::Hand, Tool::Rectangle, Tool::Ellipse, Tool::Diamond,
+    pub const ALL: [Tool; 12] = [
+        Tool::Select, Tool::Hand, Tool::Rectangle, Tool::RoundedRectangle, Tool::Ellipse, Tool::Diamond,
         Tool::Line, Tool::Arrow, Tool::Pen, Tool::Text, Tool::Sticky, Tool::Eraser,
     ];
     pub fn name(self) -> &'static str {
@@ -56,6 +57,7 @@ impl Tool {
             Tool::Select => "select",
             Tool::Hand => "hand",
             Tool::Rectangle => "rectangle",
+            Tool::RoundedRectangle => "rounded-rectangle",
             Tool::Ellipse => "ellipse",
             Tool::Diamond => "diamond",
             Tool::Line => "line",
@@ -66,12 +68,25 @@ impl Tool {
             Tool::Eraser => "eraser",
         }
     }
+    /// The rectangle variants that share one toolbar button and the R / 2 key, in cycle order.
+    pub const RECTS: [Tool; 2] = [Tool::Rectangle, Tool::RoundedRectangle];
+    pub fn is_rect(self) -> bool {
+        Tool::RECTS.contains(&self)
+    }
+    /// The variant after `self` in [`Tool::RECTS`] (wrapping); `Rectangle` for non-rect tools.
+    pub fn next_rect(self) -> Tool {
+        match Tool::RECTS.iter().position(|t| *t == self) {
+            Some(i) => Tool::RECTS[(i + 1) % Tool::RECTS.len()],
+            None => Tool::Rectangle,
+        }
+    }
     pub fn from_name(s: &str) -> Option<Tool> {
         Tool::ALL.into_iter().find(|t| t.name() == s)
     }
     fn shape_kind(self) -> Option<ElementKind> {
         match self {
             Tool::Rectangle => Some(ElementKind::Rectangle),
+            Tool::RoundedRectangle => Some(ElementKind::RoundedRectangle),
             Tool::Ellipse => Some(ElementKind::Ellipse),
             Tool::Diamond => Some(ElementKind::Diamond),
             Tool::Sticky => Some(ElementKind::Sticky),
@@ -191,6 +206,7 @@ const WHEEL_ZOOM_CLAMP: f32 = 50.0;
 pub struct UiKey {
     version: u64,
     tool: Tool,
+    rect_variant: Tool,
     tool_lock: bool,
     show_grid: bool,
     style: Style,
@@ -426,6 +442,8 @@ pub struct Ctx<'a> {
 
 pub struct Tools {
     pub tool: Tool,
+    /// Last rectangle variant used: what the shared toolbar button shows and R / 2 picks.
+    pub rect_variant: Tool,
     /// Keep the drawing tool active after creating an element.
     pub tool_lock: bool,
     pub style: Style,
@@ -454,6 +472,7 @@ impl Tools {
     pub fn new(client: ClientId) -> Self {
         Self {
             tool: Tool::Select,
+            rect_variant: Tool::Rectangle,
             tool_lock: false,
             style: Style::default(),
             selection: Vec::new(),
@@ -518,6 +537,9 @@ impl Tools {
         }
         self.cancel(ctx);
         self.tool = tool;
+        if tool.is_rect() {
+            self.rect_variant = tool;
+        }
         if tool != Tool::Select && tool != Tool::Hand {
             self.selection.clear();
         }
@@ -616,6 +638,7 @@ impl Tools {
         UiKey {
             version: self.version,
             tool: self.tool,
+            rect_variant: self.rect_variant,
             tool_lock: self.tool_lock,
             show_grid: self.show_grid,
             style: self.style,
@@ -732,7 +755,7 @@ impl Tools {
         match self.tool {
             Tool::Select => self.select_down(p, ctx),
             Tool::Hand => {}
-            Tool::Rectangle | Tool::Ellipse | Tool::Diamond | Tool::Sticky => {
+            Tool::Rectangle | Tool::RoundedRectangle | Tool::Ellipse | Tool::Diamond | Tool::Sticky => {
                 let kind = self.tool.shape_kind().expect("shape tool");
                 self.state = State::DrawShape { kind, start: self.snap(p.world), start_screen: p.screen, id: None };
             }

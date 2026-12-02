@@ -208,9 +208,13 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
     }
     let (x, y, w, h) = rect(e);
     match e.kind {
-        ElementKind::Rectangle => {
+        ElementKind::Rectangle | ElementKind::RoundedRectangle => {
             write!(out, r#"<rect x="{}" y="{}" width="{}" height="{}""#, n(x), n(y), n(w), n(h)).unwrap();
-            let rx = (w.min(h) * 0.08).min(16.0);
+            let rx = if e.kind == ElementKind::RoundedRectangle {
+                xtt_doc::geom::round_rect_radius(w, h)
+            } else {
+                (w.min(h) * 0.08).min(16.0)
+            };
             if rx > 0.0 {
                 write!(out, r#" rx="{}""#, n(rx)).unwrap();
             }
@@ -445,6 +449,13 @@ mod tests {
         }
         // Arrow: the line plus its head.
         assert_eq!(svg.matches("<path").count(), 3, "{svg}");
+    }
+
+    #[test]
+    fn rounded_rectangle_uses_the_shared_radius() {
+        // 100×60: a quarter of the short side, as the client draws it.
+        let svg = render(&[el(ElementKind::RoundedRectangle, 0.0, 0.0, 100.0, 60.0)]).unwrap();
+        assert!(svg.contains(r#"<rect x="0" y="0" width="100" height="60" rx="15""#), "{svg}");
     }
 
     #[test]
