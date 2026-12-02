@@ -150,7 +150,7 @@
           <span id="account-email" class="account-email"></span>
         </div>
         <div class="menu-sep" role="separator"></div>
-        <a role="menuitem" href="/account#boards" data-account-item="boards"><span>My boards</span></a>
+        <a role="menuitem" href="/boards" data-account-item="boards"><span>Boards</span></a>
         <a role="menuitem" href="/account" data-account-item="account"><span>Account</span></a>
         <div class="menu-sep" role="separator"></div>
         <button type="button" role="menuitem" data-account-item="sign-out"><span>Sign out</span></button>
@@ -451,6 +451,7 @@
     <p id="access-gate-msg">This board is private. Sign in with an account that has access.</p>
     <div class="access-gate-actions">
       <a id="access-gate-signin" class="btn btn--primary" href="/login">Sign in</a>
+      <a id="access-gate-boards" class="btn" href="/boards">Go to your boards</a>
       <a class="btn" href="/">New board</a>
     </div>
   </div>
@@ -594,6 +595,15 @@
     if (b && JS_ACTIONS[b.dataset.action]) { JS_ACTIONS[b.dataset.action](b, e); }
     if (e.target.closest('#context-menu [role=menuitem]')) closeContextMenu();
   });
+
+  /* `/b/{id}#share` (from the boards page) opens the share dialog. After the deferred
+   * account.js, so its owner section sees the dialog open. */
+  if (location.hash === '#share') {
+    history.replaceState(null, '', location.pathname + location.search);
+    document.addEventListener('DOMContentLoaded', function () {
+      if (!document.body.hasAttribute('data-gate')) openDialog('share-dialog');
+    });
+  }
 
   /* ---- Keys: ? opens help, Escape closes menu. Rust owns the rest. ---- */
   document.addEventListener('keydown', function (e) {

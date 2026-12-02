@@ -53,7 +53,7 @@ pub fn safe_next(next: Option<&str>) -> &str {
 }
 
 fn is_local_next(n: &str) -> bool {
-    if n == "/account" {
+    if n == "/account" || n == "/boards" {
         return true;
     }
     let Some(rest) = n.strip_prefix("/b/").or_else(|| n.strip_prefix("/i/")) else {
@@ -415,6 +415,7 @@ mod tests {
             "/b/abc?x=1#y",
             "/b/a-b_c.d~",
             "/account",
+            "/boards",
         ] {
             assert_eq!(safe_next(Some(ok)), ok, "{ok}");
         }
@@ -427,6 +428,7 @@ mod tests {
             "/login",
             "/account/x",
             "/account?x",
+            "/boards/x",
             "/api/me",
             "b/abc",
             "//evil.example",

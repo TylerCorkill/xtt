@@ -260,7 +260,7 @@ async fn making_a_board_private_kicks_live_non_members() {
         }
     };
     let (s, _, body) = patch("public").await;
-    assert_eq!((s, body.as_str()), (200, r#"{"visibility":"public"}"#));
+    assert_eq!((s, body.as_str()), (200, r#"{"title":null,"visibility":"public"}"#));
     let (s, _, body) = http(&srv, "GET", "/api/boards/vis", None, None).await;
     assert_eq!(s, 200);
     assert_eq!(json(&body)["visibility"], "public");
@@ -371,5 +371,190 @@ async fn deleting_a_board_closes_its_sockets_and_it_loads_empty() {
     let srv = TestServer::start_with(config(&db)).await;
     let (_, w) = join_as(&srv, "cold", None, 5).await;
     assert!(matches!(w, ServerMsg::Welcome { seq: 0, .. }), "{w:?}");
+    srv.stop().await;
+}
+
+/// Raw GET with extra request headers; returns (status, lowercased head, body).
+async fn get_with(srv: &TestServer, path: &str, cookie: Option<&str>, extra: &[(&str, &str)]) -> (u16, String, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(srv.addr).await.unwrap();
+    let mut r = format!("GET {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n", srv.addr);
+    if let Some(c) = cookie {
+        r += &format!("Cookie: {c}\r\n");
+    }
+    for (k, v) in extra {
+        r += &format!("{k}: {v}\r\n");
+    }
+    r += "\r\n";
+    s.write_all(r.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    (head.split(' ').nth(1).unwrap().parse().unwrap(), head.to_lowercase(), body.to_string())
+}
+
+/// The `etag` header from a lowercased head.
+fn etag(head: &str) -> Option<String> {
+    head.lines().find_map(|l| l.strip_prefix("etag: ").map(str::to_string))
+}
+
+/// Ids of `GET /api/boards{query}`, plus `total`.
+async fn list(srv: &TestServer, cookie: &str, query: &str) -> (Vec<String>, i64) {
+    let (s, _, body) = http(srv, "GET", &format!("/api/boards{query}"), Some(cookie), None).await;
+    assert_eq!(s, 200, "{query}: {body}");
+    let v = json(&body);
+    let ids = v["boards"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap().to_string()).collect();
+    (ids, v["total"].as_i64().unwrap())
+}
+
+async fn set_edited(srv: &TestServer, board: &str, at: i64) {
+    sqlx::query("UPDATE boards SET edited_at = ? WHERE board_id = ?")
+        .bind(at)
+        .bind(board)
+        .execute(srv.state.store().pool())
+        .await
+        .unwrap();
+}
+
+async fn patch_board(srv: &TestServer, board: &str, cookie: &str, body: &str) -> (u16, String) {
+    let (s, _, body) = http(srv, "PATCH", &format!("/api/boards/{board}"), Some(cookie), Some(body)).await;
+    (s, body)
+}
+
+#[tokio::test]
+async fn boards_list_is_paged_last_edited_first() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(config(&db)).await;
+    let alice = login(&srv, "alice").await;
+    let bob = login(&srv, "bob").await;
+    for b in ["p0", "p1", "p2", "p3", "p4"] {
+        claim(&srv, b, &alice).await;
+    }
+    // Drawing records when the board was last edited.
+    let (mut c, _) = join_as(&srv, "p2", Some(&alice), 1).await;
+    draw(&mut c, 1, 1).await;
+    c.close().await;
+    let edited: Option<i64> = sqlx::query_scalar("SELECT edited_at FROM boards WHERE board_id = 'p2'")
+        .fetch_one(srv.state.store().pool())
+        .await
+        .unwrap();
+    assert!(edited.is_some());
+    // A fixed order: p3, p1, p4, p0, p2 (most recent first).
+    for (b, at) in [("p3", 500), ("p1", 400), ("p4", 300), ("p0", 200), ("p2", 100)] {
+        set_edited(&srv, b, at).await;
+    }
+
+    let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(list(&srv, &alice, "?limit=2").await, (ids(&["p3", "p1"]), 5));
+    assert_eq!(list(&srv, &alice, "?limit=2&page=2").await, (ids(&["p4", "p0"]), 5));
+    assert_eq!(list(&srv, &alice, "?limit=2&page=3").await, (ids(&["p2"]), 5));
+    assert_eq!(list(&srv, &alice, "?limit=2&page=4").await, (ids(&[]), 5));
+    let (_, _, body) = http(&srv, "GET", "/api/boards", Some(&alice), None).await;
+    let v = json(&body);
+    assert_eq!((v["page"].as_i64(), v["limit"].as_i64()), (Some(1), Some(12)), "{body}");
+    assert_eq!(v["boards"][0]["title"], Value::Null);
+    assert_eq!(v["boards"][0]["edited_at"], 500);
+    assert_eq!(http(&srv, "GET", "/api/boards?filter=nope", Some(&alice), None).await.0, 400);
+    assert_eq!(http(&srv, "GET", "/api/boards", None, None).await.0, 401);
+
+    // bob joins p4 through an invite: shared with him, not owned.
+    let (_, token) = invite(&srv, "p4", &alice).await;
+    assert_eq!(accept(&srv, &token, Some(&bob)).await.0, 200);
+    claim(&srv, "bobs", &bob).await;
+    set_edited(&srv, "bobs", 50).await;
+    assert_eq!(list(&srv, &bob, "").await, (ids(&["p4", "bobs"]), 2));
+    assert_eq!(list(&srv, &bob, "?filter=shared").await, (ids(&["p4"]), 1));
+    assert_eq!(list(&srv, &bob, "?filter=owned").await, (ids(&["bobs"]), 1));
+    assert_eq!(list(&srv, &alice, "?filter=shared").await, (ids(&[]), 0));
+
+    // Renaming (owner only) shows in the list, in board info and in search.
+    let (s, body) = patch_board(&srv, "p0", &alice, r#"{"title":"  Q3 Roadmap "}"#).await;
+    assert_eq!((s, json(&body)["title"].as_str()), (200, Some("Q3 Roadmap")), "{body}");
+    assert_eq!(json(&body)["visibility"], "private");
+    assert_eq!(patch_board(&srv, "p4", &bob, r#"{"title":"mine now"}"#).await.0, 403);
+    assert_eq!(patch_board(&srv, "p0", &alice, r#"{"title":"bad\u0007"}"#).await.0, 400);
+    assert_eq!(patch_board(&srv, "p0", &alice, "{}").await.0, 400);
+    assert_eq!(list(&srv, &alice, "?q=roadmap").await, (ids(&["p0"]), 1));
+    assert_eq!(list(&srv, &alice, "?q=P1").await, (ids(&["p1"]), 1));
+    assert_eq!(list(&srv, &alice, "?q=zzz").await, (ids(&[]), 0));
+    let (_, _, body) = http(&srv, "GET", "/api/boards/p0", Some(&alice), None).await;
+    assert_eq!(json(&body)["title"], "Q3 Roadmap");
+    // An empty title makes it untitled again.
+    let (_, body) = patch_board(&srv, "p0", &alice, r#"{"title":""}"#).await;
+    assert_eq!(json(&body)["title"], Value::Null);
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn thumbnails_follow_board_access() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(config(&db)).await;
+    let alice = login(&srv, "alice").await;
+    let bob = login(&srv, "bob").await;
+    let path = "/api/boards/th/thumbnail";
+
+    // Empty owned board: nothing to show.
+    claim(&srv, "th", &alice).await;
+    assert_eq!(get_with(&srv, path, Some(&alice), &[]).await.0, 204);
+
+    // Drawn on, with the actor running: drawn from the live document.
+    let (mut a, _) = join_as(&srv, "th", Some(&alice), 1).await;
+    draw(&mut a, 1, 1).await;
+    let (s, head, body) = get_with(&srv, path, Some(&alice), &[]).await;
+    assert_eq!(s, 200, "{body}");
+    assert!(head.contains("content-type: image/svg+xml"), "{head}");
+    assert!(head.contains("cache-control: private, no-cache"), "{head}");
+    assert!(head.contains("content-security-policy: default-src 'none'"), "{head}");
+    assert!(body.starts_with("<svg") && body.contains("<rect"), "{body}");
+    let tag = etag(&head).expect("etag");
+    assert_eq!(get_with(&srv, path, Some(&alice), &[("If-None-Match", &tag)]).await.0, 304);
+
+    // Private: signed out 401, a stranger 403, even with a matching ETag.
+    assert_eq!(get_with(&srv, path, None, &[]).await.0, 401);
+    assert_eq!(get_with(&srv, path, Some(&bob), &[]).await.0, 403);
+    assert_eq!(get_with(&srv, path, Some(&bob), &[("If-None-Match", &tag)]).await.0, 403);
+
+    // A member may see it; so may anyone once it's public.
+    let (_, token) = invite(&srv, "th", &alice).await;
+    assert_eq!(accept(&srv, &token, Some(&bob)).await.0, 200);
+    assert_eq!(get_with(&srv, path, Some(&bob), &[]).await.0, 200);
+    assert_eq!(patch_board(&srv, "th", &alice, r#"{"visibility":"public"}"#).await.0, 200);
+    assert_eq!(get_with(&srv, path, None, &[]).await.0, 200);
+    assert_eq!(patch_board(&srv, "th", &alice, r#"{"visibility":"private"}"#).await.0, 200);
+
+    // A new edit makes the stored one stale: a new ETag.
+    draw(&mut a, 1, 2).await;
+    let (s, head, _) = get_with(&srv, path, Some(&alice), &[("If-None-Match", &tag)]).await;
+    assert_eq!(s, 200);
+    assert_ne!(etag(&head), Some(tag));
+    a.close().await;
+
+    // Unowned boards keep no thumbnail, data or not.
+    let (mut c, _) = join_as(&srv, "free", None, 2).await;
+    draw(&mut c, 2, 1).await;
+    c.close().await;
+    assert_eq!(get_with(&srv, "/api/boards/free/thumbnail", None, &[]).await.0, 404);
+    assert_eq!(get_with(&srv, "/api/boards/nothing/thumbnail", Some(&alice), &[]).await.0, 404);
+    assert_eq!(get_with(&srv, "/api/boards/bad%20id/thumbnail", Some(&alice), &[]).await.0, 400);
+    srv.stop().await;
+
+    // No actor (fresh process): the one stored at shutdown, with the same access rules.
+    let srv = TestServer::start_with(config(&db)).await;
+    assert_eq!(count(&srv, "board_thumbnails", "th").await, 1);
+    let (s, _, body) = get_with(&srv, path, Some(&alice), &[]).await;
+    assert!(s == 200 && body.contains("<rect"), "{s} {body}");
+    assert_eq!(get_with(&srv, path, None, &[]).await.0, 401);
+    assert_eq!(srv.state.registry().active_boards(), 0, "a thumbnail doesn't load the board");
+
+    // A board never drawn (from before thumbnails) is drawn from the DB on first use.
+    sqlx::query("DELETE FROM board_thumbnails").execute(srv.state.store().pool()).await.unwrap();
+    let (s, _, body) = get_with(&srv, path, Some(&bob), &[]).await;
+    assert!(s == 200 && body.contains("<rect"), "{s} {body}");
+    assert_eq!(count(&srv, "board_thumbnails", "th").await, 1);
+
+    // Deleting the board deletes its thumbnail.
+    assert_eq!(http(&srv, "DELETE", "/api/boards/th", Some(&alice), None).await.0, 204);
+    assert_eq!(count(&srv, "board_thumbnails", "th").await, 0);
     srv.stop().await;
 }

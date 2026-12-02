@@ -169,6 +169,14 @@ pub enum BoardCmd {
         user: Option<UserId>,
         reply: oneshot::Sender<Result<ExportData, Denied>>,
     },
+    /// For the thumbnail endpoint: decide `user`'s read access like `Export`, then answer
+    /// with the current seq, plus a copy of the document unless the caller's stored
+    /// thumbnail is already at that seq (`have`).
+    Thumbnail {
+        user: Option<UserId>,
+        have: Option<u64>,
+        reply: oneshot::Sender<Result<ThumbnailSource, Denied>>,
+    },
     /// The board's `boards`/`board_members` rows changed: reload the ACL and close
     /// connected peers who are no longer allowed (4401/4403). Sent by the management
     /// endpoints after their write commits.
@@ -206,6 +214,14 @@ async fn claim_done(claim: &mut Option<PendingClaim>) -> bool {
         Some(c) => (&mut c.done).await.unwrap_or(false),
         None => std::future::pending().await,
     }
+}
+
+/// What `BoardCmd::Thumbnail` answers.
+pub enum ThumbnailSource {
+    /// The stored thumbnail is current.
+    Current,
+    /// The document at `seq`, to draw (a cheap clone: elements are shared).
+    Doc { seq: u64, doc: Document },
 }
 
 pub struct ExportData {
@@ -642,6 +658,19 @@ impl BoardActor {
                 });
                 let _ = reply.send(res);
             }
+            BoardCmd::Thumbnail { user, have, reply } => {
+                let res = self.decide(user).as_read().map(|()| {
+                    if have == Some(self.seq) {
+                        ThumbnailSource::Current
+                    } else {
+                        ThumbnailSource::Doc {
+                            seq: self.seq,
+                            doc: self.doc.clone(),
+                        }
+                    }
+                });
+                let _ = reply.send(res);
+            }
             BoardCmd::Shutdown { .. } | BoardCmd::AclChanged | BoardCmd::Delete { .. } => {
                 unreachable!("handled in run")
             }
@@ -977,6 +1006,8 @@ impl BoardActor {
         let store = self.store.clone();
         let board = self.id.clone();
         let size = self.snap.last_bytes.clone();
+        // Owned boards keep a thumbnail (the boards page lists only those).
+        let thumbnail = self.acl.is_some();
         let span = tracing::Span::current();
         self.snap.seq = seq;
         self.snap.at = Instant::now();
@@ -988,10 +1019,11 @@ impl BoardActor {
                 let _ = tokio::runtime::Handle::current().block_on(prev);
             }
             let bytes = postcard::to_allocvec(&doc).expect("encode snapshot");
+            let thumbnail = thumbnail.then(|| crate::thumbnail::render(doc.visible_sorted()));
             drop(doc);
             tracing::info!(seq, elements_bytes = bytes.len(), "snapshot");
             size.store(bytes.len(), Ordering::Relaxed);
-            store.snapshot_blocking(board, seq, bytes, prune_through);
+            store.snapshot_blocking(board, seq, bytes, prune_through, thumbnail);
         }));
     }
 

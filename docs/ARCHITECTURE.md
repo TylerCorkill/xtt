@@ -110,7 +110,17 @@ section in `web/account.js`.
   (`/i/{token}`, 7 days, stored as sha256, redeemed by POST only so link previews can't use
   them), removes members and deletes the board. Each write sends the actor
   `BoardCmd::AclChanged`; it reloads the ACL and closes peers who lost access with 4401/4403.
-  `GET /api/boards` lists the boards a user owns or belongs to (the account page's My boards).
+  `GET /api/boards?page=&limit=&filter=&q=` lists the boards a user owns or belongs to, a
+  page at a time, last edited first (`boards.edited_at`, set by the op writer when it commits
+  a board's ops); it backs `/boards`. The owner can also rename a board (`boards.title`).
+* **Thumbnails** (`thumbnail.rs`): an SVG drawn on the server from the document (no GPU
+  needed; a few KB, sharp at any size), stored in `board_thumbnails` with the seq it shows.
+  The actor draws one with each snapshot of an owned board (so also when it's evicted), and
+  `GET /api/boards/{id}/thumbnail` redraws from the running actor's document when that's
+  ahead of the stored seq, or from the DB for a board never drawn. It decides access like
+  export, answers `private, no-cache` with the seq as ETag, and keeps nothing for unowned
+  boards (404). The default ink is a CSS class that `prefers-color-scheme: dark` flips, which
+  an `<img>` follows from the page's `color-scheme`.
 * `GET /api/auth/config` always answers 200 with the enabled providers and the signed-in user
   (or null, and `mfa_pending`), so the board page's chip never logs a 401.
 

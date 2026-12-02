@@ -25,6 +25,7 @@ pub mod legacy;
 pub mod ratelimit;
 pub mod registry;
 pub mod store;
+pub mod thumbnail;
 pub mod validate;
 pub mod ws;
 
