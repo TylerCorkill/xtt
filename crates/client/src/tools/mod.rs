@@ -68,6 +68,18 @@ impl Tool {
             Tool::Eraser => "eraser",
         }
     }
+    /// The rectangle variants that share one toolbar button and the R / 2 key, in cycle order.
+    pub const RECTS: [Tool; 2] = [Tool::Rectangle, Tool::RoundedRectangle];
+    pub fn is_rect(self) -> bool {
+        Tool::RECTS.contains(&self)
+    }
+    /// The variant after `self` in [`Tool::RECTS`] (wrapping); `Rectangle` for non-rect tools.
+    pub fn next_rect(self) -> Tool {
+        match Tool::RECTS.iter().position(|t| *t == self) {
+            Some(i) => Tool::RECTS[(i + 1) % Tool::RECTS.len()],
+            None => Tool::Rectangle,
+        }
+    }
     pub fn from_name(s: &str) -> Option<Tool> {
         Tool::ALL.into_iter().find(|t| t.name() == s)
     }
@@ -194,6 +206,7 @@ const WHEEL_ZOOM_CLAMP: f32 = 50.0;
 pub struct UiKey {
     version: u64,
     tool: Tool,
+    rect_variant: Tool,
     tool_lock: bool,
     show_grid: bool,
     style: Style,
@@ -422,6 +435,8 @@ pub struct Ctx<'a> {
 
 pub struct Tools {
     pub tool: Tool,
+    /// Last rectangle variant used: what the shared toolbar button shows and R / 2 picks.
+    pub rect_variant: Tool,
     /// Keep the drawing tool active after creating an element.
     pub tool_lock: bool,
     pub style: Style,
@@ -450,6 +465,7 @@ impl Tools {
     pub fn new(client: ClientId) -> Self {
         Self {
             tool: Tool::Select,
+            rect_variant: Tool::Rectangle,
             tool_lock: false,
             style: Style::default(),
             selection: Vec::new(),
@@ -514,6 +530,9 @@ impl Tools {
         }
         self.cancel(ctx);
         self.tool = tool;
+        if tool.is_rect() {
+            self.rect_variant = tool;
+        }
         if tool != Tool::Select && tool != Tool::Hand {
             self.selection.clear();
         }
@@ -612,6 +631,7 @@ impl Tools {
         UiKey {
             version: self.version,
             tool: self.tool,
+            rect_variant: self.rect_variant,
             tool_lock: self.tool_lock,
             show_grid: self.show_grid,
             style: self.style,

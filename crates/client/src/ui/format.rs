@@ -176,6 +176,20 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
     g
 }
 
+/// Accessible name of a tool's toolbar button.
+pub fn tool_label(t: Tool) -> &'static str {
+    match t {
+        Tool::Rectangle => "Rectangle",
+        Tool::RoundedRectangle => "Rounded rectangle",
+        _ => t.name(),
+    }
+}
+
+/// Tooltip of the shared rectangle button showing `variant`.
+pub fn rect_button_title(variant: Tool) -> String {
+    format!("{} — R (press again to switch)", tool_label(variant))
+}
+
 /// Element kind a drawing tool creates (for the style panel before anything is selected).
 pub fn tool_kind(t: Tool) -> Option<ElementKind> {
     Some(match t {
@@ -209,6 +223,12 @@ pub fn kind_label(k: ElementKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rect_button_labels() {
+        assert_eq!(tool_label(Tool::RoundedRectangle), "Rounded rectangle");
+        assert_eq!(rect_button_title(Tool::Rectangle), "Rectangle — R (press again to switch)");
+    }
 
     #[test]
     fn access_gate_strings() {

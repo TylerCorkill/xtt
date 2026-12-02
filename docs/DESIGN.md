@@ -37,7 +37,9 @@ presentational and may change without notice. **R** = Rust reads, **W** = Rust w
 | selector | dir | meaning |
 |---|---|---|
 | `#toolbar` | — | `role="toolbar"`. |
-| `#toolbar button[data-tool="<name>"]` | R click, **W** `aria-pressed` | One per tool: `select hand rectangle rounded-rectangle ellipse diamond line arrow pen text sticky eraser`. Exactly one has `aria-pressed="true"`. Also carries `data-shortcut` (display only). |
+| `#toolbar button[data-tool="<name>"]` | R click, **W** `aria-pressed` | One per tool: `select hand rectangle ellipse diamond line arrow pen text sticky eraser`. Exactly one has `aria-pressed="true"`. Also carries `data-shortcut` (display only). The rectangle variants share one button marked `data-tool-group="rect"`: Rust sets its `data-tool` (`rectangle` or `rounded-rectangle`), `aria-label`, `title` and icon `<use href>` to the last variant used. |
+| `#rect-menu-btn` | **R** click, **W** `aria-expanded` | Caret beside the rectangle button (JS). Opens `#rect-menu`. |
+| `#rect-menu [role=menuitemradio][data-tool]` | R click, **W** `aria-checked` | One per rectangle variant, outside `#toolbar` (which scrolls). Click picks that tool (Rust) and closes the menu (JS); the current variant has `aria-checked="true"`. |
 | `button[data-action="toggle-tool-lock"]` `#tool-lock` | **W** `aria-pressed` | Keep current tool after drawing (Q). |
 
 ### Style panel
@@ -213,7 +215,7 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
   rounded "islands" with `--shadow-island`. Canvas gets all pointer events not on an island.
 * Top-right, left to right: connection, presence (others, then you), Share, then the account
   chip ("Sign in", or your account avatar with its menu).
-* **≤ 1180 px**: the toolbar drops below the top-right cluster (they'd meet otherwise).
+* **≤ 1160 px**: the toolbar drops below the top-right cluster (they'd meet otherwise).
 * **≤ 720 px**: toolbar becomes horizontally scrollable (scroll-snap, fade edges), app name hidden,
   presence shows max 2 avatars + `+N`, share collapses to icon-only, the style panel becomes a
   bottom sheet above the zoom row, collapsed to a single "Style" pill until tapped.
@@ -226,8 +228,8 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
 |---|---|---|---|
 | Select | V | 1 | Click selects, shift-click toggles, drag on empty canvas = marquee (touching items, like Excalidraw: fully-contained only; alt = touching). Drag selected = move; 8 handles resize (shift = keep aspect, alt = from centre); rotate handle above top edge (shift = 15° snaps). Double-click shape/sticky → edit text; double-click empty → new text. |
 | Hand | H | — | Drag pans. Space (hold) temporarily = hand from any tool. Middle-mouse drag & wheel/trackpad pan always work; ctrl/⌘+wheel or pinch zooms around pointer. |
-| Rectangle | R | 2 | Drag from corner; shift = square; alt = from centre. Click without drag → 100×100 default centred on click. |
-| Rounded rectangle | U | — | as rectangle. Corner radius is a quarter of the short side, capped at 32 world units, so it scales with the shape. |
+| Rectangle | R | 2 | Shares a toolbar button with Rounded rectangle; a caret opens a menu of both. R / 2 picks the last variant used, and pressing it again while a variant is active switches to the next. Drag from corner; shift = square; alt = from centre. Click without drag → 100×100 default centred on click. |
+| Rounded rectangle | R R | 2 2 | as rectangle. Corner radius is a quarter of the short side, capped at 32 world units, so it scales with the shape. |
 | Ellipse | O | 3 | as rectangle (shift = circle). |
 | Diamond | D | 4 | as rectangle. |
 | Line | L | 5 | Drag start→end; shift snaps to 15°. |
@@ -305,8 +307,7 @@ Mod = ⌘ on macOS, Ctrl elsewhere.
 |---|---|---|
 | V / 1 | Select | Rust |
 | H | Hand | Rust |
-| R / 2 | Rectangle | Rust |
-| U | Rounded rectangle | Rust |
+| R / 2 | Rectangle (last variant used); again: next variant (Rounded rectangle) | Rust |
 | O / 3 | Ellipse | Rust |
 | D / 4 | Diamond | Rust |
 | L / 5 | Line | Rust |

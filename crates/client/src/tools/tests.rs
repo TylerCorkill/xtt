@@ -334,7 +334,10 @@ fn arrow_binds_and_follows_shape() {
 #[test]
 fn rounded_rect_tool_draws_styles_resizes_and_rotates() {
     let mut h = H::new();
-    h.ev(InputEvent::KeyDown { key: "u".into(), code: "KeyU".into(), mods: NONE, repeat: false });
+    // 2 picks the rectangle; pressing it again switches to the rounded one.
+    for _ in 0..2 {
+        h.ev(InputEvent::KeyDown { key: "2".into(), code: "Digit2".into(), mods: NONE, repeat: false });
+    }
     assert_eq!(h.tools.tool, Tool::RoundedRectangle);
     h.drag((100.0, 100.0), (300.0, 200.0), NONE);
     let ops = h.tools.take_ops();
@@ -383,6 +386,34 @@ fn rounded_rect_tool_draws_styles_resizes_and_rotates() {
     let step = std::f32::consts::PI / 12.0;
     assert!(approx((r / step).round() * step, r) && r > 1.2 && r < 2.0, "{r}");
     assert_eq!(h.store.doc.get(id).unwrap().kind, ElementKind::RoundedRectangle);
+}
+
+#[test]
+fn rect_key_cycles_variants_and_remembers_the_last() {
+    let mut h = H::new();
+    let press = |h: &mut H| h.cmd(Command::CycleRect);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::Rectangle, "first press: the default variant");
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::RoundedRectangle);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::Rectangle, "wraps around");
+    press(&mut h);
+    // Another tool, then back: R / 2 returns to the last variant, not the first.
+    h.tool(Tool::Ellipse);
+    assert_eq!(h.tools.rect_variant, Tool::RoundedRectangle);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::RoundedRectangle);
+    // Drawing hands back to select; the variant sticks for the next press.
+    h.drag((100.0, 100.0), (200.0, 200.0), NONE);
+    assert_eq!(h.tools.tool, Tool::Select);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::RoundedRectangle);
+    // Picking a variant directly (the dropdown) also updates it.
+    h.tool(Tool::Rectangle);
+    h.tool(Tool::Select);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::Rectangle);
 }
 
 #[test]
@@ -596,8 +627,9 @@ fn keymap_basics() {
     let cmd = Modifiers { ctrl: true, ..NONE };
     assert_eq!(command_for_key("z", "KeyZ", cmd), Some(Command::Undo));
     assert_eq!(command_for_key("Z", "KeyZ", Modifiers { shift: true, ..cmd }), Some(Command::Redo));
-    assert_eq!(command_for_key("r", "KeyR", NONE), Some(Command::SetTool(Tool::Rectangle)));
-    assert_eq!(command_for_key("u", "KeyU", NONE), Some(Command::SetTool(Tool::RoundedRectangle)));
+    assert_eq!(command_for_key("r", "KeyR", NONE), Some(Command::CycleRect));
+    assert_eq!(command_for_key("2", "Digit2", NONE), Some(Command::CycleRect));
+    assert_eq!(command_for_key("u", "KeyU", NONE), None);
     assert_eq!(command_for_key("]", "BracketRight", cmd), Some(Command::BringToFront));
     assert_eq!(command_for_key("c", "KeyC", cmd), None, "copy handled by DOM copy event");
     // DOM contract action names (DESIGN.md §Actions).
