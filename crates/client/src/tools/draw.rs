@@ -335,15 +335,8 @@ fn segment_hits(e: &Element, a: Point, b: Point, tol: f32) -> bool {
     })
 }
 
-/// Is `c` one of the designer's sticky colours (DESIGN.md §9.4)?
+/// Is `c` one of the sticky colours (DESIGN.md §9.4), current or from before the OKLCH palette?
 pub fn is_sticky_color(c: Color) -> bool {
-    const STICKY: [[u8; 4]; 6] = [
-        [255, 224, 102, 255],
-        [250, 162, 193, 255],
-        [116, 192, 252, 255],
-        [140, 233, 154, 255],
-        [255, 192, 120, 255],
-        [177, 151, 252, 255],
-    ];
-    STICKY.contains(&c.0)
+    use crate::render::tokens::{LEGACY_STICKY, STICKY_PALETTE};
+    STICKY_PALETTE.iter().any(|(_, s)| *s == c) || LEGACY_STICKY.contains(&c)
 }

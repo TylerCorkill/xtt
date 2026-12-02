@@ -1,6 +1,7 @@
 //! Visual constants shared by the CPU frame builder and (mirrored) in the WGSL shaders.
 //! Screen-space sizes are in CSS px and get divided by zoom when converted to world units.
 
+use super::tokens::{ACCENT, NEUTRAL, STICKY_PALETTE};
 use xtt_doc::Color;
 
 /// Canvas theme (DESIGN.md §8 tokens). Selected via `Overlay::theme`.
@@ -11,30 +12,47 @@ pub enum Theme {
     Dark,
 }
 
-/// Default ink (`#1e1e1e`); rendered as `DARK_INK` on the dark theme (strokes + text).
-pub const DEFAULT_INK: Color = Color([30, 30, 30, 255]);
-pub const DARK_INK: Color = Color([233, 236, 239, 255]);
-pub const CANVAS_BG_LIGHT: Color = Color([255, 255, 255, 255]);
-pub const CANVAS_BG_DARK: Color = Color([18, 20, 23, 255]);
+/// The stored "default ink" (`Color::BLACK`, `#1e1e1e`). Documents keep it as written, and the
+/// renderer draws it with the theme's ink (`Theme::ink`).
+pub const DEFAULT_INK: Color = Color::BLACK;
+/// Ink as drawn (`--text`): neutral-950 on light, neutral-50 on dark.
+pub const LIGHT_INK: Color = NEUTRAL.get(950);
+pub const DARK_INK: Color = NEUTRAL.get(50);
+/// Text on a dark peer color (neutral-25).
+pub const PALE_INK: Color = NEUTRAL.get(25);
+/// `--canvas-bg`.
+pub const CANVAS_BG_LIGHT: Color = NEUTRAL.get(25);
+pub const CANVAS_BG_DARK: Color = NEUTRAL.get(975);
 
 /// Theme-dependent renderer colors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
+    /// `--selection`: selection box, handles, hover outline and marquee.
     pub accent: Color,
+    /// `--canvas-grid`.
     pub grid_dot: Color,
+    /// Handle centers: `--surface` on light, `--canvas-bg` on dark.
     pub handle_fill: Color,
 }
+
+const LIGHT: Palette = Palette { accent: ACCENT.get(600), grid_dot: NEUTRAL.get(100), handle_fill: NEUTRAL.get(25) };
+const DARK: Palette = Palette { accent: ACCENT.get(400), grid_dot: NEUTRAL.get(900), handle_fill: NEUTRAL.get(975) };
 
 impl Theme {
     pub fn palette(self) -> Palette {
         match self {
-            Theme::Light => Palette { accent: Color([91, 76, 204, 255]), grid_dot: Color([206, 212, 218, 255]), handle_fill: Color([255, 255, 255, 255]) },
-            Theme::Dark => Palette { accent: Color([167, 155, 255, 255]), grid_dot: Color([52, 58, 64, 255]), handle_fill: Color([18, 20, 23, 255]) },
+            Theme::Light => LIGHT,
+            Theme::Dark => DARK,
         }
     }
-    /// Map document colors for display (default ink → light ink on dark canvas).
+    /// Map document colors for display: the default ink becomes the theme's ink; the rest
+    /// render as stored.
     pub fn ink(self, c: Color) -> Color {
-        if self == Theme::Dark && c == DEFAULT_INK { DARK_INK } else { c }
+        match (self, c == DEFAULT_INK) {
+            (Theme::Light, true) => LIGHT_INK,
+            (Theme::Dark, true) => DARK_INK,
+            (_, false) => c,
+        }
     }
     pub fn background(self) -> Color {
         match self {
@@ -48,19 +66,17 @@ pub fn with_alpha(c: Color, a: u8) -> Color {
     Color([c.0[0], c.0[1], c.0[2], a])
 }
 
-/// Text color on a peer color (DESIGN.md §9.1): `#1e1e1e` when relative luminance > 0.207, else white.
-pub fn ink_for(c: Color) -> Color {
-    let lin = |v: u8| {
-        let v = v as f32 / 255.0;
-        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    let l = 0.2126 * lin(c.0[0]) + 0.7152 * lin(c.0[1]) + 0.0722 * lin(c.0[2]);
-    if l > 0.207 { DEFAULT_INK } else { Color([255, 255, 255, 255]) }
+/// Text color on a peer color (DESIGN.md §9.1): whichever of `LIGHT_INK` and `PALE_INK` is
+/// farther from it in OKLab lightness.
+pub const fn ink_for(c: Color) -> Color {
+    let l = c.lightness();
+    if l - LIGHT_INK.lightness() > PALE_INK.lightness() - l { LIGHT_INK } else { PALE_INK }
 }
 
-/// Sticky notes with a transparent fill get this color (= `tools::STICKY_FILL`, spec yellow).
-pub const STICKY_DEFAULT: Color = Color([255, 224, 102, 255]);
-pub const STICKY_TEXT: Color = DEFAULT_INK;
+/// Sticky notes with a transparent fill get this color (= `tools::STICKY_FILL`, yellow-300).
+pub const STICKY_DEFAULT: Color = STICKY_PALETTE[0].1;
+/// Sticky text is the light-theme ink in both themes: sticky colors don't change with the theme.
+pub const STICKY_TEXT: Color = LIGHT_INK;
 /// Opacity multiplier for elements about to be erased (`Overlay::erasing`).
 pub const ERASING_OPACITY: f32 = 0.3;
 

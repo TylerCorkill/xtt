@@ -17,6 +17,7 @@ pub mod gpu;
 pub mod paths;
 pub mod style;
 pub mod text;
+pub mod tokens;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod bench;
 #[cfg(target_arch = "wasm32")]
