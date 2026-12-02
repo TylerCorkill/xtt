@@ -2,21 +2,23 @@
 //!
 //! * 1 — protocol 1: postcard of the derived `Document` serde, i.e. a map of
 //!   id → element whose `stamps` is a `HashMap<FieldTag, Stamp>`, then the clock.
-//! * 2 — current: `xtt_doc::Document`'s own serde (packed stamps). See [`SNAPSHOT_FORMAT`].
+//! * 2 — protocol 2–3: packed stamps with 13 fields (before `arrowheads`), decoded by
+//!   `xtt_doc::DocumentV2`; arrows read as an end head only, which is how they looked.
+//! * 3 — current: `xtt_doc::Document`'s own serde (packed stamps, 14 fields). See [`SNAPSHOT_FORMAT`].
 //!
-//! Op batches are unaffected: `Op` encodes the same in both protocols.
-//! A board loaded from a format-1 snapshot immediately writes a current one (`board.rs`), so
-//! this module can go once every stored board has been opened since the upgrade.
+//! Op batches are unaffected: `Op` encodes the same in every protocol (new fields are
+//! appended variants). A board loaded from an older snapshot immediately writes a current one
+//! (`board.rs`), so this module can go once every stored board has been opened since the upgrade.
 
 use serde::Deserialize;
 use std::collections::HashMap;
 use xtt_doc::{
-    Bindings, Color, Document, Element, ElementId, ElementKind, FieldTag, Point, Stamp, Stamps,
+    Arrowheads, Bindings, Color, Document, Element, ElementId, ElementKind, FieldTag, Point, Stamp, Stamps,
     StrokeStyle, Transform,
 };
 
 /// Storage format written by this build.
-pub const SNAPSHOT_FORMAT: i64 = 2;
+pub const SNAPSHOT_FORMAT: i64 = 3;
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -68,6 +70,7 @@ impl From<ElementV1> for Element {
             z: e.z,
             locked: e.locked,
             bindings: e.bindings,
+            arrowheads: Arrowheads::default(),
             deleted: e.deleted,
             stamps,
             kind_stamp: e.kind_stamp,
@@ -85,6 +88,7 @@ pub fn decode_snapshot(format: i64, bytes: &[u8]) -> anyhow::Result<Document> {
                 d.clock,
             ))
         }
+        2 => Ok(postcard::from_bytes::<xtt_doc::DocumentV2>(bytes)?.0),
         SNAPSHOT_FORMAT => Ok(postcard::from_bytes(bytes)?),
         other => anyhow::bail!("unknown snapshot format {other}"),
     }
@@ -160,9 +164,22 @@ mod tests {
         let got = decode_snapshot(1, &encode_v1(&d)).unwrap();
         assert_eq!(got, d);
         assert_eq!(got.clock(), d.clock());
-        let v2 = postcard::to_allocvec(&d).unwrap();
-        assert_eq!(decode_snapshot(SNAPSHOT_FORMAT, &v2).unwrap(), d);
-        assert!(v2.len() < encode_v1(&d).len());
-        assert!(decode_snapshot(3, &v2).is_err());
+        let v3 = postcard::to_allocvec(&d).unwrap();
+        assert_eq!(decode_snapshot(SNAPSHOT_FORMAT, &v3).unwrap(), d);
+        assert!(v3.len() < encode_v1(&d).len());
+        assert!(decode_snapshot(4, &v3).is_err());
+    }
+
+    #[test]
+    fn v2_snapshot_decodes_with_end_arrowheads() {
+        use xtt_doc::{Field, ops};
+        let mut d = sample_doc();
+        let arrow = ops::create(&mut d, 5, ElementKind::Arrow, vec![Field::StrokeWidth(3.0)]);
+        d.apply(&arrow);
+        let v2 = postcard::to_allocvec(&xtt_doc::DocumentV2(d.clone())).unwrap();
+        let got = decode_snapshot(2, &v2).unwrap();
+        assert_eq!(got, d);
+        assert_eq!(got.get(arrow.id()).unwrap().arrowheads, Arrowheads::END);
+        assert!(decode_snapshot(SNAPSHOT_FORMAT, &v2).is_err());
     }
 }

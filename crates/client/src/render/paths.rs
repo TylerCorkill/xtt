@@ -14,7 +14,7 @@ use lyon::tessellation::{
 };
 use std::cell::RefCell;
 use crate::idmap::IdMap;
-use xtt_doc::{Color, Element, ElementId, ElementKind, Point, StrokeStyle};
+use xtt_doc::{Arrowhead, Color, Element, ElementId, ElementKind, Point, StrokeStyle};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -461,11 +461,18 @@ pub fn tessellate_element(el: &Element, tol: f32, theme: Theme) -> Mesh {
             }
             styled_stroke(&mut mesh, &pts, el.stroke_style, sw, stroke, tol);
             if el.kind == ElementKind::Arrow && pts.len() >= 2 {
-                let tip = pts[pts.len() - 1];
-                // Use the last point that's meaningfully far from the tip for direction.
-                let from = pts.iter().rev().skip(1).find(|p| dist(**p, tip) > sw).copied().unwrap_or(pts[0]);
-                if let Some(h) = arrowhead(from, tip, sw, dist(pts[pts.len() - 2], tip).max(dist(from, tip))) {
-                    stroke_polyline(&mut mesh, &h, false, sw, LineCap::Round, stroke, tol);
+                let (start, end) = (el.arrowheads.start != Arrowhead::None, el.arrowheads.end != Arrowhead::None);
+                let rev: Vec<Point> = if start { pts.iter().rev().copied().collect() } else { Vec::new() };
+                for (on, pts) in [(end, &pts[..]), (start, &rev[..])] {
+                    if !on {
+                        continue;
+                    }
+                    let tip = pts[pts.len() - 1];
+                    // Use the last point that's meaningfully far from the tip for direction.
+                    let from = pts.iter().rev().skip(1).find(|p| dist(**p, tip) > sw).copied().unwrap_or(pts[0]);
+                    if let Some(h) = arrowhead(from, tip, sw, dist(pts[pts.len() - 2], tip).max(dist(from, tip))) {
+                        stroke_polyline(&mut mesh, &h, false, sw, LineCap::Round, stroke, tol);
+                    }
                 }
             }
         }
@@ -504,6 +511,7 @@ pub fn geometry_key(el: &Element, theme: Theme) -> u64 {
     h.add(u32::from_le_bytes(el.stroke_color.0) as u64);
     h.add(u32::from_le_bytes(el.fill_color.0) as u64);
     h.add(el.stroke_style as u64);
+    h.add((el.arrowheads.start as u64) << 8 | el.arrowheads.end as u64);
     h.add(theme as u64);
     h.add(el.points.len() as u64);
     for p in &el.points {
@@ -793,6 +801,32 @@ mod tests {
         assert!(l.indices.iter().all(|&i| (i as usize) < l.verts.len()));
         // vertices are in world space near the line
         assert!(l.verts.iter().all(|v| v.pos[0] >= 8.0 && v.pos[0] <= 112.0 && (v.pos[1] - 20.0).abs() <= 2.0));
+    }
+
+    #[test]
+    fn arrowheads_at_either_end() {
+        use xtt_doc::Arrowheads;
+        let mesh = |a: Arrowheads| {
+            let mut e = line(ElementKind::Arrow, &[(0.0, 0.0), (100.0, 0.0)]);
+            e.arrowheads = a;
+            tessellate_element(&e, 0.1, Theme::Light)
+        };
+        let n = |a| mesh(a).indices.len();
+        let plain = tessellate_element(&line(ElementKind::Line, &[(0.0, 0.0), (100.0, 0.0)]), 0.1, Theme::Light);
+        assert_eq!(n(Arrowheads::NONE), plain.indices.len(), "no heads: just the line");
+        assert_eq!(n(Arrowheads::START), n(Arrowheads::END));
+        assert_eq!(n(Arrowheads::BOTH) - n(Arrowheads::NONE), 2 * (n(Arrowheads::END) - n(Arrowheads::NONE)));
+        // Each head's wings spread back from its own tip: the line runs x 10..110 (offset 10, 20).
+        let spread = |m: &Mesh, x0: f32, x1: f32| m.verts.iter().any(|v| v.pos[0] > x0 && v.pos[0] < x1 && (v.pos[1] - 20.0).abs() > 4.0);
+        let start = mesh(Arrowheads::START);
+        assert!(spread(&start, 10.0, 40.0) && !spread(&start, 80.0, 110.0), "start head at the first point");
+        let end = mesh(Arrowheads::END);
+        assert!(spread(&end, 80.0, 110.0) && !spread(&end, 10.0, 40.0), "end head at the last point");
+        // The content hash sees a change of heads (export, previews).
+        let mut e = line(ElementKind::Arrow, &[(0.0, 0.0), (100.0, 0.0)]);
+        let k = geometry_key(&e, Theme::Light);
+        e.arrowheads = Arrowheads::BOTH;
+        assert_ne!(geometry_key(&e, Theme::Light), k);
     }
 
     #[test]

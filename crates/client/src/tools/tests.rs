@@ -332,6 +332,100 @@ fn arrow_binds_and_follows_shape() {
 }
 
 #[test]
+fn double_arrow_tool_binds_both_ends_and_heads_are_editable() {
+    use xtt_doc::Arrowheads;
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 100.0, 100.0);
+    let b = h.rect(300.0, 0.0, 100.0, 100.0);
+    // 6 picks the arrow; pressing it again switches to the double arrow.
+    for _ in 0..2 {
+        h.ev(InputEvent::KeyDown { key: "6".into(), code: "Digit6".into(), mods: NONE, repeat: false });
+    }
+    assert_eq!(h.tools.tool, Tool::DoubleArrow);
+    h.drag((50.0, 50.0), (350.0, 50.0), NONE);
+    let ops = h.tools.take_ops();
+    let Some(Op::Create { kind, fields, .. }) = ops.iter().find(|o| matches!(o, Op::Create { .. })) else { panic!("create op") };
+    assert_eq!(*kind, ElementKind::Arrow);
+    assert!(fields.contains(&Field::Arrowheads(Arrowheads::BOTH)), "{fields:?}");
+    let arrow = h.tools.selection[0];
+    assert_eq!(h.tools.tool, Tool::Select);
+    let e = h.store.doc.get(arrow).unwrap().clone();
+    assert_eq!(e.arrowheads, Arrowheads::BOTH);
+    // Bindings and re-routing are the same as a one-headed arrow.
+    assert_eq!((e.bindings.start, e.bindings.end), (Some(a), Some(b)));
+    h.drag((399.0, 50.0), (399.0, 250.0), NONE);
+    assert!(geom::abs_points(h.store.doc.get(arrow).unwrap())[1].y > 150.0, "end follows b");
+    h.cmd(Command::Undo);
+
+    // The style panel changes the heads of selected arrows only, one undo step each.
+    h.tools.select(vec![arrow, a]);
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.set_style(&mut ctx, Field::Arrowheads(Arrowheads::START));
+    }
+    assert_eq!(h.store.doc.get(arrow).unwrap().arrowheads, Arrowheads::START);
+    assert!(!h.store.doc.get(a).unwrap().stamps.contains(xtt_doc::FieldTag::Arrowheads), "rect untouched");
+    let (style, mixed) = crate::ui::selection_style(&h.tools.selected_elements(&h.store), h.tools.style);
+    assert_eq!((style.arrowheads, mixed.arrowheads), (Arrowheads::START, false));
+    h.cmd(Command::Undo);
+    assert_eq!(h.store.doc.get(arrow).unwrap().arrowheads, Arrowheads::BOTH);
+    h.cmd(Command::Redo);
+    assert_eq!(h.store.doc.get(arrow).unwrap().arrowheads, Arrowheads::START);
+
+    // The panel doesn't change what the arrow tools draw.
+    h.tool(Tool::Arrow);
+    h.drag((50.0, 300.0), (200.0, 300.0), NONE);
+    let plain = h.tools.selection[0];
+    assert_eq!(h.store.doc.get(plain).unwrap().arrowheads, Arrowheads::END);
+    // Two arrows with different heads read as mixed.
+    let els: Vec<_> = [arrow, plain].iter().map(|id| h.store.doc.get(*id).unwrap()).collect();
+    assert!(crate::ui::selection_style(&els, h.tools.style).1.arrowheads);
+
+    // Copy / paste and duplicate keep the heads.
+    h.tools.select(vec![arrow]);
+    let json = h.tools.copy_selection(&h.store).unwrap();
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.paste(&mut ctx, &json);
+    }
+    let pasted = h.tools.selection[0];
+    assert_ne!(pasted, arrow);
+    assert_eq!(h.store.doc.get(pasted).unwrap().arrowheads, Arrowheads::START);
+    // Clipboards from before the field paste as an end head.
+    let old = json.replace(r#","arrowheads":{"start":"Arrow","end":"None"}"#, "");
+    assert_ne!(old, json);
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.paste(&mut ctx, &old);
+    }
+    assert_eq!(h.store.doc.get(h.tools.selection[0]).unwrap().arrowheads, Arrowheads::END);
+}
+
+#[test]
+fn arrow_key_cycles_variants_and_remembers_the_last() {
+    let mut h = H::new();
+    let press = |h: &mut H| h.cmd(Command::CycleArrow);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::Arrow, "first press: the default variant");
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::DoubleArrow);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::Arrow, "wraps around");
+    press(&mut h);
+    h.tool(Tool::Rectangle);
+    assert_eq!((h.tools.arrow_variant, h.tools.rect_variant), (Tool::DoubleArrow, Tool::Rectangle));
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::DoubleArrow);
+    // The rectangle key keeps its own memory.
+    h.cmd(Command::CycleRect);
+    assert_eq!(h.tools.tool, Tool::Rectangle);
+    h.tool(Tool::Arrow);
+    h.tool(Tool::Select);
+    press(&mut h);
+    assert_eq!(h.tools.tool, Tool::Arrow);
+}
+
+#[test]
 fn rounded_rect_tool_draws_styles_resizes_and_rotates() {
     let mut h = H::new();
     // 2 picks the rectangle; pressing it again switches to the rounded one.
@@ -630,6 +724,8 @@ fn keymap_basics() {
     assert_eq!(command_for_key("r", "KeyR", NONE), Some(Command::CycleRect));
     assert_eq!(command_for_key("2", "Digit2", NONE), Some(Command::CycleRect));
     assert_eq!(command_for_key("u", "KeyU", NONE), None);
+    assert_eq!(command_for_key("a", "KeyA", NONE), Some(Command::CycleArrow));
+    assert_eq!(command_for_key("6", "Digit6", NONE), Some(Command::CycleArrow));
     assert_eq!(command_for_key("]", "BracketRight", cmd), Some(Command::BringToFront));
     assert_eq!(command_for_key("c", "KeyC", cmd), None, "copy handled by DOM copy event");
     // DOM contract action names (DESIGN.md §Actions).

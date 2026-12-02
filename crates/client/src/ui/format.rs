@@ -2,7 +2,7 @@
 
 use crate::net::{ConnState, Denied};
 use crate::tools::Tool;
-use xtt_doc::{Color, ElementKind, Field, StrokeStyle};
+use xtt_doc::{Arrowheads, Color, ElementKind, Field, StrokeStyle};
 
 /// `#rrggbbaa` / `#rrggbb` → Color.
 pub fn parse_hex_color(s: &str) -> Option<Color> {
@@ -57,6 +57,7 @@ pub fn tool_activity(tool: Option<&str>) -> Option<&'static str> {
         Tool::Diamond => "drawing diamonds",
         Tool::Line => "drawing lines",
         Tool::Arrow => "drawing arrows",
+        Tool::DoubleArrow => "drawing double arrows",
         Tool::Pen => "sketching",
         Tool::Text => "writing",
         Tool::Sticky => "adding stickies",
@@ -123,8 +124,25 @@ pub fn style_field(style: &str, value: &str) -> Option<Field> {
         }),
         "font" => Field::FontSize(value.parse().ok()?),
         "opacity" => Field::Opacity((value.parse::<f32>().ok()? / 100.0).clamp(0.0, 1.0)),
+        "arrowheads" => Field::Arrowheads(match value {
+            "none" => Arrowheads::NONE,
+            "start" => Arrowheads::START,
+            "end" => Arrowheads::END,
+            "both" => Arrowheads::BOTH,
+            _ => return None,
+        }),
         _ => return None,
     })
+}
+
+/// `data-value` of the arrowheads segment showing `a`.
+pub fn arrowheads_value(a: Arrowheads) -> &'static str {
+    match a {
+        Arrowheads::NONE => "none",
+        Arrowheads::START => "start",
+        Arrowheads::BOTH => "both",
+        _ => "end",
+    }
 }
 
 pub fn dash_value(s: StrokeStyle) -> &'static str {
@@ -141,7 +159,8 @@ pub fn num_value(v: f32) -> String {
 }
 
 /// Style-panel groups relevant to these element kinds (DESIGN.md: `font` only for
-/// text/sticky; `fill` not for line/arrow/pen/text). `layers`/`actions` need a selection.
+/// text/sticky; `fill` not for line/arrow/pen/text). `layers`/`actions` need a selection, and
+/// so does `arrowheads` (selected arrows; the arrow tool's variant decides new arrows' heads).
 pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static str> {
     let mut g = Vec::new();
     let all = |f: fn(ElementKind) -> bool| !kinds.is_empty() && kinds.iter().all(|k| f(*k));
@@ -160,6 +179,9 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
         g.push("width");
         g.push("dash");
     }
+    if has_selection && any(|k| k == ElementKind::Arrow) {
+        g.push("arrowheads");
+    }
     if any(|k| matches!(k, ElementKind::Text | ElementKind::Sticky)) {
         g.push("font");
     }
@@ -176,6 +198,8 @@ pub fn tool_label(t: Tool) -> &'static str {
     match t {
         Tool::Rectangle => "Rectangle",
         Tool::RoundedRectangle => "Rounded rectangle",
+        Tool::Arrow => "Arrow",
+        Tool::DoubleArrow => "Double arrow",
         _ => t.name(),
     }
 }
@@ -188,7 +212,7 @@ pub fn tool_kind(t: Tool) -> Option<ElementKind> {
         Tool::Ellipse => ElementKind::Ellipse,
         Tool::Diamond => ElementKind::Diamond,
         Tool::Line => ElementKind::Line,
-        Tool::Arrow => ElementKind::Arrow,
+        Tool::Arrow | Tool::DoubleArrow => ElementKind::Arrow,
         Tool::Pen => ElementKind::Freehand,
         Tool::Text => ElementKind::Text,
         Tool::Sticky => ElementKind::Sticky,
@@ -218,6 +242,24 @@ mod tests {
     fn rect_button_labels() {
         assert_eq!(tool_label(Tool::RoundedRectangle), "Rounded rectangle");
         assert_eq!(tool_label(Tool::Rectangle), "Rectangle");
+        assert_eq!(tool_label(Tool::Arrow), "Arrow");
+        assert_eq!(tool_label(Tool::DoubleArrow), "Double arrow");
+        assert_eq!(tool_kind(Tool::DoubleArrow), Some(ElementKind::Arrow));
+        assert_eq!(tool_activity(Some("double-arrow")), Some("drawing double arrows"));
+    }
+
+    #[test]
+    fn arrowheads_style() {
+        for (v, a) in [("none", Arrowheads::NONE), ("start", Arrowheads::START), ("end", Arrowheads::END), ("both", Arrowheads::BOTH)] {
+            assert_eq!(style_field("arrowheads", v), Some(Field::Arrowheads(a)));
+            assert_eq!(arrowheads_value(a), v);
+        }
+        assert_eq!(style_field("arrowheads", "left"), None);
+        // Only for selected arrows: not for the tool alone, nor for other kinds.
+        assert!(style_groups(&[ElementKind::Arrow], true).contains(&"arrowheads"));
+        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true).contains(&"arrowheads"));
+        assert!(!style_groups(&[ElementKind::Arrow], false).contains(&"arrowheads"));
+        assert!(!style_groups(&[ElementKind::Line], true).contains(&"arrowheads"));
     }
 
     #[test]

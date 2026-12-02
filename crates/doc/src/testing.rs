@@ -64,7 +64,12 @@ pub fn arb_field() -> impl Strategy<Value = Field> {
         (proptest::option::of(arb_element_id()), proptest::option::of(arb_element_id()))
             .prop_map(|(start, end)| Field::Bindings(Bindings { start, end })),
         any::<bool>().prop_map(Field::Deleted),
+        (arb_arrowhead(), arb_arrowhead()).prop_map(|(start, end)| Field::Arrowheads(Arrowheads { start, end })),
     ]
+}
+
+pub fn arb_arrowhead() -> impl Strategy<Value = Arrowhead> {
+    prop_oneof![Just(Arrowhead::None), Just(Arrowhead::Arrow)]
 }
 
 pub fn arb_stamp() -> impl Strategy<Value = Stamp> {

@@ -1,7 +1,7 @@
 //! Precise per-kind hit-testing in element-local space (rotation removed).
 
 use xtt_doc::geom::{arrowhead_pad, dist_to_ellipse, dist_to_polyline, point_in_polygon, round_rect_radius, sd_round_box};
-use xtt_doc::{Element, ElementKind, Point};
+use xtt_doc::{Arrowhead, Element, ElementKind, Point};
 
 fn span(a: f32, len: f32) -> (f32, f32) {
     if len < 0.0 { (a + len, a) } else { (a, a + len) }
@@ -69,11 +69,11 @@ pub fn hit_element(e: &Element, p: Point, tolerance: f32) -> bool {
             if dist_to_polyline(l, &e.points) <= reach {
                 return true;
             }
-            if e.kind == ElementKind::Arrow
-                && let Some(end) = e.points.last()
-            {
-                let d = ((l.x - end.x).powi(2) + (l.y - end.y).powi(2)).sqrt();
-                return d <= tolerance + arrowhead_pad(e.stroke_width) * 0.6;
+            if e.kind == ElementKind::Arrow {
+                let reach = tolerance + arrowhead_pad(e.stroke_width) * 0.6;
+                let near = |tip: &Point| ((l.x - tip.x).powi(2) + (l.y - tip.y).powi(2)).sqrt() <= reach;
+                let ends = [(e.arrowheads.start, e.points.first()), (e.arrowheads.end, e.points.last())];
+                return ends.into_iter().any(|(head, tip)| head != Arrowhead::None && tip.is_some_and(near));
             }
             false
         }
@@ -159,6 +159,12 @@ mod tests {
         let mut a = l.clone();
         a.kind = ElementKind::Arrow;
         assert!(hit_element(&a, p(104.0, 100.0), 1.0));
+        // The extra reach follows the heads: past the start only with a start head.
+        assert!(!hit_element(&a, p(-4.0, 0.0), 1.0));
+        a.arrowheads = xtt_doc::Arrowheads::BOTH;
+        assert!(hit_element(&a, p(-4.0, 0.0), 1.0));
+        a.arrowheads = xtt_doc::Arrowheads::NONE;
+        assert!(!hit_element(&a, p(104.0, 100.0), 1.0));
         let t = el(ElementKind::Text, 80.0, 20.0);
         assert!(hit_element(&t, p(40.0, 10.0), 0.0));
         assert!(!hit_element(&t, p(85.0, 10.0), 2.0));

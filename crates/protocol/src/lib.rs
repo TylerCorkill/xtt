@@ -13,6 +13,8 @@
 //!    in [`ServerMsg::PeerPresenceBatch`] ticks, and large server frames are compressed.
 //!  * 3 — board access control: [`ErrorCode::SignInRequired`] / [`ErrorCode::Forbidden`]
 //!    before a close with 4401 / 4403. Identity comes from the session cookie, not Hello.
+//!  * 4 — `Field::Arrowheads` / `Element::arrowheads` (heads at either end of an arrow):
+//!    `Element` stamps pack 14 fields. Older clients are refused and reload.
 //!
 //! OWNER: Eng 2. Changes here must be announced to Eng 1 (server) and QA.
 
@@ -21,7 +23,7 @@ use serde::{Deserialize, Serialize};
 pub mod frame;
 pub use xtt_doc::{ClientId, Element, ElementId, Op};
 
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 /// Server rejects client frames larger than this.
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 /// Client accepts server frames up to this size (a `Welcome` snapshot of a big board

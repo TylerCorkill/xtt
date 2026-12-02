@@ -12,9 +12,9 @@ Open the URL, then share the `/b/<id>` link (or open it in a second window) to c
 Env: `XTT_ADDR` (listen addr), `XTT_DB` (SQLite path, default `./xtt.db`), `XTT_WEB_DIR` (default `web`), `XTT_PUBLIC_ORIGIN` (e.g. `https://xtt.me`; when set, other hosts such as `*.fly.dev` are redirected to it or refused, and WebSocket `Origin` must match).
 
 ## Features
-Infinite canvas (pan/zoom/fit, grid) · select, hand, rectangle, rounded rectangle, ellipse, diamond, line, arrow (binds to
+Infinite canvas (pan/zoom/fit, grid) · select, hand, rectangle, rounded rectangle, ellipse, diamond, line, arrow and double arrow (binds to
 shapes), pen, text, sticky, eraser · move/resize/rotate, multi-select, duplicate, copy/paste, z-order,
-lock · style panel (stroke, fill, width, dash, opacity, font size) · per-user undo/redo · live cursors,
+lock · style panel (stroke, fill, width, dash, arrowheads, opacity, font size) · per-user undo/redo · live cursors,
 presence avatars, remote selections · offline edit queue + reconnect resync · persistence · PNG export ·
 light/dark · keyboard shortcuts (`?`).
 

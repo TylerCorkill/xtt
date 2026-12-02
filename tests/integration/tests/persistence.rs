@@ -55,6 +55,38 @@ async fn rounded_rectangle_syncs_and_survives_restart_and_snapshot() {
 }
 
 #[tokio::test]
+async fn arrowheads_sync_and_survive_restart_and_snapshot() {
+    // Snapshot after every batch so the restart reads the heads back from a snapshot too.
+    let mut server = TestServer::start_with(&[("XTT_SNAPSHOT_EVERY", "1"), ("XTT_SNAPSHOT_SECS", "0")]).await;
+    let board = unique_board("arrowheads");
+    let mut a = Client::join(&server, &board, 1).await;
+    let mut b = Client::join(&server, &board, 2).await;
+    let (plain, op) = a.create(ElementKind::Arrow, 0.0, 0.0);
+    a.send_ops(vec![op]);
+    let (double, op) = a.create(ElementKind::Arrow, 0.0, 100.0);
+    let heads = a.set(double, Field::Arrowheads(Arrowheads::BOTH));
+    a.send_ops(vec![op, heads]);
+    a.wait_acked().await;
+    b.pump_until("heads", Duration::from_secs(5), |c| c.doc.get(double).is_some_and(|e| e.arrowheads == Arrowheads::BOTH)).await;
+    // An arrow that never wrote the field keeps the end head.
+    assert_eq!(b.doc.get(plain).unwrap().arrowheads, Arrowheads::END);
+    // A peer edits them (LWW like any field).
+    let none = b.set(double, Field::Arrowheads(Arrowheads::START));
+    b.send_ops(vec![none]);
+    b.wait_acked().await;
+    a.pump_until("start head", Duration::from_secs(5), |c| c.doc.get(double).is_some_and(|e| e.arrowheads == Arrowheads::START)).await;
+    let off = a.disconnect();
+    drop(b);
+    server.restart().await;
+    let a = off.reconnect().await;
+    assert_eq!(a.doc.get(double).map(|e| e.arrowheads), Some(Arrowheads::START));
+    let fresh = Client::join(&server, &board, 3).await;
+    assert_eq!(fresh.doc.get(double).map(|e| e.arrowheads), Some(Arrowheads::START));
+    assert_eq!(fresh.doc.get(plain).map(|e| e.arrowheads), Some(Arrowheads::END));
+    assert_converged(&server, &board, &[a, fresh]).await;
+}
+
+#[tokio::test]
 async fn many_batches_survive_restart_past_snapshot_threshold() {
     // Small thresholds so a few hundred batches cross snapshot + truncation several times.
     let mut server = TestServer::start_with(&[("XTT_SNAPSHOT_EVERY", "50"), ("XTT_SNAPSHOT_SECS", "0"), ("XTT_RETAIN_OPS", "100")]).await;

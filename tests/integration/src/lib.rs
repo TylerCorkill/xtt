@@ -753,7 +753,7 @@ pub fn random_batch(c: &mut Client, rng: &mut Rng) -> Vec<Op> {
     let n = 1 + rng.below(3);
     let mut ops = Vec::new();
     for _ in 0..n {
-        let field = match rng.below(10) {
+        let field = match rng.below(11) {
             0 => Field::Transform(Transform {
                 x: rng.f(-2000.0, 2000.0),
                 y: rng.f(-2000.0, 2000.0),
@@ -769,7 +769,8 @@ pub fn random_batch(c: &mut Client, rng: &mut Rng) -> Vec<Op> {
             6 => Field::Opacity(rng.f(0.1, 1.0)),
             7 => Field::Deleted(rng.below(3) == 0),
             8 => Field::Z(xtt_doc::zindex::between(c.doc.top_z(), None)),
-            _ => Field::StrokeStyle([StrokeStyle::Solid, StrokeStyle::Dashed, StrokeStyle::Dotted][rng.below(3) as usize]),
+            9 => Field::StrokeStyle([StrokeStyle::Solid, StrokeStyle::Dashed, StrokeStyle::Dotted][rng.below(3) as usize]),
+            _ => Field::Arrowheads([Arrowheads::NONE, Arrowheads::START, Arrowheads::END, Arrowheads::BOTH][rng.below(4) as usize]),
         };
         ops.push(c.set(id, field));
     }

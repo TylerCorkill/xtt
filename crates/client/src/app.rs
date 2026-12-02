@@ -1045,6 +1045,7 @@ mod imp {
             let view = View {
                 tool: self.tools.tool,
                 rect_variant: self.tools.rect_variant,
+                arrow_variant: self.tools.arrow_variant,
                 tool_lock: self.tools.tool_lock,
                 style,
                 mixed,
