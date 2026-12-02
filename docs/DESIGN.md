@@ -433,12 +433,25 @@ Ink, then step 600 of gray (neutral), red, orange, green, blue, violet, pink
 (`render::tokens::STROKE_PALETTE`). Yellow has no stroke: at 600 it falls under 3:1 on the canvas.
 
 **Ink** is stored as `Color::BLACK` (`[30,30,30,255]`, unchanged so existing boards keep working)
-and drawn with the theme's ink, neutral-950 on light and neutral-50 on dark (`Theme::ink`).
-Other colours render as stored.
+and drawn with the theme's ink, neutral-950 on light and neutral-50 on dark.
 
-### 9.3 Fill palette (8)
-Transparent (default, `[0,0,0,0]`), then step 200 of gray, red, orange, yellow, green, blue, violet
-(`FILL_PALETTE`).
+**Dark theme (#42):** the document stores the light value; on the dark theme the renderer draws
+the same hue at the mirrored step (s → 1000 − s: strokes 600 → 400, fills 200 → 800), through
+`Theme::color` and `render::style::DARK_PAIRS`. The swatch values from before the OKLCH palette
+(strokes `#868e96 #e03131 #f08c00 #2f9e44 #1971c2 #6741d9 #c2255c`, fills `#e9ecef #ffc9c9
+#ffd8a8 #ffec99 #b2f2bb #a5d8ff #d0bfff`) map to the dark variant of their hue too. Other colours
+render as stored on both themes. Each swatch carries `--c` (light) and `--cd` (dark), and the
+`render::tokens` tests keep them in step with the renderer. PNG export draws in the theme shown.
+
+### 9.3 Fill palette — style panel order
+None (`Color::TRANSPARENT`, `[0,0,0,0]`), default grey, then step 200 of red, orange, yellow,
+green, blue, violet. `FILL_PALETTE` also has gray (neutral-200): it maps to neutral-800 on dark
+for boards that use it but isn't in the picker.
+
+**Default grey** is `--fill-default`, neutral-500 at 15 % (`#9399a226`, `style::DEFAULT_FILL`),
+drawn as stored on both themes. New rectangles, ellipses and diamonds get it; lines, arrows,
+freehand and text start with none. "None" is a stored value, so it survives a reload and sticks
+for the next shape.
 
 ### 9.4 Sticky notes (6) — fill; text is always neutral-950
 Step 300 of yellow (default), pink, blue, green, orange, violet (`STICKY_PALETTE`), the same in
@@ -451,7 +464,7 @@ font M (20), text top-left aligned, stroke none.
 * Stroke style: solid (default), dashed (dash 8 gap 6 × width), dotted (dot = width, gap 2×width + 2).
 * Font sizes: S **16**, M **20** (default), L **28**, XL **36**; line-height 1.25.
 * Opacity: 0–100 step 10, default 100.
-* Defaults for new elements: stroke Ink, fill Transparent, width 2, solid, opacity 100, font 20.
+* Defaults for new elements: stroke Ink, fill Default grey (rectangle, ellipse, diamond; none for the rest), width 2, solid, opacity 100, font 20.
   The style panel edits the **current style** (used for the next element) when nothing is
   selected, and the selection's style when something is selected (and also updates the current style).
 

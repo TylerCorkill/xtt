@@ -151,7 +151,7 @@ pub async fn render_demo(canvas_id: String, count: u32) -> Result<String, JsValu
                 let s = &mut *s;
                 let refs: Vec<&Element> = s.elements.iter().collect();
                 let b = super::content_bounds(&refs, 20.0).unwrap_or_default();
-                s.renderer.export_png(&refs, b, 1.0, Color([255, 255, 255, 255]))
+                s.renderer.export_png(&refs, b, 1.0, super::Theme::Light)
             };
             let png = fut.await.map_err(|e| JsValue::from_str(&e))?;
             Ok(js_sys::Uint8Array::from(&png[..]).into())

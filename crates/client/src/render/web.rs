@@ -1,10 +1,10 @@
 //! Browser surface: WebGPU (preferred) or WebGL2 via wgpu, bound to an HtmlCanvasElement.
 
 use super::gpu::Gpu;
-use super::{PngFuture, RenderStats, Renderer, Scene};
+use super::{PngFuture, RenderStats, Renderer, Scene, Theme};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::HtmlCanvasElement;
-use xtt_doc::{Color, Element};
+use xtt_doc::Element;
 use xtt_protocol::Rect;
 
 pub struct WebRenderer {
@@ -198,7 +198,7 @@ impl Renderer for WebRenderer {
         self.gpu.needs_redraw()
     }
 
-    fn export_png(&mut self, elements: &[&Element], bounds: Rect, scale: f32, background: Color) -> PngFuture {
-        self.gpu.export_png(elements, bounds, scale, background)
+    fn export_png(&mut self, elements: &[&Element], bounds: Rect, scale: f32, theme: Theme) -> PngFuture {
+        self.gpu.export_png(elements, bounds, scale, theme)
     }
 }

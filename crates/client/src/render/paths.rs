@@ -443,8 +443,8 @@ pub fn tessellate_element(el: &Element, tol: f32, theme: Theme) -> Mesh {
         return mesh;
     }
     let sw = el.stroke_width.max(0.1);
-    let stroke = with_opacity(theme.ink(el.stroke_color), el.opacity);
-    let fill = with_opacity(el.fill_color, el.opacity);
+    let stroke = with_opacity(theme.color(el.stroke_color), el.opacity);
+    let fill = with_opacity(theme.color(el.fill_color), el.opacity);
     match el.kind {
         ElementKind::Freehand => {
             if el.stroke_style == StrokeStyle::Solid {
@@ -633,7 +633,7 @@ impl PathCache {
         }
         self.live_used = true;
         self.misses += 1;
-        let color = with_opacity(theme.ink(el.stroke_color), el.opacity);
+        let color = with_opacity(theme.color(el.stroke_color), el.opacity);
         let l = self.live.as_mut().expect("live entry");
         for &p in &el.points[l.stroke.consumed..] {
             l.stroke.push(p);

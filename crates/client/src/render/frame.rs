@@ -347,9 +347,9 @@ fn shape_instance(el: &Element, theme: Theme) -> ShapeInstance {
     let half = [w * 0.5, h * 0.5];
     let center = [t.x + t.w * 0.5, t.y + t.h * 0.5];
     let (kind, radius, fill, flags) = match el.kind {
-        ElementKind::Rectangle => (KIND_RECT, RECT_CORNER_RADIUS.min(w.min(h) * 0.25), el.fill_color, 0),
-        ElementKind::Ellipse => (KIND_ELLIPSE, 0.0, el.fill_color, 0),
-        ElementKind::Diamond => (KIND_DIAMOND, 0.0, el.fill_color, 0),
+        ElementKind::Rectangle => (KIND_RECT, RECT_CORNER_RADIUS.min(w.min(h) * 0.25), theme.color(el.fill_color), 0),
+        ElementKind::Ellipse => (KIND_ELLIPSE, 0.0, theme.color(el.fill_color), 0),
+        ElementKind::Diamond => (KIND_DIAMOND, 0.0, theme.color(el.fill_color), 0),
         _ => {
             let fill = if el.fill_color.0[3] == 0 { STICKY_DEFAULT } else { el.fill_color };
             (KIND_STICKY, STICKY_CORNER_RADIUS.min(w.min(h) * 0.25), fill, FLAG_NO_STROKE)
@@ -361,7 +361,7 @@ fn shape_instance(el: &Element, theme: Theme) -> ShapeInstance {
         params: [t.rotation, el.stroke_width.max(0.0), radius, el.opacity.clamp(0.0, 1.0)],
         kind: kind | dash_bits(el.stroke_style) | flags,
         fill: fill.0,
-        stroke: theme.ink(el.stroke_color).0,
+        stroke: theme.color(el.stroke_color).0,
         _pad: 0,
     }
 }
@@ -375,7 +375,7 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
     let key = el.id.0.as_u128();
     let (x, y, wrap, align, vcenter, color) = match el.kind {
         ElementKind::Text => {
-            (t.x, t.y, (t.w > 1.0).then_some(t.w), Align::Left, None, paths::with_opacity(theme.ink(el.stroke_color), el.opacity))
+            (t.x, t.y, (t.w > 1.0).then_some(t.w), Align::Left, None, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
         }
         ElementKind::Sticky => (
             t.x + STICKY_PADDING,
@@ -940,8 +940,15 @@ mod tests {
         ink.stroke_color = DEFAULT_INK;
         let red = {
             let mut r = el(ElementKind::Ellipse, 200.0, 0.0);
-            r.stroke_color = Color([224, 49, 49, 255]);
+            r.stroke_color = Color([0xdd, 0x34, 0x38, 255]);
+            r.fill_color = Color([0xff, 0xd4, 0xcf, 255]);
             r
+        };
+        let custom = {
+            let mut c = el(ElementKind::Diamond, 400.0, 0.0);
+            c.stroke_color = Color([1, 2, 3, 255]);
+            c.fill_color = crate::render::style::DEFAULT_FILL;
+            c
         };
         let ov = Overlay {
             theme: Theme::Dark,
@@ -952,9 +959,15 @@ mod tests {
             ],
             ..Default::default()
         };
-        let f = build(&[ink, red], &ov);
+        let f = build(&[ink.clone(), red.clone(), custom.clone()], &ov);
         assert_eq!(f.content.shapes[0].stroke, DARK_INK.0, "default ink flips on dark");
-        assert_eq!(f.content.shapes[1].stroke, [224, 49, 49, 255], "other colors untouched");
+        assert_eq!(f.content.shapes[1].stroke, [0xff, 0x90, 0x88, 255], "palette stroke → dark variant");
+        assert_eq!(f.content.shapes[1].fill, [0x92, 0x0b, 0x18, 255], "palette fill → dark variant");
+        assert_eq!(f.content.shapes[2].stroke, [1, 2, 3, 255], "custom colors untouched");
+        assert_eq!(f.content.shapes[2].fill, crate::render::style::DEFAULT_FILL.0, "default fill is the same on both");
+        let light = build(&[ink, red, custom], &Overlay::default());
+        assert_eq!(light.content.shapes[1].stroke, [0xdd, 0x34, 0x38, 255], "light renders as stored");
+        assert_eq!(light.content.shapes[1].fill, [0xff, 0xd4, 0xcf, 255]);
         assert!((f.content.shapes[1].params[3] - ERASING_OPACITY).abs() < 1e-6, "erasing dims");
         assert_eq!(f.overlay.texts[0].color, LIGHT_INK.0, "dark ink on amber pill");
         assert_eq!(f.overlay.texts[1].color, PALE_INK.0, "pale ink on red pill");

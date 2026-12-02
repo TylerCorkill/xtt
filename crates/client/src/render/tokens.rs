@@ -72,7 +72,7 @@ pub const RAMPS: [&Ramp; 9] = [&NEUTRAL, &ACCENT, &BLUE, &RED, &ORANGE, &YELLOW,
 // ---- Canvas palettes (DESIGN.md §9.3–9.4). Documents store these sRGB values. ----
 
 /// Stroke swatches after ink: step 600. Ink itself is stored as `Color::BLACK` and drawn
-/// with the theme's ink (`style::Theme::ink`).
+/// with the theme's ink (`style::Theme::color`).
 pub const STROKE_PALETTE: [(&str, Color); 7] = [
     ("Gray", NEUTRAL.get(600)),
     ("Red", RED.get(600)),
@@ -159,10 +159,17 @@ mod tests {
         }
     }
 
-    /// Each swatch's `data-value` (what gets stored) is the sRGB of the ramp var its `--c` names.
+    /// Each swatch's `data-value` (what gets stored) is the sRGB of the ramp var its `--c` names,
+    /// and its `--cd` (shown on the dark theme) is what the renderer draws there.
     #[test]
     fn swatches_match_tokens() {
+        use crate::render::style::{DEFAULT_FILL, Theme};
+        let ramp_var = |var: &str| {
+            let (name, step) = var.rsplit_once('-').unwrap();
+            RAMPS.iter().find(|r| r.name == name).unwrap().get(step.parse().unwrap())
+        };
         let mut seen = 0;
+        let mut dark = 0;
         for tag in HTML.split("<button").skip(1).map(|t| &t[..t.find('>').unwrap()]) {
             if !tag.contains("class=\"swatch") {
                 continue;
@@ -176,17 +183,27 @@ mod tests {
                 assert_eq!(value, Color::TRANSPARENT, "only \"none\" has no --c: {tag}");
                 continue;
             };
-            let var = style.strip_prefix("--c:var(--").and_then(|s| s.strip_suffix(')')).expect(tag);
+            let (c, cd) = style.split_once(';').map_or((style, None), |(c, d)| (c, Some(d)));
+            let var = c.strip_prefix("--c:var(--").and_then(|s| s.strip_suffix(')')).expect(tag);
             seen += 1;
-            if var == "ink" {
-                assert_eq!(value, Color::BLACK, "{tag}");
-                continue;
+            match var {
+                "ink" => assert_eq!(value, Color::BLACK, "{tag}"),
+                "fill-default" => assert_eq!(value, DEFAULT_FILL, "{tag}"),
+                _ => assert_eq!(color_to_hex(value), color_to_hex(ramp_var(var)), "{tag}"),
             }
-            let (name, step) = var.rsplit_once('-').unwrap();
-            let ramp = RAMPS.iter().find(|r| r.name == name).unwrap();
-            assert_eq!(color_to_hex(value), color_to_hex(ramp.get(step.parse().unwrap())), "{tag}");
+            if let Some(cd) = cd {
+                let var = cd.strip_prefix("--cd:var(--").and_then(|s| s.strip_suffix(')')).expect(tag);
+                assert_eq!(color_to_hex(Theme::Dark.color(value)), color_to_hex(ramp_var(var)), "{tag}");
+                dark += 1;
+            } else if tag.contains("data-sticky=\"false\"") || tag.contains("data-style=\"stroke\"") {
+                // Only the theme-aware ink and the translucent default fill need no --cd.
+                assert!(matches!(var, "ink" | "fill-default"), "missing --cd: {tag}");
+            }
         }
-        assert_eq!(seen, 1 + STROKE_PALETTE.len() + FILL_PALETTE.len() + STICKY_PALETTE.len());
+        // Ink + 7 strokes; none, default and the fills but gray (it stays in the palette for
+        // boards that use it); the stickies.
+        assert_eq!(seen, 1 + STROKE_PALETTE.len() + 1 + (FILL_PALETTE.len() - 1) + STICKY_PALETTE.len());
+        assert_eq!(dark, STROKE_PALETTE.len() + FILL_PALETTE.len() - 1);
     }
 
     /// The design system's ramp hexes for a few steps, to catch a conversion drift. Its

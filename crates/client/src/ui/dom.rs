@@ -620,11 +620,14 @@ impl Ui {
             let _ = s.set_property("min-height", "");
             let _ = s.set_property("box-sizing", "content-box");
             let c = edit.color.0;
-            // Default ink follows the theme (designer: CSS --text); others render as stored.
+            // Default ink follows the theme (designer: CSS --text); other palette colors take
+            // their dark variant on the dark theme, as the renderer draws them.
             if c == xtt_doc::Color::BLACK.0 {
                 let _ = s.set_property("color", "");
             } else {
-                let _ = s.set_property("color", &css_rgba(c));
+                let dark = self.doc.document_element().and_then(|e| e.get_attribute("data-theme")).as_deref() == Some("dark");
+                let theme = if dark { crate::render::Theme::Dark } else { crate::render::Theme::Light };
+                let _ = s.set_property("color", &css_rgba(theme.color(Color(c)).0));
             }
             autosize(&ta, false);
         }
