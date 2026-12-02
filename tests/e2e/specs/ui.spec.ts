@@ -23,7 +23,7 @@ test.describe('shortcuts, a11y, backend', () => {
     }
   });
 
-  test('2 cycles the rectangle variants on one toolbar button; the caret menu picks one', async ({ alice, board }) => {
+  test('2 cycles the rectangle variants on one toolbar button; hovering it shows a menu', async ({ alice, board }) => {
     await openBoard(alice, board);
     await alice.locator('#board').focus();
     const rect = alice.locator('#toolbar [data-tool-group="rect"]');
@@ -49,24 +49,26 @@ test.describe('shortcuts, a11y, backend', () => {
     await alice.keyboard.press('r');
     await expectTool('rounded-rectangle');
 
-    // Caret menu: lists both, marks the current one, picks and closes.
+    // Hover menu: lists both, marks the current one, picks and closes.
     const menu = alice.locator('#rect-menu');
-    await alice.locator('#rect-menu-btn').click();
+    await expect(alice.locator('#rect-menu-btn')).toHaveCount(0); // no separate caret
+    await rect.hover();
     await expect(menu).toBeVisible();
-    await expect(alice.locator('#rect-menu-btn')).toHaveAttribute('aria-expanded', 'true');
+    await expect(rect).toHaveAttribute('aria-expanded', 'true');
     await expect(menu.locator('[aria-checked="true"]')).toHaveAttribute('data-tool', 'rounded-rectangle');
-    await menu.locator('[data-tool="rectangle"]').click();
+    await menu.locator('[data-tool="rectangle"]').click(); // pointer crosses the gap from the button
     await expect(menu).toBeHidden();
     await expectTool('rectangle');
-    // Escape and outside clicks close it without changing the tool.
-    await alice.locator('#rect-menu-btn').click();
+    // Moving away closes it without changing the tool. Escape closes it too.
+    await rect.hover();
+    await expect(menu).toBeVisible();
+    await alice.mouse.move(640, 600);
+    await expect(menu).toBeHidden();
+    await expect(rect).toHaveAttribute('aria-expanded', 'false');
+    await rect.hover();
     await expect(menu).toBeVisible();
     await alice.keyboard.press('Escape');
     await expect(menu).toBeHidden();
-    await alice.locator('#rect-menu-btn').click();
-    await alice.mouse.click(640, 600);
-    await expect(menu).toBeHidden();
-    await expect(alice.locator('#rect-menu-btn')).toHaveAttribute('aria-expanded', 'false');
   });
 
   test('shortcuts are ignored while typing text', async ({ alice, board, request }) => {

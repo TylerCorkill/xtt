@@ -380,7 +380,6 @@ impl Ui {
                 let label = tool_label(v.rect_variant);
                 set_attr(b, "data-tool", v.rect_variant.name());
                 set_attr(b, "aria-label", label);
-                set_attr(b, "title", &rect_button_title(v.rect_variant));
                 set_attr(b, "aria-pressed", if v.tool.is_rect() { "true" } else { "false" });
                 if let Ok(Some(u)) = b.query_selector("use") {
                     set_attr(&u, "href", &format!("#i-{}", v.rect_variant.name()));

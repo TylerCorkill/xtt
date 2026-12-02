@@ -185,11 +185,6 @@ pub fn tool_label(t: Tool) -> &'static str {
     }
 }
 
-/// Tooltip of the shared rectangle button showing `variant`.
-pub fn rect_button_title(variant: Tool) -> String {
-    format!("{} — R (press again to switch)", tool_label(variant))
-}
-
 /// Element kind a drawing tool creates (for the style panel before anything is selected).
 pub fn tool_kind(t: Tool) -> Option<ElementKind> {
     Some(match t {
@@ -227,7 +222,7 @@ mod tests {
     #[test]
     fn rect_button_labels() {
         assert_eq!(tool_label(Tool::RoundedRectangle), "Rounded rectangle");
-        assert_eq!(rect_button_title(Tool::Rectangle), "Rectangle — R (press again to switch)");
+        assert_eq!(tool_label(Tool::Rectangle), "Rectangle");
     }
 
     #[test]

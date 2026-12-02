@@ -28,7 +28,6 @@
     <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 12.5V6a1.5 1.5 0 013 0v5"/><path d="M11 10.5V4.5a1.5 1.5 0 013 0v6"/><path d="M14 10.5V6a1.5 1.5 0 013 0v7.5c0 3.9-2.6 6.5-6.2 6.5-2.6 0-4.1-1.2-5.5-3.5L3.6 13.6a1.5 1.5 0 012.5-1.6L8 14.5"/></symbol>
     <symbol id="i-rectangle" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="13" rx="2"/></symbol>
     <symbol id="i-rounded-rectangle" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="13" rx="5"/></symbol>
-    <symbol id="i-caret" viewBox="0 0 24 24"><path d="M8 10l4 4 4-4"/></symbol>
     <symbol id="i-ellipse" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="7"/></symbol>
     <symbol id="i-diamond" viewBox="0 0 24 24"><path d="M12 3.5l8.5 8.5-8.5 8.5L3.5 12z" stroke-linejoin="round"/></symbol>
     <symbol id="i-line" viewBox="0 0 24 24"><path d="M5 19L19 5"/></symbol>
@@ -107,11 +106,8 @@
       <button type="button" class="tool" data-tool="hand" data-shortcut="H" aria-pressed="false" aria-label="Hand (pan)" aria-keyshortcuts="H" title="Hand — H or hold Space"><svg class="icon"><use href="#i-hand"/></svg></button>
       <span class="sep" role="separator"></span>
       <!-- Rectangle variants share one button: Rust sets its data-tool, label and icon to the
-           last variant used; R / 2 cycles them, the caret opens #rect-menu. -->
-      <span class="tool-group">
-        <button type="button" class="tool" data-tool="rectangle" data-tool-group="rect" data-shortcut="R" aria-pressed="false" aria-label="Rectangle" aria-keyshortcuts="R 2" title="Rectangle — R (press again to switch)"><svg class="icon"><use href="#i-rectangle"/></svg><span class="tool-key">2</span></button>
-        <button type="button" id="rect-menu-btn" class="tool-caret" aria-haspopup="menu" aria-expanded="false" aria-controls="rect-menu" aria-label="Rectangle shapes" title="Rectangle shapes"><svg class="icon"><use href="#i-caret"/></svg></button>
-      </span>
+           last variant used; R / 2 cycles them, hovering it opens #rect-menu. -->
+      <button type="button" class="tool" data-tool="rectangle" data-tool-group="rect" data-shortcut="R" aria-pressed="false" aria-label="Rectangle" aria-keyshortcuts="R 2" aria-haspopup="menu" aria-expanded="false" aria-controls="rect-menu"><svg class="icon"><use href="#i-rectangle"/></svg><span class="tool-key">2</span></button>
       <button type="button" class="tool" data-tool="ellipse" data-shortcut="O" aria-pressed="false" aria-label="Ellipse" aria-keyshortcuts="O 3" title="Ellipse — O"><svg class="icon"><use href="#i-ellipse"/></svg><span class="tool-key">3</span></button>
       <button type="button" class="tool" data-tool="diamond" data-shortcut="D" aria-pressed="false" aria-label="Diamond" aria-keyshortcuts="D 4" title="Diamond — D"><svg class="icon"><use href="#i-diamond"/></svg><span class="tool-key">4</span></button>
       <button type="button" class="tool" data-tool="line" data-shortcut="L" aria-pressed="false" aria-label="Line" aria-keyshortcuts="L 5" title="Line — L"><svg class="icon"><use href="#i-line"/></svg><span class="tool-key">5</span></button>
@@ -627,22 +623,30 @@
     bs[n].focus(); e.preventDefault(); e.stopPropagation();
   });
 
-  /* ---- Rectangle variants menu (caret beside the rectangle tool; Rust picks the tool) ---- */
+  /* ---- Rectangle variants menu: opens on hover of the rectangle tool (Rust picks the tool) ---- */
   (function () {
-    var btn = $('#rect-menu-btn'), menu = $('#rect-menu');
+    var btn = $('#toolbar [data-tool-group="rect"]'), menu = $('#rect-menu');
     if (!btn || !menu) return;
+    var closeTimer = 0;
     function items() { return Array.prototype.slice.call(menu.querySelectorAll('[role^=menuitem]')); }
     function setOpen(open, focus) {
-      if (open) {
-        var r = btn.parentNode.getBoundingClientRect();
+      clearTimeout(closeTimer);
+      if (open && menu.hidden) {
+        var r = btn.getBoundingClientRect();
         menu.style.left = Math.max(8, Math.min(r.left, innerWidth - 240)) + 'px';
-        menu.style.top = (r.bottom + 8) + 'px';
+        menu.style.top = (r.bottom + 6) + 'px';
       }
       menu.hidden = !open;
       btn.setAttribute('aria-expanded', String(open));
       if (open && focus) (menu.querySelector('[aria-checked=true]') || items()[0]).focus();
     }
-    btn.addEventListener('click', function (e) { setOpen(menu.hidden, e.detail === 0 /* keyboard */); });
+    /* Close a moment after the pointer leaves both, so it can cross the gap into the menu. */
+    function closeSoon() { clearTimeout(closeTimer); closeTimer = setTimeout(function () { setOpen(false); }, 200); }
+    function isMouse(e) { return e.pointerType === 'mouse' || e.pointerType === 'pen'; }
+    btn.addEventListener('pointerenter', function (e) { if (isMouse(e)) setOpen(true); });
+    btn.addEventListener('pointerleave', function (e) { if (isMouse(e)) closeSoon(); });
+    menu.addEventListener('pointerenter', function () { clearTimeout(closeTimer); });
+    menu.addEventListener('pointerleave', function (e) { if (isMouse(e)) closeSoon(); });
     menu.addEventListener('click', function (e) {
       if (e.target.closest('[data-tool]')) { setOpen(false); var c = $('#board'); c && c.focus({ preventScroll: true }); }
     });
@@ -651,7 +655,11 @@
     }, true);
     $('#toolbar').addEventListener('scroll', function () { setOpen(false); });
     addEventListener('resize', function () { setOpen(false); });
-    /* Keys stay out of the canvas shortcuts while the menu has focus. */
+    /* Keyboard: ArrowDown on the focused tool opens it. Keys stay out of the canvas shortcuts
+       while the menu has focus. */
+    btn.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); setOpen(true, true); }
+    });
     menu.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' || e.key === 'Tab') { setOpen(false); if (e.key === 'Escape') { btn.focus(); e.preventDefault(); } e.stopPropagation(); return; }
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].indexOf(e.key) < 0) { e.stopPropagation(); return; }
@@ -659,10 +667,6 @@
       var n = e.key === 'Home' ? 0 : e.key === 'End' ? bs.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + bs.length) % bs.length;
       bs[n].focus(); e.preventDefault(); e.stopPropagation();
     });
-    btn.addEventListener('keydown', function (e) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); setOpen(true, true); }
-    });
-    /* Escape closes it wherever focus is (the caret keeps focus after a mouse click). */
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !menu.hidden) setOpen(false); });
   })();
 

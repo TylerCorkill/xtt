@@ -16,7 +16,7 @@ test.describe('collaboration (two contexts on one board)', () => {
   test('rounded rectangle drawn in A appears in B with rounded corners', async ({ alice, bob, board, request }) => {
     await openBoard(alice, board);
     await openBoard(bob, board);
-    await alice.locator('#rect-menu-btn').click();
+    await alice.locator('#toolbar [data-tool-group="rect"]').hover();
     await alice.locator('#rect-menu [data-tool="rounded-rectangle"]').click();
     await expect(alice.locator('#toolbar [data-tool-group="rect"]')).toHaveAttribute('aria-pressed', 'true');
     await alice.locator('#style-panel [data-style="fill"][data-value="#ffc9c9ff"]').click();
