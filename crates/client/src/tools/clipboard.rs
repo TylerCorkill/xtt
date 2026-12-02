@@ -84,7 +84,7 @@ impl Tools {
         let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(1) as f32;
         let (w, h) = (longest * fs * 0.6, lines * fs * 1.25);
         let id = ElementId::new();
-        let mut fields = self.style.fields();
+        let mut fields = self.style.fields(ElementKind::Text);
         fields.push(Field::Transform(Transform { x: at.x - w / 2.0, y: at.y - h / 2.0, w, h, rotation: 0.0 }));
         fields.push(Field::Text(text.to_string()));
         fields.push(Field::Z(xtt_doc::zindex::between(ctx.store.doc.top_z(), None)));

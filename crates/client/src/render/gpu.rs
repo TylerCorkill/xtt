@@ -10,12 +10,12 @@
 use super::frame::{self, Content, LayerScratch, OverlayData, ShapeInstance};
 use super::paths::{self, Fx, PathCache, PathVertex};
 use super::text::{self, TextGpu, TextView};
-use super::{Overlay, RenderStats, Scene, SliceSource};
+use super::{Overlay, RenderStats, Scene, SliceSource, Theme};
 use crate::camera::Camera;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use xtt_doc::{Color, Element};
+use xtt_doc::Element;
 use xtt_protocol::Rect;
 
 /// Content is culled to the view grown by this fraction of its size on each side.
@@ -528,7 +528,7 @@ impl Gpu {
         elements: &[&Element],
         bounds: Rect,
         scale: f32,
-        background: Color,
+        theme: Theme,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>>>> {
         let (w, h, scale) = export_size(bounds, scale, self.max_dim);
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -543,9 +543,9 @@ impl Gpu {
         });
         let view = tex.create_view(&Default::default());
         let cam = Camera { x: bounds.x, y: bounds.y, zoom: scale, width: w as f32, height: h as f32, dpr: 1.0 };
-        let overlay = Overlay::default();
+        let overlay = Overlay { theme, ..Default::default() };
         let source = SliceSource::new(elements);
-        let scene = Scene { camera: &cam, source: &source, overlay: &overlay, background };
+        let scene = Scene { camera: &cam, source: &source, overlay: &overlay, background: theme.background() };
         let saved_stats = self.stats.clone();
         let cmd = self.encode(&scene, &view, w, h, 1.0, Target::Export);
         self.stats = saved_stats;

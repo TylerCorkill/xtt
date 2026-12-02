@@ -108,7 +108,7 @@ fn export_png_native() {
     let els = stress(64, 90.0);
     let refs: Vec<&Element> = els.iter().collect();
     let b = content_bounds(&refs, 20.0).unwrap();
-    let png = pollster::block_on(h.gpu.export_png(&refs, b, 2.0, Color([255, 255, 255, 255]))).unwrap();
+    let png = pollster::block_on(h.gpu.export_png(&refs, b, 2.0, Theme::Light)).unwrap();
     assert_eq!(&png[1..4], b"PNG");
     let out = std::env::temp_dir().join("xtt-export-test.png");
     std::fs::write(&out, &png).unwrap();

@@ -216,9 +216,10 @@ pub trait Renderer {
         false
     }
     /// Render `elements` (paint order) covering world-space `bounds` at `scale` px per world
-    /// unit into an offscreen texture and return PNG bytes. `background` alpha 0 → transparent.
-    fn export_png(&mut self, elements: &[&Element], bounds: Rect, scale: f32, background: Color) -> PngFuture {
-        let _ = (elements, bounds, scale, background);
+    /// unit into an offscreen texture and return PNG bytes, drawn in `theme` (its background and
+    /// palette mapping).
+    fn export_png(&mut self, elements: &[&Element], bounds: Rect, scale: f32, theme: Theme) -> PngFuture {
+        let _ = (elements, bounds, scale, theme);
         Box::pin(async { Err("export not supported by this renderer".to_string()) })
     }
 }
@@ -235,9 +236,9 @@ pub async fn export_png(
     elements: &[&Element],
     bounds: Rect,
     scale: f32,
-    background: Color,
+    theme: Theme,
 ) -> Result<Vec<u8>, String> {
-    renderer.export_png(elements, bounds, scale, background).await
+    renderer.export_png(elements, bounds, scale, theme).await
 }
 
 /// Union of element bounds (rotation + stroke included) plus `padding`, for export.

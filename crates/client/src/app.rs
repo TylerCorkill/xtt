@@ -972,8 +972,8 @@ mod imp {
                 dom::toast("Nothing to export", "info");
                 return;
             };
-            let bg = if self.dark { render::Theme::Dark } else { render::Theme::Light }.background();
-            let fut = self.renderer.export_png(&els, bounds, 2.0, bg);
+            let theme = if self.dark { render::Theme::Dark } else { render::Theme::Light };
+            let fut = self.renderer.export_png(&els, bounds, 2.0, theme);
             wasm_bindgen_futures::spawn_local(async move {
                 match fut.await {
                     Ok(bytes) => {

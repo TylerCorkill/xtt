@@ -83,15 +83,15 @@ impl Tools {
         xtt_doc::zindex::between(store.doc.top_z(), None)
     }
 
-    fn base_fields(&self, store: &Store) -> Vec<Field> {
-        let mut f = self.style.fields();
+    fn base_fields(&self, store: &Store, kind: ElementKind) -> Vec<Field> {
+        let mut f = self.style.fields(kind);
         f.push(Field::Z(Self::new_z(store)));
         f
     }
 
     /// Initial fields for a box-like element of `kind` placed at `t`.
     fn shape_fields(&self, store: &Store, kind: ElementKind, t: Transform) -> Vec<Field> {
-        let mut fields = self.base_fields(store);
+        let mut fields = self.base_fields(store, kind);
         if kind == ElementKind::Sticky {
             let fill = if is_sticky_color(self.style.fill_color) { self.style.fill_color } else { STICKY_FILL };
             fields.retain(|f| !matches!(f, Field::FillColor(_) | Field::StrokeWidth(_) | Field::StrokeColor(_)));
@@ -121,7 +121,7 @@ impl Tools {
         }
         let id = ElementId::new();
         let (t, rel) = path_from_abs(&abs, 0.0);
-        let mut fields = self.base_fields(ctx.store);
+        let mut fields = self.base_fields(ctx.store, kind);
         fields.push(Field::Transform(t));
         fields.push(Field::Points(rel));
         if start_binding.is_some() {

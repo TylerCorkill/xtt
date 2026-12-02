@@ -407,31 +407,45 @@ The client only needs `color`; derive ink with: `ink = if relative_luminance(col
 (matches this table).
 
 ### 9.2 Stroke palette (8) — style panel order
-| name | hex | rgba |
-|---|---|---|
-| Ink (default) | `#1e1e1e` | 30,30,30,255 |
-| Gray | `#868e96` | 134,142,150,255 |
-| Red | `#e03131` | 224,49,49,255 |
-| Orange | `#f08c00` | 240,140,0,255 |
-| Green | `#2f9e44` | 47,158,68,255 |
-| Blue | `#1971c2` | 25,113,194,255 |
-| Violet | `#6741d9` | 103,65,217,255 |
-| Pink | `#c2255c` | 194,37,92,255 |
+OKLCH palette (#40/#42): the document stores the **light** value; on the dark theme the renderer
+draws the **dark** one, the same hue at the mirrored lightness step (strokes: step 600 light,
+400 dark; ink: neutral-950 / 50). Source of truth: `render::style::PALETTE`; the style panel's
+swatches carry both (`--c` light, `--cd` dark) and a unit test keeps them in step.
 
-**Dark theme:** the renderer draws the default ink `[30,30,30,255]` as `[233,236,239,255]`
-when `html[data-theme=dark]` (theme-adaptive ink, like Excalidraw/tldraw). Other colours render as stored.
-
-### 9.3 Fill palette (8)
-| name | hex | rgba |
+| name | light (stored) | dark (drawn) |
 |---|---|---|
-| Transparent (default) | — | 0,0,0,0 |
-| Gray | `#e9ecef` | 233,236,239,255 |
-| Red | `#ffc9c9` | 255,201,201,255 |
-| Orange | `#ffd8a8` | 255,216,168,255 |
-| Yellow | `#ffec99` | 255,236,153,255 |
-| Green | `#b2f2bb` | 178,242,187,255 |
-| Blue | `#a5d8ff` | 165,216,255,255 |
-| Violet | `#d0bfff` | 208,191,255,255 |
+| Ink (default) | `#1e1e1e` | `#f7f8f9` |
+| Gray | `#787d87` | `#afb4be` |
+| Red | `#dd3438` | `#ff9088` |
+| Orange | `#c15d00` | `#ff954f` |
+| Green | `#13963e` | `#6bce7c` |
+| Blue | `#1a7fdb` | `#79b9ff` |
+| Violet | `#8360e2` | `#b6a5ff` |
+| Pink | `#ca4383` | `#ff87b9` |
+
+Colors outside the palette render as stored on both themes. The previous swatch values
+(`#868e96 #e03131 #f08c00 #2f9e44 #1971c2 #6741d9 #c2255c`, and the fills `#e9ecef #ffc9c9
+#ffd8a8 #ffec99 #b2f2bb #a5d8ff #d0bfff`) are still in the table and map to the dark variant
+of their hue, so older boards adapt too and look unchanged on the light theme.
+
+### 9.3 Fill palette (none + default + 6) — style panel order
+Step 200 light, 800 dark.
+
+| name | light (stored) | dark (drawn) |
+|---|---|---|
+| None | `#00000000` (`Color::TRANSPARENT`) | — |
+| Default grey | `#9399a226` (neutral-500 at 15 %, `--fill-default`) | same (translucent) |
+| Red | `#ffd4cf` | `#920b18` |
+| Orange | `#ffd6be` | `#793800` |
+| Yellow | `#f4dea7` | `#614900` |
+| Green | `#bfeec4` | `#005e22` |
+| Blue | `#cae2ff` | `#004d8f` |
+| Violet | `#e0daff` | `#523597` |
+
+New rectangles, ellipses and diamonds get the default grey fill (`tools::DEFAULT_FILL`); lines,
+arrows, freehand and text start with none. "None" stays a stored value, so it survives a
+reload and sticks for the next shape. Gray (`#dde0e5` → `#494d54`) is in the palette table but
+not in the picker. PNG export draws in the theme being shown.
 
 ### 9.4 Sticky notes (6) — fill; text is always ink `#1e1e1e`
 | name | hex | rgba |
@@ -450,7 +464,7 @@ font M (20), text top-left aligned, stroke none.
 * Stroke style: solid (default), dashed (dash 8 gap 6 × width), dotted (dot = width, gap 2×width + 2).
 * Font sizes: S **16**, M **20** (default), L **28**, XL **36**; line-height 1.25.
 * Opacity: 0–100 step 10, default 100.
-* Defaults for new elements: stroke Ink, fill Transparent, width 2, solid, opacity 100, font 20.
+* Defaults for new elements: stroke Ink, fill Default grey (rectangle, ellipse, diamond; none for the rest), width 2, solid, opacity 100, font 20.
   The style panel edits the **current style** (used for the next element) when nothing is
   selected, and the selection's style when something is selected (and also updates the current style).
 
