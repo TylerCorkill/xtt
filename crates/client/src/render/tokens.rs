@@ -1,5 +1,5 @@
 //! Design-system color tokens (docs/DESIGN.md §8), authored in OKLCH and converted to sRGB at
-//! compile time. `web/style.css` defines the same ramps as CSS custom properties; the
+//! compile time. `frontend/src/styles/style.css` defines the same ramps as CSS custom properties; the
 //! `css_matches` test keeps the two, and the style panel's swatch values, in step.
 //!
 //! Nine hue ramps share thirteen steps. A step fixes OKLab lightness and a chroma curve, so a
@@ -121,8 +121,8 @@ mod tests {
     use crate::ui::format::{color_to_hex, parse_hex_color};
     use xtt_doc::oklab::contrast;
 
-    const CSS: &str = include_str!("../../../../web/style.css");
-    const HTML: &str = include_str!("../../../../web/index.html");
+    const CSS: &str = include_str!("../../../../frontend/src/styles/style.css");
+    const HTML: &str = include_str!("../../../../frontend/src/pages/index.astro");
 
     /// `--name: oklch(L% C H)` declarations in style.css.
     fn css_oklch(name: &str) -> Option<(f64, f64, f64)> {
@@ -152,7 +152,7 @@ mod tests {
         for r in RAMPS {
             for s in STEPS {
                 let name = format!("{}-{s}", r.name);
-                let (l, c, h) = css_oklch(&name).unwrap_or_else(|| panic!("--{name} missing from web/style.css"));
+                let (l, c, h) = css_oklch(&name).unwrap_or_else(|| panic!("--{name} missing from frontend/src/styles/style.css"));
                 let want = r.oklch(s);
                 assert!((l - want.l).abs() < 1e-9 && (c - want.c).abs() < 1e-9 && (h - want.h).abs() < 1e-9, "--{name}: css {l} {c} {h} vs {want:?}");
             }

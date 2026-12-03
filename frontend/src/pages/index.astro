@@ -1,0 +1,408 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import AccountChip from '../components/AccountChip.astro';
+import DialogHead from '../components/DialogHead.astro';
+import Icon from '../components/Icon.astro';
+---
+<BaseLayout title="xtt — whiteboard" noindex={false} viewport="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" body={{ 'data-boot': 'loading', 'data-tool': 'select' }}>
+<Fragment slot="head">
+  <meta name="theme-color" content="#fdfdfe" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#16171a" media="(prefers-color-scheme: dark)">
+</Fragment>
+{/* ============ Canvas ============ */}
+<canvas id="board" tabindex="0" role="application" aria-label="Whiteboard canvas" aria-describedby="board-hint"></canvas>
+<p id="board-hint" class="sr-only">Use the toolbar or keyboard shortcuts to draw. Press question mark for all shortcuts.</p>
+<div id="sr-status" class="sr-only" aria-live="polite"></div>
+
+{/* Optional DOM fallback for remote cursors (renderer draws them by default). */}
+<div id="cursor-layer" aria-hidden="true"></div>
+<template id="tpl-cursor">
+  <div class="cursor" data-client-id="">
+    <svg class="cursor-arrow" viewBox="0 0 16 16" width="16" height="16"><path d="M1.5 1.5l12 5.2-5.1 1.6-1.7 5.2z"/></svg>
+    <span class="cursor-name"></span>
+  </div>
+</template>
+
+{/* Empty-state hint (never blocks the canvas) */}
+<div id="empty-state" aria-hidden="true">
+  <svg class="empty-logo"><use href="#i-logo"/></svg>
+  <p class="empty-title"><span class="when-loading">Loading board…</span><span class="when-ready">Your board is empty</span></p>
+  <p class="empty-keys"><span class="k"><kbd>R</kbd> rectangle</span> <span class="dot">·</span> <span class="k"><kbd>T</kbd> text</span> <span class="dot">·</span> <span class="k"><kbd>S</kbd> sticky</span> <span class="dot">·</span> <span class="k"><kbd>?</kbd> shortcuts</span></p>
+  <p class="empty-sub">Share the link to draw together.</p>
+</div>
+
+{/* Text editing overlay, positioned by Rust */}
+<textarea id="text-editor" hidden spellcheck="false" autocomplete="off" autocapitalize="sentences" wrap="soft" rows="1" aria-label="Edit text" data-kind="text"></textarea>
+
+{/* ============ Overlay UI ============ */}
+<div id="ui">
+
+  {/* Top-left: brand */}
+  <div class="brand island island--flat" aria-hidden="true">
+    <Icon name="logo" /><span>xtt</span>
+  </div>
+
+  {/* Top-center: toolbar */}
+  <div class="toolbar-wrap">
+    <div id="toolbar" class="island" role="toolbar" aria-label="Tools" aria-orientation="horizontal">
+      <button type="button" class="tool" data-tool="select" data-shortcut="V" aria-pressed="true" aria-label="Select" aria-keyshortcuts="V 1" title="Select — V"><Icon name="select" /><span class="tool-key">1</span></button>
+      <button type="button" class="tool" data-tool="hand" data-shortcut="H" aria-pressed="false" aria-label="Hand (pan)" aria-keyshortcuts="H" title="Hand — H or hold Space"><Icon name="hand" /></button>
+      <span class="sep" role="separator"></span>
+      {/* Rectangle variants share one button: Rust sets its data-tool, label and icon to the
+           last variant used; R / 2 cycles them, hovering it opens #rect-menu. */}
+      <button type="button" class="tool" data-tool="rectangle" data-tool-group="rect" data-shortcut="R" aria-pressed="false" aria-label="Rectangle" aria-keyshortcuts="R 2" aria-haspopup="menu" aria-expanded="false" aria-controls="rect-menu"><Icon name="rectangle" /><span class="tool-key">2</span></button>
+      <button type="button" class="tool" data-tool="ellipse" data-shortcut="O" aria-pressed="false" aria-label="Ellipse" aria-keyshortcuts="O 3" title="Ellipse — O"><Icon name="ellipse" /><span class="tool-key">3</span></button>
+      <button type="button" class="tool" data-tool="diamond" data-shortcut="D" aria-pressed="false" aria-label="Diamond" aria-keyshortcuts="D 4" title="Diamond — D"><Icon name="diamond" /><span class="tool-key">4</span></button>
+      <button type="button" class="tool" data-tool="line" data-shortcut="L" aria-pressed="false" aria-label="Line" aria-keyshortcuts="L 5" title="Line — L"><Icon name="line" /><span class="tool-key">5</span></button>
+      {/* Arrow variants share one button the same way: A / 6 cycles them, hovering opens #arrow-menu. */}
+      <button type="button" class="tool" data-tool="arrow" data-tool-group="arrow" data-shortcut="A" aria-pressed="false" aria-label="Arrow" aria-keyshortcuts="A 6" aria-haspopup="menu" aria-expanded="false" aria-controls="arrow-menu"><Icon name="arrow" /><span class="tool-key">6</span></button>
+      <button type="button" class="tool" data-tool="pen" data-shortcut="P" aria-pressed="false" aria-label="Pen (freehand)" aria-keyshortcuts="P 7" title="Pen — P"><Icon name="pen" /><span class="tool-key">7</span></button>
+      <button type="button" class="tool" data-tool="text" data-shortcut="T" aria-pressed="false" aria-label="Text" aria-keyshortcuts="T 8" title="Text — T"><Icon name="text" /><span class="tool-key">8</span></button>
+      <button type="button" class="tool" data-tool="sticky" data-shortcut="S" aria-pressed="false" aria-label="Sticky note" aria-keyshortcuts="S 9" title="Sticky note — S"><Icon name="sticky" /><span class="tool-key">9</span></button>
+      <button type="button" class="tool" data-tool="eraser" data-shortcut="E" aria-pressed="false" aria-label="Eraser" aria-keyshortcuts="E 0" title="Eraser — E"><Icon name="eraser" /><span class="tool-key">0</span></button>
+      <span class="sep" role="separator"></span>
+      <button type="button" id="tool-lock" class="tool tool--lock" data-action="toggle-tool-lock" aria-pressed="false" aria-label="Keep tool active after drawing" aria-keyshortcuts="Q" title="Keep tool active — Q"><Icon name="unlock" class="icon-off" /><Icon name="lock" class="icon-on" /></button>
+    </div>
+  </div>
+
+  {/* Tool variant menus (outside #toolbar, which scrolls and would clip them; JS positions them) */}
+  <div id="rect-menu" class="menu island tool-menu" role="menu" aria-label="Rectangle shapes" hidden>
+    <button type="button" class="tool" role="menuitemradio" aria-checked="true" data-tool="rectangle" aria-label="Rectangle" title="Rectangle — R"><Icon name="rectangle" /></button>
+    <button type="button" class="tool" role="menuitemradio" aria-checked="false" data-tool="rounded-rectangle" aria-label="Rounded rectangle" title="Rounded rectangle — R R"><Icon name="rounded-rectangle" /></button>
+  </div>
+  <div id="arrow-menu" class="menu island tool-menu" role="menu" aria-label="Arrows" hidden>
+    <button type="button" class="tool" role="menuitemradio" aria-checked="true" data-tool="arrow" aria-label="Arrow" title="Arrow — A"><Icon name="arrow" /></button>
+    <button type="button" class="tool" role="menuitemradio" aria-checked="false" data-tool="double-arrow" aria-label="Double arrow" title="Double arrow — A A"><Icon name="double-arrow" /></button>
+  </div>
+
+  {/* Top-right: connection, presence, share, self */}
+  <div class="topright">
+    <div id="conn-status" class="island island--pill conn" data-state="connecting" role="status" aria-live="polite">
+      <span class="conn-dot" aria-hidden="true"></span>
+      <span class="conn-label" data-when="connecting">Connecting…</span>
+      <span class="conn-label" data-when="online">Live</span>
+      <span class="conn-label" data-when="reconnecting">Reconnecting…</span>
+      <span class="conn-label" data-when="offline">Offline — changes will sync</span>
+      <span id="conn-pending" class="badge" hidden title="Unsynced changes">0</span>
+    </div>
+    <div class="island island--pill presence-island">
+      <ul id="presence" class="avatars" aria-label="People on this board"></ul>
+      <span id="peer-count" class="sr-only">0</span>
+      <button type="button" class="avatar avatar--self" id="self-avatar" data-action="edit-name" title="You — click to rename" aria-label="Your name: click to rename">
+        <span class="avatar-initials">?</span>
+      </button>
+    </div>
+    <button type="button" class="btn btn--primary share-btn" data-action="share" aria-haspopup="dialog" title="Share board">
+      <Icon name="share" /><span class="btn-label">Share</span>
+    </button>
+    {/* Account chip (scripts/account.ts): "Sign in" when signed out, else an avatar menu */}
+    <AccountChip signinHref="/login" signinClass="island--pill" />
+  </div>
+  <template id="tpl-avatar">
+    <li class="avatar-item" data-client-id=""><button type="button" class="avatar" data-slot="button" title="" aria-label=""><span class="avatar-initials" data-slot="initials"></span></button></li>
+  </template>
+
+  {/* Left: style panel */}
+  <section id="style-panel" class="island" role="region" aria-label="Style">
+    <button type="button" id="style-panel-toggle" class="style-panel-toggle" data-action="toggle-style-panel" aria-expanded="true" aria-controls="style-panel-body">
+      <Icon name="palette" /><span>Style</span><Icon name="chevron" class="chev" />
+    </button>
+    <div id="style-panel-body" class="style-body">
+
+      <div class="style-group" data-group="stroke" role="group" aria-labelledby="lbl-stroke">
+        <h3 class="style-label" id="lbl-stroke"><span class="ctx-default">Stroke</span><span class="ctx-text">Text color</span></h3>
+        <div class="swatches">
+          <button type="button" class="swatch" data-style="stroke" data-value="#1e1e1eff" style="--c:var(--ink)" aria-pressed="true" aria-label="Stroke: ink" title="Ink"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#787d87ff" style="--c:var(--neutral-600);--cd:var(--neutral-400)" aria-pressed="false" aria-label="Stroke: gray" title="Gray"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#dd3438ff" style="--c:var(--red-600);--cd:var(--red-400)" aria-pressed="false" aria-label="Stroke: red" title="Red"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#c15d00ff" style="--c:var(--orange-600);--cd:var(--orange-400)" aria-pressed="false" aria-label="Stroke: orange" title="Orange"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#13963eff" style="--c:var(--green-600);--cd:var(--green-400)" aria-pressed="false" aria-label="Stroke: green" title="Green"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#1a7fdbff" style="--c:var(--blue-600);--cd:var(--blue-400)" aria-pressed="false" aria-label="Stroke: blue" title="Blue"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#8360e2ff" style="--c:var(--violet-600);--cd:var(--violet-400)" aria-pressed="false" aria-label="Stroke: violet" title="Violet"></button>
+          <button type="button" class="swatch" data-style="stroke" data-value="#ca4383ff" style="--c:var(--pink-600);--cd:var(--pink-400)" aria-pressed="false" aria-label="Stroke: pink" title="Pink"></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="fill" role="group" aria-labelledby="lbl-fill">
+        <h3 class="style-label" id="lbl-fill"><span class="ctx-default">Fill</span><span class="ctx-sticky">Note color</span></h3>
+        <div class="swatches">
+          <button type="button" class="swatch swatch--none" data-style="fill" data-sticky="false" data-value="#00000000" aria-pressed="false" aria-label="Fill: none" title="No fill"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#9399a226" style="--c:var(--fill-default)" aria-pressed="true" aria-label="Fill: default grey" title="Default grey"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#ffd4cfff" style="--c:var(--red-200);--cd:var(--red-800)" aria-pressed="false" aria-label="Fill: red" title="Red"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#ffd6beff" style="--c:var(--orange-200);--cd:var(--orange-800)" aria-pressed="false" aria-label="Fill: orange" title="Orange"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#f4dea7ff" style="--c:var(--yellow-200);--cd:var(--yellow-800)" aria-pressed="false" aria-label="Fill: yellow" title="Yellow"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#bfeec4ff" style="--c:var(--green-200);--cd:var(--green-800)" aria-pressed="false" aria-label="Fill: green" title="Green"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#cae2ffff" style="--c:var(--blue-200);--cd:var(--blue-800)" aria-pressed="false" aria-label="Fill: blue" title="Blue"></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="false" data-value="#e0daffff" style="--c:var(--violet-200);--cd:var(--violet-800)" aria-pressed="false" aria-label="Fill: violet" title="Violet"></button>
+          {/* sticky-only colours (Rust un-hides for sticky tool/selection, hides the above) */}
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#edca71ff" style="--c:var(--yellow-300)" aria-pressed="false" aria-label="Sticky: yellow" title="Yellow" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#ffb5d1ff" style="--c:var(--pink-300)" aria-pressed="false" aria-label="Sticky: pink" title="Pink" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#aad2ffff" style="--c:var(--blue-300)" aria-pressed="false" aria-label="Sticky: blue" title="Blue" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#99e3a3ff" style="--c:var(--green-300)" aria-pressed="false" aria-label="Sticky: green" title="Green" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#ffbd95ff" style="--c:var(--orange-300)" aria-pressed="false" aria-label="Sticky: orange" title="Orange" hidden></button>
+          <button type="button" class="swatch" data-style="fill" data-sticky="true" data-value="#cec5ffff" style="--c:var(--violet-300)" aria-pressed="false" aria-label="Sticky: violet" title="Violet" hidden></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="width" role="group" aria-labelledby="lbl-width">
+        <h3 class="style-label" id="lbl-width">Stroke width</h3>
+        <div class="segmented">
+          <button type="button" class="seg" data-style="width" data-value="1" aria-pressed="false" aria-label="Thin" title="Thin"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16" stroke-width="1"/></svg></button>
+          <button type="button" class="seg" data-style="width" data-value="2" aria-pressed="true" aria-label="Medium" title="Medium"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16" stroke-width="2.2"/></svg></button>
+          <button type="button" class="seg" data-style="width" data-value="4" aria-pressed="false" aria-label="Bold" title="Bold"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16" stroke-width="4"/></svg></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="dash" role="group" aria-labelledby="lbl-dash">
+        <h3 class="style-label" id="lbl-dash">Stroke style</h3>
+        <div class="segmented">
+          <button type="button" class="seg" data-style="dash" data-value="solid" aria-pressed="true" aria-label="Solid" title="Solid"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/></svg></button>
+          <button type="button" class="seg" data-style="dash" data-value="dashed" aria-pressed="false" aria-label="Dashed" title="Dashed"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16" stroke-dasharray="4 3"/></svg></button>
+          <button type="button" class="seg" data-style="dash" data-value="dotted" aria-pressed="false" aria-label="Dotted" title="Dotted"><svg class="icon" viewBox="0 0 24 24"><path d="M4.5 12h15" stroke-dasharray="0.01 3.5" stroke-width="2.4"/></svg></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="arrowheads" role="group" aria-labelledby="lbl-arrowheads">
+        <h3 class="style-label" id="lbl-arrowheads">Arrowheads</h3>
+        <div class="segmented">
+          <button type="button" class="seg" data-style="arrowheads" data-value="none" aria-pressed="false" aria-label="No arrowheads" title="None"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/></svg></button>
+          <button type="button" class="seg" data-style="arrowheads" data-value="start" aria-pressed="false" aria-label="Start arrowhead" title="Start"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="M9 7l-5 5 5 5"/></svg></button>
+          <button type="button" class="seg" data-style="arrowheads" data-value="end" aria-pressed="true" aria-label="End arrowhead" title="End"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="M15 7l5 5-5 5"/></svg></button>
+          <button type="button" class="seg" data-style="arrowheads" data-value="both" aria-pressed="false" aria-label="Both arrowheads" title="Both"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="M9 7l-5 5 5 5"/><path d="M15 7l5 5-5 5"/></svg></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="font" role="group" aria-labelledby="lbl-font">
+        <h3 class="style-label" id="lbl-font">Font size</h3>
+        <div class="segmented">
+          <button type="button" class="seg seg--text" data-style="font" data-value="16" aria-pressed="false" aria-label="Small" title="Small (16)">S</button>
+          <button type="button" class="seg seg--text" data-style="font" data-value="20" aria-pressed="true" aria-label="Medium" title="Medium (20)">M</button>
+          <button type="button" class="seg seg--text" data-style="font" data-value="28" aria-pressed="false" aria-label="Large" title="Large (28)">L</button>
+          <button type="button" class="seg seg--text" data-style="font" data-value="36" aria-pressed="false" aria-label="Extra large" title="Extra large (36)">XL</button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="opacity" role="group" aria-labelledby="lbl-opacity">
+        <h3 class="style-label" id="lbl-opacity">Opacity</h3>
+        <input type="range" id="style-opacity" data-style="opacity" min="0" max="100" step="10" value="100" aria-labelledby="lbl-opacity">
+      </div>
+
+      <div class="style-group" data-group="layers" role="group" aria-labelledby="lbl-layers">
+        <h3 class="style-label" id="lbl-layers">Layers</h3>
+        <div class="segmented">
+          <button type="button" class="seg" data-action="send-to-back" aria-label="Send to back" title="Send to back — Mod+["><Icon name="to-back" /></button>
+          <button type="button" class="seg" data-action="send-backward" aria-label="Send backward" title="Send backward — ["><Icon name="backward" /></button>
+          <button type="button" class="seg" data-action="bring-forward" aria-label="Bring forward" title="Bring forward — ]"><Icon name="forward" /></button>
+          <button type="button" class="seg" data-action="bring-to-front" aria-label="Bring to front" title="Bring to front — Mod+]"><Icon name="to-front" /></button>
+        </div>
+      </div>
+
+      <div class="style-group" data-group="actions" role="group" aria-labelledby="lbl-actions">
+        <h3 class="style-label" id="lbl-actions">Actions</h3>
+        <div class="segmented">
+          <button type="button" class="seg" data-action="duplicate" aria-label="Duplicate" title="Duplicate — Mod+D"><Icon name="duplicate" /></button>
+          <button type="button" class="seg seg--danger" data-action="delete" aria-label="Delete" title="Delete — Del"><Icon name="trash" /></button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  {/* Bottom-left: zoom, history, grid */}
+  <div class="bottomleft">
+    <div class="island island--row" role="group" aria-label="Zoom">
+      <button type="button" class="icon-btn" data-action="zoom-out" aria-label="Zoom out" aria-keyshortcuts="Control+-" title="Zoom out — Mod −"><Icon name="minus" /></button>
+      <button type="button" id="zoom-level" class="zoom-level" data-action="zoom-reset" aria-label="Reset zoom to 100%" title="Reset zoom — Mod 0">100%</button>
+      <button type="button" class="icon-btn" data-action="zoom-in" aria-label="Zoom in" aria-keyshortcuts="Control+=" title="Zoom in — Mod +"><Icon name="plus" /></button>
+      <button type="button" class="icon-btn hide-xs" data-action="zoom-fit" aria-label="Zoom to fit" aria-keyshortcuts="Shift+1" title="Zoom to fit — Shift 1"><Icon name="fit" /></button>
+    </div>
+    <div class="island island--row" role="group" aria-label="History">
+      <button type="button" id="btn-undo" class="icon-btn" data-action="undo" disabled aria-label="Undo" aria-keyshortcuts="Control+Z Meta+Z" title="Undo — Mod Z"><Icon name="undo" /></button>
+      <button type="button" id="btn-redo" class="icon-btn" data-action="redo" disabled aria-label="Redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z" title="Redo — Mod Shift Z"><Icon name="redo" /></button>
+    </div>
+    <div class="island island--row hide-xs">
+      <button type="button" id="btn-grid" class="icon-btn" data-action="toggle-grid" aria-pressed="false" aria-label="Show grid" aria-keyshortcuts="G" title="Grid — G"><Icon name="grid" /></button>
+    </div>
+  </div>
+
+  {/* Bottom-right: theme + help */}
+  <div class="bottomright">
+    <div class="island island--row">
+      <button type="button" class="icon-btn hide-xs" data-action="export-png" aria-label="Export as PNG" aria-keyshortcuts="Control+Shift+E Meta+Shift+E" title="Export PNG — Mod Shift E"><Icon name="download" /></button>
+      <button type="button" class="icon-btn" data-action="toggle-theme" aria-label="Toggle dark mode" title="Toggle theme">
+        <Icon name="moon" class="show-light" /><Icon name="sun" class="show-dark" />
+      </button>
+      <button type="button" class="icon-btn" data-action="help" aria-haspopup="dialog" aria-label="Keyboard shortcuts" aria-keyshortcuts="Shift+?" title="Shortcuts — ?"><Icon name="help" /></button>
+    </div>
+  </div>
+
+  {/* Notices */}
+  <div id="notice-fallback" class="notice island" role="status" hidden>
+    <Icon name="warning" />
+    <span>WebGPU not available — falling back to WebGL2. Everything works; large boards may be slower.</span>
+    <button type="button" class="icon-btn" data-action="dismiss-notice" aria-label="Dismiss"><Icon name="close" /></button>
+  </div>
+
+  {/* Toasts */}
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+  {/* Context menu skeleton (opened & positioned by Rust) */}
+  <div id="context-menu" class="menu island" role="menu" aria-label="Element actions" hidden>
+    <button type="button" role="menuitem" data-action="cut" data-requires="selection"><span>Cut</span><kbd>Mod X</kbd></button>
+    <button type="button" role="menuitem" data-action="copy" data-requires="selection"><span>Copy</span><kbd>Mod C</kbd></button>
+    <button type="button" role="menuitem" data-action="paste"><span>Paste</span><kbd>Mod V</kbd></button>
+    <button type="button" role="menuitem" data-action="duplicate" data-requires="selection"><span>Duplicate</span><kbd>Mod D</kbd></button>
+    <div class="menu-sep" role="separator"></div>
+    <button type="button" role="menuitem" data-action="bring-to-front" data-requires="selection"><span>Bring to front</span><kbd>Mod ]</kbd></button>
+    <button type="button" role="menuitem" data-action="bring-forward" data-requires="selection"><span>Bring forward</span><kbd>]</kbd></button>
+    <button type="button" role="menuitem" data-action="send-backward" data-requires="selection"><span>Send backward</span><kbd>[</kbd></button>
+    <button type="button" role="menuitem" data-action="send-to-back" data-requires="selection"><span>Send to back</span><kbd>Mod [</kbd></button>
+    <div class="menu-sep" role="separator"></div>
+    <button type="button" role="menuitem" data-action="toggle-lock" data-requires="selection"><span>Lock / unlock</span><kbd>Mod Shift L</kbd></button>
+    <button type="button" role="menuitem" data-action="zoom-selection" data-requires="selection"><span>Zoom to selection</span><kbd>Shift 2</kbd></button>
+    <button type="button" role="menuitem" data-action="export-png"><span>Export as PNG</span><kbd>Mod Shift E</kbd></button>
+    <div class="menu-sep" role="separator"></div>
+    <button type="button" role="menuitem" data-action="select-all"><span>Select all</span><kbd>Mod A</kbd></button>
+    <button type="button" role="menuitem" class="menu-danger" data-action="delete" data-requires="selection"><span>Delete</span><kbd>Del</kbd></button>
+  </div>
+</div>
+
+{/* ============ Dialogs ============ */}
+<dialog id="help-dialog" class="dialog dialog--wide" tabindex="-1" aria-labelledby="help-title">
+  <DialogHead titleId="help-title" close="action">Keyboard shortcuts</DialogHead>
+  <div class="help-grid">
+    <section>
+      <h3>Tools</h3>
+      <dl class="keys">
+        <dt>Select</dt><dd><kbd>V</kbd> <kbd>1</kbd></dd>
+        <dt>Hand (pan)</dt><dd><kbd>H</kbd> or hold <kbd>Space</kbd></dd>
+        <dt>Rectangle</dt><dd><kbd>R</kbd> <kbd>2</kbd></dd>
+        <dt>Rounded rectangle</dt><dd><kbd>R</kbd> or <kbd>2</kbd> again</dd>
+        <dt>Ellipse</dt><dd><kbd>O</kbd> <kbd>3</kbd></dd>
+        <dt>Diamond</dt><dd><kbd>D</kbd> <kbd>4</kbd></dd>
+        <dt>Line</dt><dd><kbd>L</kbd> <kbd>5</kbd></dd>
+        <dt>Arrow</dt><dd><kbd>A</kbd> <kbd>6</kbd></dd>
+        <dt>Double arrow</dt><dd><kbd>A</kbd> or <kbd>6</kbd> again</dd>
+        <dt>Pen</dt><dd><kbd>P</kbd> <kbd>7</kbd></dd>
+        <dt>Text</dt><dd><kbd>T</kbd> <kbd>8</kbd></dd>
+        <dt>Sticky note</dt><dd><kbd>S</kbd> <kbd>9</kbd></dd>
+        <dt>Eraser</dt><dd><kbd>E</kbd> <kbd>0</kbd></dd>
+        <dt>Keep tool active</dt><dd><kbd>Q</kbd></dd>
+      </dl>
+    </section>
+    <section>
+      <h3>Editing</h3>
+      <dl class="keys">
+        <dt>Undo</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Z</kbd></dd>
+        <dt>Redo</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dd>
+        <dt>Delete</dt><dd><kbd>Del</kbd> / <kbd>⌫</kbd></dd>
+        <dt>Duplicate</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>D</kbd></dd>
+        <dt>Copy, cut, paste</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>C</kbd> <kbd>X</kbd> <kbd>V</kbd></dd>
+        <dt>Select all</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>A</kbd></dd>
+        <dt>Nudge</dt><dd><kbd>←↑→↓</kbd> (+<kbd>Shift</kbd> ×10)</dd>
+        <dt>Back / forward</dt><dd><kbd>[</kbd> <kbd>]</kbd></dd>
+        <dt>To back / front</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>[</kbd> <kbd>]</kbd></dd>
+        <dt>Edit text</dt><dd><kbd>Enter</kbd> / double-click</dd>
+        <dt>Lock / unlock</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Shift</kbd> <kbd>L</kbd></dd>
+        <dt>Deselect</dt><dd><kbd>Esc</kbd></dd>
+      </dl>
+    </section>
+    <section>
+      <h3>View</h3>
+      <dl class="keys">
+        <dt>Zoom in / out</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>+</kbd> <kbd>−</kbd></dd>
+        <dt>Reset zoom</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>0</kbd></dd>
+        <dt>Zoom to fit</dt><dd><kbd>Shift</kbd> <kbd>1</kbd></dd>
+        <dt>Zoom to selection</dt><dd><kbd>Shift</kbd> <kbd>2</kbd></dd>
+        <dt>Zoom at pointer</dt><dd><kbd class="mod">Ctrl</kbd> + scroll / pinch</dd>
+        <dt>Pan</dt><dd>scroll / middle-drag</dd>
+        <dt>Toggle grid</dt><dd><kbd>G</kbd></dd>
+        <dt>Export PNG</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Shift</kbd> <kbd>E</kbd></dd>
+        <dt>This help</dt><dd><kbd>?</kbd></dd>
+      </dl>
+      <h3>While drawing</h3>
+      <dl class="keys">
+        <dt>Square / circle / 15°</dt><dd><kbd>Shift</kbd></dd>
+        <dt>From centre</dt><dd><kbd>Alt</kbd></dd>
+      </dl>
+    </section>
+  </div>
+</dialog>
+
+<dialog id="share-dialog" class="dialog" aria-labelledby="share-title" aria-describedby="share-desc">
+  <DialogHead titleId="share-title" close="action">Share this board</DialogHead>
+  <p id="share-desc" class="muted">Anyone with the link can view and edit. Changes sync live.</p>
+  <div class="field-row">
+    <label for="share-url" class="sr-only">Board link</label>
+    <input id="share-url" class="input" type="text" readonly value="">
+    <button type="button" id="share-copy" class="btn btn--primary" data-action="copy-link"><Icon name="link" /><span>Copy link</span></button>
+  </div>
+  {/* Owner only (scripts/account.ts fills and shows it from /api/boards/{id}) */}
+  <section id="share-owner" class="share-owner" hidden>
+    <h3 class="share-h" id="share-access-title">Who can open this board</h3>
+    <div class="segmented" role="radiogroup" aria-labelledby="share-access-title">
+      <button type="button" role="radio" class="segmented-btn" data-visibility="private" aria-checked="true"><Icon name="lock" /><span>Private</span></button>
+      <button type="button" role="radio" class="segmented-btn" data-visibility="public" aria-checked="false"><Icon name="unlock" /><span>Anyone with the link</span></button>
+    </div>
+
+    <h3 class="share-h">Invite links</h3>
+    <p class="share-note">Anyone who signs in through an invite link becomes a member and can come back without it. Links expire after 7 days.</p>
+    <div id="share-invite-new" class="field-row" hidden>
+      <label for="share-invite-url" class="sr-only">New invite link</label>
+      <input id="share-invite-url" class="input" type="text" readonly value="">
+      <button type="button" id="share-invite-copy" class="btn btn--primary"><Icon name="copy" /><span>Copy</span></button>
+    </div>
+    <ul id="share-invites" class="share-list" aria-label="Active invite links"></ul>
+    <button type="button" id="share-invite-create" class="btn"><Icon name="link" /><span>Create invite link</span></button>
+
+    <h3 class="share-h">Members</h3>
+    <ul id="share-members" class="share-list" aria-label="Members"></ul>
+
+    <div class="share-danger">
+      <button type="button" id="share-delete" class="btn btn--danger"><Icon name="trash" /><span>Delete board</span></button>
+    </div>
+  </section>
+  <p class="muted small">You appear to others as <strong class="js-self-name">—</strong>. <button type="button" class="link-btn" data-action="edit-name">Change name</button></p>
+</dialog>
+
+<dialog id="name-dialog" class="dialog" aria-labelledby="name-title">
+  <form method="dialog" id="name-form">
+    <DialogHead titleId="name-title" close={false}>What should we call you?</DialogHead>
+    <p class="muted">Your name is shown next to your cursor for people on this board.</p>
+    <label for="name-input" class="sr-only">Display name</label>
+    <input id="name-input" class="input" type="text" maxlength="32" autocomplete="nickname" required>
+    <footer class="dialog-foot">
+      <button type="button" class="btn" data-action="random-name" title="Pick a random name">Surprise me</button>
+      <button type="submit" class="btn btn--primary" value="ok">Save</button>
+    </footer>
+  </form>
+</dialog>
+
+{/* Hard failure (shown by Rust, or by JS if the wasm fails to load) */}
+<div id="fatal" class="fatal" role="alertdialog" aria-labelledby="fatal-title" aria-describedby="fatal-msg" hidden>
+  <div class="fatal-card">
+    <Icon name="warning" class="fatal-icon" />
+    <h1 id="fatal-title">This browser can’t draw the board</h1>
+    <p id="fatal-msg">xtt needs WebGPU or WebGL2. Try a recent Chrome, Edge, Firefox or Safari, and make sure hardware acceleration is turned on.</p>
+    <details><summary>Technical details</summary><pre id="fatal-detail"></pre></details>
+    <button type="button" class="btn btn--primary" data-action="reload">Reload</button>
+  </div>
+</div>
+
+{/* Private board the server refused us (shown by Rust on close 4401 / 4403; body[data-gate]) */}
+<div id="access-gate" class="access-gate" role="alertdialog" aria-modal="true" aria-labelledby="access-gate-title" aria-describedby="access-gate-msg" hidden>
+  <div class="access-gate-card">
+    <Icon name="lock" class="access-gate-icon" />
+    <h1 id="access-gate-title">Sign in to view this board</h1>
+    <p id="access-gate-msg">This board is private. Sign in with an account that has access.</p>
+    <div class="access-gate-actions">
+      <a id="access-gate-signin" class="btn btn--primary" href="/login">Sign in</a>
+      <a id="access-gate-boards" class="btn" href="/boards">Go to your boards</a>
+      <a class="btn" href="/">New board</a>
+    </div>
+  </div>
+</div>
+
+{/* ============ Presentational JS (no app state; see DESIGN.md §11) ============ */}
+
+<script>import '../scripts/board.ts';</script>
+</BaseLayout>

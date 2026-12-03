@@ -5,7 +5,7 @@ server and a Rust→WebAssembly client that renders with **WebGPU** (wgpu, WebGL
 
 ## Run
 ```sh
-make dev            # build the wasm client into web/pkg, start the server on http://127.0.0.1:8080
+make dev            # build the wasm client and the pages (frontend/, Astro; needs Node ≥ 22) into web/, start the server on http://127.0.0.1:8080
 make dist           # release build + content-hashed, precompressed copy in target/web-dist (what Docker serves)
 ```
 Open the URL, then share the `/b/<id>` link (or open it in a second window) to collaborate.

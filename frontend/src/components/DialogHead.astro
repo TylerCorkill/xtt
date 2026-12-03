@@ -1,0 +1,17 @@
+---
+// A dialog's title row: <h2 id={titleId}> and, unless `close` is false, a close button.
+// The board page's close buttons are `data-action="close-dialog"` (handled with its other
+// JS actions); the account pages' are `data-close`.
+import Icon from './Icon.astro';
+
+interface Props {
+  titleId: string;
+  close?: 'action' | 'data' | false;
+}
+const { titleId, close = 'data' } = Astro.props;
+const closeAttrs = close === 'action' ? { 'data-action': 'close-dialog' } : { 'data-close': '' };
+---
+<header class="dialog-head">
+  <h2 id={titleId}><slot /></h2>
+  {close && <button type="button" class="icon-btn" {...closeAttrs} aria-label="Close"><Icon name="close" /></button>}
+</header>

@@ -1,5 +1,5 @@
 //! Tools, input handling, selection, transforms, undo/redo. OWNER: Eng 4.
-//! Tool names match `data-tool` attributes in web/index.html (designer contract).
+//! Tool names match `data-tool` attributes in frontend/src/pages/index.astro (designer contract).
 //!
 //! Everything in this module is pure Rust (no web-sys) so it is unit-tested natively.
 //! The app feeds [`InputEvent`]s and [`Command`]s into [`Tools`] together with a

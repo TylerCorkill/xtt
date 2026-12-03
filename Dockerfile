@@ -8,20 +8,30 @@ WORKDIR /src
 
 COPY rust-toolchain.toml .
 # wasm-pack fetches matching wasm-bindgen / wasm-opt itself during the build.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends brotli \
- && rm -rf /var/lib/apt/lists/* \
- && rustup toolchain install \
+RUN rustup toolchain install \
  && cargo install wasm-pack --version 0.15.1 --locked
 
 COPY . .
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    wasm-pack build crates/client --profile wasm-release --target web --out-dir ../../web/pkg --no-typescript \
- && scripts/dist-web.sh web /src/dist \
+    wasm-pack build crates/client --profile wasm-release --target web --out-dir ../../frontend/src/pkg \
  && cargo build --release --locked -p xtt-server \
  && cp target/release/xtt-server /usr/local/bin/xtt-server
+
+# ---- web: the Astro pages, bundling the wasm client; hashed + precompressed ----
+FROM node:24-bookworm-slim AS web
+WORKDIR /src
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends brotli \
+ && rm -rf /var/lib/apt/lists/*
+COPY frontend/package.json frontend/package-lock.json frontend/
+RUN cd frontend && npm ci
+COPY frontend frontend
+COPY scripts/dist-web.sh scripts/
+COPY --from=build /src/frontend/src/pkg frontend/src/pkg
+RUN cd frontend && npm run build \
+ && cd .. && scripts/dist-web.sh web /src/dist
 
 # ---- runtime ----
 FROM debian:bookworm-slim
@@ -31,7 +41,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build /usr/local/bin/xtt-server /usr/local/bin/xtt-server
-COPY --from=build /src/dist /app/web
+COPY --from=web /src/dist /app/web
 
 ENV XTT_ADDR=0.0.0.0:8080 \
     XTT_DB=/data/xtt.db \

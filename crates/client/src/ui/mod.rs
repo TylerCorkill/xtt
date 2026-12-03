@@ -1,4 +1,4 @@
-//! Binds the designer's DOM shell (web/index.html) to app state. OWNER: Eng 4.
+//! Binds the designer's DOM shell (frontend/src/pages/index.astro) to app state. OWNER: Eng 4.
 //! DOM contract (ids, data-attributes) is defined in docs/DESIGN.md §DOM contract.
 //!
 //! * `format` — pure helpers (colour parsing, labels, style-panel rules), native-tested.

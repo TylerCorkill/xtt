@@ -1,11 +1,11 @@
 //! HTTP routes: static client and account pages, health, board export, WS upgrade.
 //!
-//! Static files are served precompressed when a `.br`/`.gz` sibling exists (written by
-//! `scripts/dist-web.sh` in the Docker build), so there is no per-request compression CPU.
-//! Caching: `/pkg/<hash>/…` (content-hashed by the same script: the wasm client under one
-//! build hash, and each page asset such as `style.css` or `auth.js` under its own) is
-//! immutable for a year; every other static response, the HTML pages above all, is
-//! `no-cache`, so a deploy shows up on the next load.
+//! The static files are the Astro build of `frontend/` (`make web`). They are served
+//! precompressed when a `.br`/`.gz` sibling exists (written by `scripts/dist-web.sh` in the
+//! Docker build), so there is no per-request compression CPU. Caching:
+//! `/_astro/<name>.<hash>.<ext>` (every CSS, JS, wasm and SVG file, content-hashed by the
+//! build) is immutable for a year; every other static response, the HTML pages above all,
+//! is `no-cache`, so a deploy shows up on the next load.
 
 use crate::AppState;
 use crate::accounts::session::MaybeUser;
@@ -28,8 +28,8 @@ pub fn router(state: AppState) -> Router {
     let index = ServeFile::new(web_dir.join("index.html"))
         .precompressed_br()
         .precompressed_gzip();
-    // No index fallback under /pkg: a stale hashed URL must 404, never cache index.html.
-    let pkg = ServeDir::new(web_dir.join("pkg"))
+    // No index fallback under /_astro: a stale hashed URL must 404, never cache index.html.
+    let assets = ServeDir::new(web_dir.join(ASSETS_DIR))
         .precompressed_br()
         .precompressed_gzip();
     let files = ServeDir::new(&web_dir)
@@ -50,7 +50,7 @@ pub fn router(state: AppState) -> Router {
         .route_service("/account", page("account.html"))
         // My boards (signed out → /login?next=/boards, client side).
         .route_service("/boards", page("boards.html"))
-        .nest_service("/pkg", pkg)
+        .nest_service(ASSETS_PATH, assets)
         .fallback_service(files)
         .layer(middleware::from_fn(cache_control));
     Router::new()
@@ -70,7 +70,7 @@ pub fn router(state: AppState) -> Router {
 const IMMUTABLE: HeaderValue = HeaderValue::from_static("public, max-age=31536000, immutable");
 const NO_CACHE: HeaderValue = HeaderValue::from_static("no-cache");
 
-/// Sets `Cache-Control` on static responses: immutable for content-hashed `/pkg/<hash>/…`
+/// Sets `Cache-Control` on static responses: immutable for content-hashed `/_astro/…`
 /// files that were found, `no-cache` (revalidate via `Last-Modified`) for everything else.
 async fn cache_control(req: Request, next: Next) -> Response {
     let hashed = is_hashed_asset(req.uri().path());
@@ -81,20 +81,37 @@ async fn cache_control(req: Request, next: Next) -> Response {
     res
 }
 
-/// Length of the hex build hash `scripts/dist-web.sh` puts in `/pkg/<hash>/`.
-pub const ASSET_HASH_LEN: usize = 16;
+/// Where the Astro build puts its bundled assets (Astro's default `build.assets`, which
+/// `frontend/astro.config.mjs` keeps), and the URL path they are served under.
+const ASSETS_DIR: &str = "_astro";
+const ASSETS_PATH: &str = "/_astro";
 
-/// `/pkg/<16 hex>/<file>`: a path whose bytes can never change.
+/// Shortest content hash Vite writes into an asset's name (`login.B4lpgn0D.js`).
+pub const ASSET_HASH_LEN: usize = 8;
+
+/// `/_astro/<name>.<hash>.<ext>`: a path whose bytes can never change. The hash is the
+/// base64url segment before the extension, so a file without one (put there by hand)
+/// still revalidates.
 pub fn is_hashed_asset(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("/pkg/") else {
+    let Some(file) = path
+        .strip_prefix(ASSETS_PATH)
+        .and_then(|p| p.strip_prefix('/'))
+    else {
         return false;
     };
-    let Some((hash, file)) = rest.split_once('/') else {
+    let Some((stem, ext)) = file.rsplit_once('.') else {
         return false;
     };
-    hash.len() == ASSET_HASH_LEN
-        && hash.bytes().all(|b| b.is_ascii_hexdigit())
-        && !file.is_empty()
+    let Some((name, hash)) = stem.rsplit_once('.') else {
+        return false;
+    };
+    !file.contains('/')
+        && !name.is_empty()
+        && !ext.is_empty()
+        && hash.len() >= ASSET_HASH_LEN
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// `GET /api/boards/{id}/export` → `{ board_id, seq, elements: [...] }` with live

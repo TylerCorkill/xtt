@@ -1,5 +1,4 @@
 /target
-/web/pkg
 *.db
 *.db-*
 node_modules/
@@ -7,3 +6,7 @@ node_modules/
 /tests/e2e/playwright-report/
 .claude/
 .idea/
+# Built by `make web` (frontend/ → astro build); the server serves it (XTT_WEB_DIR).
+/web/
+/frontend/src/pkg/
+/frontend/.astro/
