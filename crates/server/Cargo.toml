@@ -34,7 +34,7 @@ sha2 = "0.11"
 openidconnect = { version = "4.1", features = ["accept-string-booleans"] }
 oauth2 = "5"
 jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "rust_crypto"] }
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 url = "2"
 totp-rs = { version = "6", features = ["otpauth"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
