@@ -16,10 +16,10 @@ impl Tools {
         let tol = HIT_TOLERANCE_PX / zoom;
         if dbl {
             self.last_click = None;
-            match self.hit(ctx.store, p.world, tol) {
+            // Inside an unfilled shape counts as the shape (to label it), not empty canvas.
+            match self.hit(ctx.store, p.world, tol).or_else(|| ctx.store.shape_at(p.world)) {
                 Some(id) => {
-                    let kind = ctx.store.doc.get(id).map(|e| e.kind);
-                    if matches!(kind, Some(ElementKind::Text | ElementKind::Sticky)) {
+                    if Self::is_editable_text(ctx.store, id) {
                         self.edit_element(ctx.store, id);
                         return;
                     }

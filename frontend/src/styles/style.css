@@ -467,6 +467,8 @@ body[data-boot="loading"] .empty-keys, body[data-boot="loading"] .empty-sub { op
   -webkit-user-select: text; user-select: text;
 }
 #text-editor[data-kind="sticky"] { padding: 16px; color: var(--sticky-ink); }
+/* A shape's label: Rust sets width, padding-top and a translateY so the text stays centred on the shape. */
+#text-editor[data-kind="label"] { text-align: center; box-sizing: border-box; }
 
 /* ================= Remote cursors (DOM fallback) ================= */
 #cursor-layer { position: fixed; inset: 0; z-index: var(--z-overlay); pointer-events: none; overflow: hidden; }

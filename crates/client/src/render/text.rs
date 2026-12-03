@@ -351,7 +351,7 @@ fn prepare_one(
     let bounds = TextBounds { left: 0, top: 0, right: view.px_w as i32, bottom: view.px_h as i32 };
     let areas = items.iter().filter_map(|t| {
         let e = entries.get(&t.key)?;
-        let voff = t.vcenter.map_or(0.0, |h| ((h - e.height) * 0.5).max(0.0));
+        let voff = t.vcenter.map_or(0.0, |h| (h - e.height) * 0.5);
         let left = (t.x - cam.x) * scale;
         let top = (t.y + voff - cam.y) * scale;
         // cull fully off-screen text cheaply

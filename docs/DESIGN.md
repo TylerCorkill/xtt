@@ -45,7 +45,7 @@ presentational and may change without notice. **R** = Rust reads, **W** = Rust w
 | selector | dir | meaning |
 |---|---|---|
 | `#style-panel` | **W** `hidden` | Shown when the active tool draws something, or the selection is non-empty. |
-| `#style-panel [data-group="<g>"]` | **W** `hidden` | Groups: `stroke fill width dash arrowheads font opacity layers actions`. Hide groups that don't apply (e.g. `font` only for text/sticky; `fill` not for line/arrow/pen/text; `arrowheads` only when the selection has an arrow). |
+| `#style-panel [data-group="<g>"]` | **W** `hidden` | Groups: `stroke fill width dash arrowheads font opacity layers actions`. Hide groups that don't apply (e.g. `font` only for text/sticky, and for selected shapes, where it sizes the label; `fill` not for line/arrow/pen/text; `arrowheads` only when the selection has an arrow). |
 | `button[data-style="stroke"][data-value="#rrggbbaa"]` | R click, **W** `aria-pressed` | Stroke color. Value = lowercase 8-digit hex = `Color([r,g,b,a])`. |
 | `button[data-style="fill"][data-value="#rrggbbaa"]` | same | Fill color; `#00000000` = transparent. For sticky selections this group shows sticky colors (see `data-sticky` below). |
 | `button[data-style="fill"][data-sticky]` | **W** `hidden` | Sticky-only fill swatches; Rust shows these (and hides non-sticky fill swatches, `[data-sticky="false"]`) when the tool/selection is sticky. |
@@ -97,7 +97,7 @@ Rust doesn't touch these; none carries `data-action`. State comes from `GET /api
 ### Overlays on the canvas
 | selector | dir | meaning |
 |---|---|---|
-| `textarea#text-editor` | **W** | Hidden by default (`hidden`). Rust sets `hidden=false`, `style.left/top/width/height` (CSS px, top-left of the element on screen), `style.fontSize`, `style.color`, `style.transform` (rotation, `transform-origin` is centre), `style.textAlign`, then `focus()`. Commit on blur / Escape / ctrl+Enter; Enter inserts newline. `data-kind="text\|sticky"`. All lengths are **screen px = world × zoom**: set `style.fontSize = font_size*zoom`, and for sticky `style.padding = 16*zoom` px (CSS default 16 px assumes zoom 1). Line-height is 1.25 to match the renderer. |
+| `textarea#text-editor` | **W** | Hidden by default (`hidden`). Rust sets `hidden=false`, `style.left/top/width/height` (CSS px, top-left of the element on screen), `style.fontSize`, `style.color`, `style.transform` (rotation, `transform-origin` is centre), `style.textAlign`, then `focus()`. Commit on blur / Escape / ctrl+Enter; Enter inserts newline. `data-kind="text\|sticky\|label"`. A shape's label (`label`) is edited upright over the shape's label box: Rust sets `width` to the box width, `text-align: center`, and a `padding-top`, `height` and `transform: translateY(…)` that keep the text centred on the shape as it grows. All lengths are **screen px = world × zoom**: set `style.fontSize = font_size*zoom`, and for sticky `style.padding = 16*zoom` px (CSS default 16 px assumes zoom 1). Line-height is 1.25 to match the renderer. |
 | `#empty-state` | **W** `hidden` | Hint shown while the board has 0 elements. Rust hides it when count > 0. Visible by default. |
 | `#context-menu` | **W** `hidden`, `style.left/top` | `role="menu"`. Rust opens it on `contextmenu` (after hit-testing/selecting). JS closes it on Escape, outside pointerdown, or after any item click. Items: `button[role=menuitem][data-action]`; items with `data-requires="selection"` → Rust sets `disabled` when selection is empty. |
 | `#cursor-layer` + `template#tpl-cursor` | **optional W** | DOM fallback for remote cursors if the canvas overlay isn't ready. `style="--peer;--peer-ink;transform:translate(x,y)"`, `.cursor-name` text. Preferred: renderer draws cursors (spec in §Collaboration). |
@@ -243,7 +243,7 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
 
 | Tool | Key | Alt | Behaviour |
 |---|---|---|---|
-| Select | V | 1 | Click selects, shift-click toggles, drag on empty canvas = marquee (touching items, like Excalidraw: fully-contained only; alt = touching). Drag selected = move; 8 handles resize (shift = keep aspect, alt = from centre); rotate handle above top edge (shift = 15° snaps). Double-click shape/sticky → edit text; double-click empty → new text. |
+| Select | V | 1 | Click selects, shift-click toggles, drag on empty canvas = marquee (touching items, like Excalidraw: fully-contained only; alt = touching). Drag selected = move; 8 handles resize (shift = keep aspect, alt = from centre); rotate handle above top edge (shift = 15° snaps). Double-click text/sticky → edit text; double-click a rectangle, rounded rectangle, ellipse or diamond (anywhere inside, filled or not) → edit its label; double-click empty → new text. Enter on a single selected element does the same. |
 | Hand | H | — | Drag pans. Space (hold) temporarily = hand from any tool. Middle-mouse drag & wheel/trackpad pan always work; ctrl/⌘+wheel or pinch zooms around pointer. |
 | Rectangle | R | 2 | Shares a toolbar button with Rounded rectangle; hovering the button opens a menu of both. R / 2 picks the last variant used, and pressing it again while a variant is active switches to the next. Drag from corner; shift = square; alt = from centre. Click without drag → 100×100 default centred on click. |
 | Rounded rectangle | R R | 2 2 | as rectangle. Corner radius is a quarter of the short side, capped at 32 world units, so it scales with the shape. |
@@ -253,7 +253,7 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
 | Arrow | A | 6 | Like line, end arrowhead. Endpoint within 8 screen px of a shape binds to it (shape outline highlights in `--accent`). Shares a toolbar button with Double arrow, like the rectangle variants: hovering opens a menu of both; A / 6 picks the last variant used, and again switches to the next. A selected arrow's heads (none, start, end or both) are set in the style panel's Arrowheads group. |
 | Double arrow | A A | 6 6 | as arrow, with a head at both ends. |
 | Pen | P | 7 | Freehand; stays active after each stroke. |
-| Text | T | 8 | Click places text editor; type; blur/Escape commits; empty text is discarded. |
+| Text | T | 8 | Click places text editor; type; blur/Escape commits; empty text is discarded. Clicking text, a sticky or a shape edits its text or label instead. |
 | Sticky | S | 9 | Click places 200×200 sticky (default yellow) and opens editor immediately. Drag = sized sticky. |
 | Eraser | E | 0 | Drag over elements: they dim to 30 % while the pointer is down; release deletes them (one undo step). Escape cancels. Stays active. |
 
