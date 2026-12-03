@@ -529,10 +529,7 @@ mod imp {
             }
             {
                 let ta2 = ta.clone();
-                listen::<web_sys::Event>(target, "input", None, move |_| {
-                    let sticky = ta2.get_attribute("data-kind").as_deref() == Some("sticky");
-                    dom::autosize(&ta2, sticky);
-                })?;
+                listen::<web_sys::Event>(target, "input", None, move |_| dom::autosize_editor(&ta2))?;
             }
         }
 

@@ -293,20 +293,47 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             fill_attr(out, fill);
             out.push_str("/>");
             let inner = (x + STICKY_PADDING, y + STICKY_PADDING, (w - 2.0 * STICKY_PADDING).max(0.0), (h - 2.0 * STICKY_PADDING).max(0.0));
-            text(out, e, fit, inner, true);
+            text(out, e, fit, inner, Ink::Sticky);
             out.push_str("</g>");
         }
         ElementKind::Text => {
             let mark = out.len();
             write!(out, "<g{}>", group_attrs(e)).unwrap();
-            if !text(out, e, fit, (x, y, w, h), false) {
+            if !text(out, e, fit, (x, y, w, h), Ink::Text) {
                 out.truncate(mark);
                 return false;
             }
             out.push_str("</g>");
         }
     }
+    // A shape's label: upright (not rotated with the shape), centred on it.
+    if !e.text.is_empty()
+        && let Some((o, sz)) = xtt_doc::geom::label_box(e)
+    {
+        let mark = out.len();
+        out.push_str("<g");
+        if e.opacity < 1.0 {
+            write!(out, r#" opacity="{}""#, n(e.opacity.max(0.0))).unwrap();
+        }
+        out.push('>');
+        if text(out, e, fit, (o.x, o.y, sz.x, sz.y), Ink::Label) {
+            out.push_str("</g>");
+        } else {
+            out.truncate(mark);
+        }
+    }
     true
+}
+
+/// How [`text`] places and colours its lines.
+#[derive(Clone, Copy, PartialEq)]
+enum Ink {
+    /// Text element: left-aligned from the top, in its stroke colour.
+    Text,
+    /// Sticky note: centred, dark ink, never above the note's top.
+    Sticky,
+    /// Shape label: centred (overflowing evenly), in the shape's stroke colour.
+    Label,
 }
 
 /// `common_attrs` as a string (for a `<g>` wrapping several children).
@@ -316,9 +343,9 @@ fn group_attrs(e: &Element) -> String {
     s
 }
 
-/// Text lines for a Text (left, from the top) or Sticky (centered in `area`, dark ink).
+/// Text lines for a Text (left, from the top), or a Sticky or shape label (centred in `area`).
 /// False when there's nothing to draw or it would be too small to see.
-fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), sticky: bool) -> bool {
+fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), ink: Ink) -> bool {
     let fs = e.font_size;
     if !(fs.is_finite() && fs > 0.0) || fs * fit.s < 0.5 {
         return false;
@@ -329,14 +356,14 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), st
     }
     let lh = fs * 1.25;
     let (x, y, w, h) = area;
-    let (tx, anchor, top) = if sticky {
-        let block = lh * lines.len() as f32;
-        (x + w / 2.0, r#" text-anchor="middle""#, y + ((h - block) / 2.0).max(0.0))
-    } else {
-        (x, "", y)
+    let block = lh * lines.len() as f32;
+    let (tx, anchor, top) = match ink {
+        Ink::Text => (x, "", y),
+        Ink::Sticky => (x + w / 2.0, r#" text-anchor="middle""#, y + ((h - block) / 2.0).max(0.0)),
+        Ink::Label => (x + w / 2.0, r#" text-anchor="middle""#, y + (h - block) / 2.0),
     };
     write!(out, r#"<text font-size="{}"{anchor}"#, n(fs)).unwrap();
-    if sticky {
+    if ink == Ink::Sticky {
         out.push_str(r##" fill="#1e1e1e""##);
     } else if e.stroke_color.0 == DEFAULT_INK {
         out.push_str(r#" class="t""#);
@@ -458,6 +485,21 @@ mod tests {
         }
         // Arrow: the line plus its head.
         assert_eq!(svg.matches("<path").count(), 3, "{svg}");
+    }
+
+    #[test]
+    fn shape_labels_are_centred_and_upright() {
+        let mut r = el(ElementKind::Rectangle, 0.0, 0.0, 200.0, 100.0);
+        r.text = "in a box".into();
+        r.transform.rotation = 0.5;
+        r.stroke_color = Color([200, 0, 0, 255]);
+        let svg = render(&[r, el(ElementKind::Diamond, 300.0, 0.0, 100.0, 100.0)]).unwrap();
+        assert_eq!(svg.matches("<text").count(), 1, "{svg}");
+        assert!(svg.contains(r##"text-anchor="middle" fill="#c80000">"##), "{svg}");
+        assert!(svg.contains(r#"<tspan x="100""#), "{svg}");
+        // The label's group isn't rotated (only the shape is).
+        assert_eq!(svg.matches("rotate(").count(), 1, "{svg}");
+        assert!(svg.contains(">in a box<"));
     }
 
     #[test]

@@ -263,8 +263,9 @@ impl Tools {
 
     pub(crate) fn text_tool_down(&mut self, p: PointerInfo, ctx: &mut Ctx) {
         let tol = HIT_TOLERANCE_PX / ctx.camera.zoom;
-        if let Some(id) = self.hit(ctx.store, p.world, tol)
-            && ctx.store.doc.get(id).is_some_and(|e| matches!(e.kind, ElementKind::Text | ElementKind::Sticky))
+        // Clicking text, a sticky or a shape (inside it, filled or not) edits its text/label.
+        if let Some(id) = self.hit(ctx.store, p.world, tol).or_else(|| ctx.store.shape_at(p.world))
+            && Self::is_editable_text(ctx.store, id)
         {
             self.edit_element(ctx.store, id);
         } else {

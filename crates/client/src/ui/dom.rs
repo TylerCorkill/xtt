@@ -584,7 +584,7 @@ impl Ui {
     pub fn open_text_editor(&mut self, edit: &TextEdit, camera: &Camera) {
         let Some(ta) = self.text_editor.clone() else { return };
         ta.set_value(&edit.text);
-        let _ = ta.set_attribute("data-kind", if edit.kind == ElementKind::Sticky { "sticky" } else { "text" });
+        let _ = ta.set_attribute("data-kind", editor_kind(edit.kind));
         self.editor_pos = None;
         self.position_text_editor(edit, camera);
         ta.set_hidden(false);
@@ -592,7 +592,7 @@ impl Ui {
         if !edit.text.is_empty() {
             ta.select();
         }
-        autosize(&ta, edit.kind == ElementKind::Sticky);
+        autosize_editor(&ta);
     }
 
     /// Keep the editor glued to the element as the camera moves. Called every frame while
@@ -629,6 +629,20 @@ impl Ui {
         }
         let sticky = edit.kind == ElementKind::Sticky;
         let _ = s.set_property("font-size", &px(edit.font_size * z));
+        if edit.kind.has_label() {
+            // A shape's label: the label box's width, centred both ways (`autosize_label`).
+            // The renderer draws labels upright, so there's no rotation; zooming lays it out again.
+            let _ = ta.set_attribute("data-box-h", &(edit.size.y * z).to_string());
+            let _ = s.set_property("width", &px(edit.size.x * z));
+            let _ = s.set_property("min-height", "");
+            let _ = s.set_property("padding", "0px");
+            let _ = s.set_property("box-sizing", "border-box");
+            let _ = s.set_property("white-space", "pre-wrap");
+            let _ = s.set_property("text-align", "center");
+            let _ = s.set_property("color", &self.ink_css(edit.color));
+            autosize_label(&ta);
+            return;
+        }
         if sticky {
             let _ = s.set_property("width", &px(edit.size.x * z));
             let _ = s.set_property("min-height", &px(edit.size.y * z));
@@ -659,18 +673,20 @@ impl Ui {
             let _ = s.set_property("white-space", "pre");
             let _ = s.set_property("min-height", "");
             let _ = s.set_property("box-sizing", "content-box");
-            let c = edit.color.0;
-            // Default ink follows the theme (designer: CSS --text); other palette colors take
-            // their dark variant on the dark theme, as the renderer draws them.
-            if c == xtt_doc::Color::BLACK.0 {
-                let _ = s.set_property("color", "");
-            } else {
-                let dark = self.doc.document_element().and_then(|e| e.get_attribute("data-theme")).as_deref() == Some("dark");
-                let theme = if dark { crate::render::Theme::Dark } else { crate::render::Theme::Light };
-                let _ = s.set_property("color", &css_rgba(theme.color(Color(c)).0));
-            }
+            let _ = s.set_property("color", &self.ink_css(edit.color));
             autosize(&ta, false);
         }
+    }
+
+    /// CSS color for text of `color`. Default ink follows the theme (designer: CSS --text);
+    /// other palette colors take their dark variant on the dark theme, as the renderer draws them.
+    fn ink_css(&self, color: Color) -> String {
+        if color == xtt_doc::Color::BLACK {
+            return String::new();
+        }
+        let dark = self.doc.document_element().and_then(|e| e.get_attribute("data-theme")).as_deref() == Some("dark");
+        let theme = if dark { crate::render::Theme::Dark } else { crate::render::Theme::Light };
+        css_rgba(theme.color(color).0)
     }
 
     pub fn close_text_editor(&mut self) {
@@ -687,6 +703,8 @@ impl Ui {
         let z = camera.zoom;
         let (w, h) = if kind == ElementKind::Sticky {
             (ta.offset_width() as f32, ta.scroll_height() as f32)
+        } else if kind.has_label() {
+            (ta.offset_width() as f32, autosize_label(ta))
         } else {
             autosize(ta, false);
             (ta.scroll_width() as f32 + 2.0, ta.scroll_height() as f32)
@@ -724,6 +742,41 @@ impl Ui {
             let _ = h.focus();
         }
     }
+}
+
+/// `data-kind` of the text editor while editing an element of `kind`.
+fn editor_kind(kind: ElementKind) -> &'static str {
+    match kind {
+        ElementKind::Sticky => "sticky",
+        k if k.has_label() => "label",
+        _ => "text",
+    }
+}
+
+/// Fit the text editor to its content, by its `data-kind` (the `input` listener calls this).
+pub fn autosize_editor(ta: &HtmlTextAreaElement) {
+    match ta.get_attribute("data-kind").as_deref() {
+        Some("label") => {
+            autosize_label(ta);
+        }
+        kind => autosize(ta, kind == Some("sticky")),
+    }
+}
+
+/// Lay out a shape-label editor: content centred vertically in its box (`data-box-h`, screen
+/// px), or, when taller, the box grown evenly above and below, as the renderer centres it.
+/// Returns the content height in screen px.
+pub fn autosize_label(ta: &HtmlTextAreaElement) -> f32 {
+    let s = ta.style();
+    let box_h = ta.get_attribute("data-box-h").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+    let _ = s.set_property("padding-top", "0px");
+    let _ = s.set_property("height", "1px");
+    let content = ta.scroll_height() as f32;
+    let h = box_h.max(content);
+    let _ = s.set_property("padding-top", &px((h - content) * 0.5));
+    let _ = s.set_property("height", &px(h));
+    let _ = s.set_property("transform", &format!("translateY({})", px((box_h - h) * 0.5)));
+    content
 }
 
 /// Grow a textarea to fit its content (text: both axes; sticky: height only).

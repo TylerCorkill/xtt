@@ -106,6 +106,49 @@ pub fn sd_round_box(p: Point, half: Point, r: f32) -> f32 {
     outside + qx.max(qy).min(0.0) - r
 }
 
+/// Gap between a shape's outline and its label's box (world units, plus half the stroke).
+pub const LABEL_PADDING: f32 = 8.0;
+
+impl ElementKind {
+    /// Shapes that can hold a text label (stored in the element's `text` field).
+    pub fn has_label(self) -> bool {
+        matches!(self, ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Ellipse | ElementKind::Diamond)
+    }
+}
+
+/// Fractions of a shape's width and height its label box spans: a rectangle inscribed in the
+/// ellipse or diamond, wider than tall (text runs horizontally, and overflows vertically).
+fn label_fractions(kind: ElementKind) -> (f32, f32) {
+    match kind {
+        // On the ellipse: 0.8² + 0.6² = 1.
+        ElementKind::Ellipse => (0.8, 0.6),
+        // On the diamond's edges: 0.6 + 0.4 = 1.
+        ElementKind::Diamond => (0.6, 0.4),
+        _ => (1.0, 1.0),
+    }
+}
+
+/// World-space box a shape's label wraps and centers in: `(top_left, size)`, unrotated and
+/// centred on the shape (the label stays upright when the shape rotates). Ellipses and
+/// diamonds use a rectangle inscribed in them. `None` for kinds without labels.
+pub fn label_box(el: &Element) -> Option<(Point, Point)> {
+    if !el.kind.has_label() {
+        return None;
+    }
+    let t = &el.transform;
+    let (w, h) = (t.w.abs(), t.h.abs());
+    let (fw, fh) = label_fractions(el.kind);
+    let inset = 2.0 * LABEL_PADDING + el.stroke_width.max(0.0);
+    let size = Point { x: (w * fw - inset).max(1.0), y: (h * fh - inset).max(1.0) };
+    let c = el.center();
+    Some((Point { x: c.x - size.x / 2.0, y: c.y - size.y / 2.0 }, size))
+}
+
+/// Shape height whose [`label_box`] is `label_h` tall (the inverse of its height rule).
+pub fn height_for_label(el: &Element, label_h: f32) -> f32 {
+    (label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0)) / label_fractions(el.kind).1
+}
+
 impl Element {
     /// Centre of the (unrotated) box; rotation is about this point.
     pub fn center(&self) -> Point {
@@ -259,5 +302,30 @@ mod tests {
         ];
         assert!(point_in_polygon(Point { x: 0.5, y: 0.5 }, &sq));
         assert!(!point_in_polygon(Point { x: 1.5, y: 0.5 }, &sq));
+    }
+
+    #[test]
+    fn label_box_is_centred_and_inset() {
+        // Moved, negative-size and rotated boxes all keep the label on the shape's centre.
+        for t in [
+            Transform { x: 0.0, y: 0.0, w: 200.0, h: 100.0, rotation: 0.0 },
+            Transform { x: 500.0, y: -40.0, w: 200.0, h: 100.0, rotation: 1.2 },
+            Transform { x: 200.0, y: 100.0, w: -200.0, h: -100.0, rotation: 0.0 },
+        ] {
+            let e = el(ElementKind::Rectangle, t);
+            let (o, s) = label_box(&e).unwrap();
+            let c = e.center();
+            assert!((o.x + s.x / 2.0 - c.x).abs() < 1e-3 && (o.y + s.y / 2.0 - c.y).abs() < 1e-3);
+            assert_eq!((s.x, s.y), (200.0 - 18.0, 100.0 - 18.0));
+        }
+        let t = Transform { x: 0.0, y: 0.0, w: 200.0, h: 100.0, rotation: 0.0 };
+        let (_, d) = label_box(&el(ElementKind::Diamond, t)).unwrap();
+        assert!((d.x - 102.0).abs() < 1e-3 && (d.y - 22.0).abs() < 1e-3, "{d:?}");
+        let ell = el(ElementKind::Ellipse, t);
+        let (_, s) = label_box(&ell).unwrap();
+        assert!((s.x - 142.0).abs() < 1e-3 && (s.y - 42.0).abs() < 1e-3, "{s:?}");
+        assert!((height_for_label(&ell, s.y) - 100.0).abs() < 1e-3);
+        assert!(label_box(&el(ElementKind::Text, t)).is_none());
+        assert!(label_box(&el(ElementKind::Sticky, t)).is_none());
     }
 }

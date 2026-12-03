@@ -20,7 +20,7 @@ use super::{Scene, SelectionBox};
 use crate::idmap::{IdMap, IdSet};
 use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
-use xtt_doc::geom::round_rect_radius;
+use xtt_doc::geom::{label_box, round_rect_radius};
 use xtt_doc::{Color, Element, ElementId, ElementKind, StrokeStyle};
 use xtt_protocol::Rect;
 
@@ -67,7 +67,8 @@ pub struct TextItem {
     /// Wrap width in world units (None = no wrapping).
     pub wrap: Option<f32>,
     pub align: Align,
-    /// Vertically center inside a box of this world height starting at `y`.
+    /// Vertically center inside a box of this world height starting at `y`. Taller text
+    /// overflows evenly above and below.
     pub vcenter: Option<f32>,
     pub color: [u8; 4],
 }
@@ -187,6 +188,12 @@ pub fn element_aabb(el: &Element) -> Rect {
             let est_h = n_lines * wrapped * el.font_size * LINE_HEIGHT;
             r = Rect { x: t.x - pad, y: t.y - pad, w: est_w.max(t.w) + 2.0 * pad, h: est_h.max(t.h) + 2.0 * pad };
         }
+        k if k.has_label() && !el.text.is_empty() => {
+            // The label is drawn upright and may overflow the shape (rotated, or too small).
+            if let Some(l) = label_rect(el) {
+                r = rect_union(r, l);
+            }
+        }
         ElementKind::Line | ElementKind::Arrow | ElementKind::Freehand if !el.points.is_empty() => {
             // Points may lie outside the transform box; `bounds()` covers them + arrowheads.
             let (a, b) = el.bounds();
@@ -196,6 +203,16 @@ pub fn element_aabb(el: &Element) -> Rect {
         _ => {}
     }
     r
+}
+
+/// Estimated world extent of a shape's label: its [`label_box`], grown (about the centre,
+/// as the renderer centres it) to the estimated height of the wrapped text.
+pub fn label_rect(el: &Element) -> Option<Rect> {
+    let (o, s) = label_box(el)?;
+    let fs = el.font_size.max(0.1);
+    let lines: f32 = el.text.split('\n').map(|l| (l.chars().count() as f32 * fs * 0.55 / s.x).ceil().max(1.0)).sum();
+    let h = (lines * fs * LINE_HEIGHT).max(s.y);
+    Some(Rect { x: o.x, y: o.y + (s.y - h) * 0.5, w: s.x, h })
 }
 
 fn rect_union(a: Rect, b: Rect) -> Rect {
@@ -219,8 +236,8 @@ pub fn overscan(r: Rect, frac: f32) -> Rect {
     Rect { x: r.x - dx, y: r.y - dy, w: r.w + 2.0 * dx, h: r.h + 2.0 * dy }
 }
 
-/// Input to [`assign_layers`]: element bounds + pipeline. Stickies also occupy the text pipe
-/// (over their inner rect `text_rect`).
+/// Input to [`assign_layers`]: element bounds + pipeline. Stickies and labelled shapes also
+/// occupy the text pipe (over their inner rect `text_rect`).
 #[derive(Clone, Copy, Debug)]
 pub struct LayerItem {
     pub rect: Rect,
@@ -372,7 +389,8 @@ fn shape_instance(el: &Element, theme: Theme) -> ShapeInstance {
     }
 }
 
-/// Text item for a Text/Sticky element. `version` is its store version (0 = unknown).
+/// Text item for a Text/Sticky element or a shape's label. `version` is its store version
+/// (0 = unknown).
 fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
     if el.text.is_empty() {
         return None;
@@ -391,7 +409,10 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
             Some((t.h - 2.0 * STICKY_PADDING).max(0.0)),
             paths::with_opacity(STICKY_TEXT, el.opacity),
         ),
-        _ => return None,
+        _ => {
+            let (o, s) = label_box(el)?;
+            (o.x, o.y, Some(s.x), Align::Center, Some(s.y), paths::with_opacity(theme.color(el.stroke_color), el.opacity))
+        }
     };
     let sig = text_sig(&el.text, version, el.font_size, wrap, align);
     Some(TextItem { key, sig, x, y, font_size: el.font_size, wrap, align, vcenter, color })
@@ -439,10 +460,14 @@ pub fn build_content(
     for v in visible.iter().filter(|v| Some(v.el.id) != preview_id) {
         let e = if dim_of.is_empty() { v.el } else { dim_of.get(&v.el.id).map_or(v.el, |&i| &dimmed[i]) };
         let (rect, v) = (v.aabb, v.version);
-        let text_rect = (e.kind == ElementKind::Sticky).then(|| {
+        let text_rect = if e.kind == ElementKind::Sticky {
             let t = &e.transform;
-            Rect { x: t.x + STICKY_PADDING, y: t.y + STICKY_PADDING, w: (t.w - 2.0 * STICKY_PADDING).max(0.0), h: (t.h - 2.0 * STICKY_PADDING).max(0.0) }
-        });
+            Some(Rect { x: t.x + STICKY_PADDING, y: t.y + STICKY_PADDING, w: (t.w - 2.0 * STICKY_PADDING).max(0.0), h: (t.h - 2.0 * STICKY_PADDING).max(0.0) })
+        } else if e.text.is_empty() {
+            None
+        } else {
+            label_rect(e)
+        };
         els.push((e, v));
         items.push(LayerItem { rect, pipe: pipe_of(e.kind), text_rect });
     }
@@ -480,7 +505,7 @@ pub fn build_content(
         }
         for &i in members {
             let (e, v) = els[i];
-            if matches!(e.kind, ElementKind::Text | ElementKind::Sticky)
+            if (matches!(e.kind, ElementKind::Text | ElementKind::Sticky) || (e.kind.has_label() && !e.text.is_empty()))
                 && ov.editing_text != Some(e.id)
                 && let Some(t) = text_item(e, v, theme)
             {
@@ -844,6 +869,36 @@ mod tests {
         // It renders in the content pass like the other shapes.
         let f = build(&[r], &Overlay::default());
         assert_eq!(f.content.shapes.len(), 1);
+    }
+
+    #[test]
+    fn shape_labels_are_centred_text() {
+        let mut r = el(ElementKind::Rectangle, 10.0, 20.0);
+        let mut d = el(ElementKind::Diamond, 300.0, 0.0);
+        let blank = el(ElementKind::Ellipse, 600.0, 0.0);
+        r.text = "label".into();
+        r.font_size = 30.0;
+        r.stroke_color = Color([200, 10, 10, 255]);
+        r.transform.rotation = 0.7;
+        d.text = "d".into();
+        let f = build(&[r.clone(), d, blank], &Overlay::default());
+        assert_eq!(f.content.shapes.len(), 3);
+        assert_eq!(f.content.texts.len(), 2, "no text item for an unlabelled shape");
+        let t = &f.content.texts[0];
+        let (o, s) = label_box(&r).unwrap();
+        assert_eq!((t.x, t.y, t.wrap, t.vcenter, t.align), (o.x, o.y, Some(s.x), Some(s.y), Align::Center));
+        assert_eq!((t.font_size, t.color), (30.0, [200, 10, 10, 255]));
+        // Centred on the (rotated) shape's centre.
+        assert!((t.x + s.x / 2.0 - 60.0).abs() < 1e-3 && (t.y + s.y / 2.0 - 50.0).abs() < 1e-3);
+        // The cull box covers the upright label even when the rotated shape's box doesn't.
+        let mut tall = el(ElementKind::Rectangle, 0.0, 0.0);
+        tall.transform = Transform { x: 0.0, y: 0.0, w: 300.0, h: 40.0, rotation: std::f32::consts::FRAC_PI_2 };
+        tall.text = "a long label that wraps across the box".into();
+        let (lo, ls) = label_box(&tall).unwrap();
+        assert!(contains(&element_aabb(&tall), &Rect { x: lo.x, y: lo.y, w: ls.x, h: ls.y }));
+        // The label is hidden while it's being edited.
+        let f = build(&[r.clone()], &Overlay { editing_text: Some(r.id), ..Default::default() });
+        assert!(f.content.texts.is_empty());
     }
 
     #[test]
