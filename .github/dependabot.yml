@@ -2,7 +2,11 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
-    schedule: { interval: daily, time: "03:00", timezone: America/Los_Angeles }
+    schedule:
+      # Every night at 3am Pacific (follows PST/PDT).
+      interval: "cron"
+      cronjob: "0 3 * * *"
+      timezone: "America/Los_Angeles"
     labels: [dependabot]
     open-pull-requests-limit: 5
     groups:
@@ -11,7 +15,11 @@ updates:
 
   - package-ecosystem: npm
     directories: [/frontend, /tests/e2e]
-    schedule: { interval: daily, time: "03:00", timezone: America/Los_Angeles }
+    schedule:
+      # Every night at 3am Pacific (follows PST/PDT).
+      interval: "cron"
+      cronjob: "0 3 * * *"
+      timezone: "America/Los_Angeles"
     labels: [dependabot]
     open-pull-requests-limit: 5
     groups:
@@ -20,7 +28,11 @@ updates:
 
   - package-ecosystem: docker
     directory: /
-    schedule: { interval: daily, time: "03:00", timezone: America/Los_Angeles }
+    schedule:
+      # Every night at 3am Pacific (follows PST/PDT).
+      interval: "cron"
+      cronjob: "0 3 * * *"
+      timezone: "America/Los_Angeles"
     labels: [dependabot]
     ignore:
       # The rust image tracks rust-toolchain.toml (channel 1.100.1); bump both together by hand.
