@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: daily }
+    labels: [dependabot]
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directories: [/frontend, /tests/e2e]
+    schedule: { interval: daily }
+    labels: [dependabot]
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: daily }
+    labels: [dependabot]
+    ignore:
+      # The rust image tracks rust-toolchain.toml (channel 1.100.1); bump both together by hand.
+      - dependency-name: rust
