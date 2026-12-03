@@ -1,4 +1,5 @@
-// xtt browser e2e. Builds NOTHING: run `make web` (or `make web-release`) and
+// xtt browser e2e. Builds NOTHING: run `make web` (or `make web-release`: the wasm client and
+// the Astro pages, into web/) and
 // `cargo build -p xtt-server` first — or just `make e2e` from the repo root.
 //
 // Env:

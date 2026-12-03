@@ -1,0 +1,49 @@
+---
+// Every page's <head> (favicon, stylesheet, the theme bootstrap) and the icon sprite.
+// Page scripts go in the page, after its markup, as bundled <script> modules.
+import type { HTMLAttributes } from 'astro/types';
+import Sprite from '../components/Sprite.astro';
+import favicon from '../assets/favicon.svg?url';
+import '../styles/style.css';
+
+interface Props {
+  title: string;
+  /** Account pages stay out of search results; the board page doesn't say. */
+  noindex?: boolean;
+  viewport?: string;
+  /** Attributes for <body> (class, data-*). */
+  body?: HTMLAttributes<'body'> & Record<`data-${string}`, string | boolean>;
+}
+const {
+  title,
+  noindex = true,
+  viewport = 'width=device-width, initial-scale=1, viewport-fit=cover',
+  body = {},
+} = Astro.props;
+---
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content={viewport}>
+<meta name="color-scheme" content="light dark">
+<slot name="head" />
+{noindex && <meta name="robots" content="noindex">}
+<title>{title}</title>
+<link rel="icon" href={favicon} type="image/svg+xml">
+<script is:inline>
+  /* Resolve the theme before first paint to avoid a flash (presentational only). Inline,
+     not bundled: a module would run after the first paint. */
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem('xtt:theme'); } catch (e) {}
+    if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+  })();
+</script>
+</head>
+<body {...body}>
+<Sprite />
+<slot />
+</body>
+</html>

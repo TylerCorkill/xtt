@@ -1,0 +1,154 @@
+---
+// Served at /boards (signed out → /login?next=/boards). Filled by scripts/boards.ts from
+// GET /api/boards?page=&limit=&filter=&q=; thumbnails are <img>s of
+// /api/boards/{id}/thumbnail. The page, filter and search live in the query string.
+import BaseLayout from '../layouts/BaseLayout.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+import DialogHead from '../components/DialogHead.astro';
+import Icon from '../components/Icon.astro';
+---
+<BaseLayout title="Boards — xtt" body={{ class: 'page boards-page', 'data-status': 'loading', 'data-view': 'grid' }}>
+<SiteHeader current="boards" />
+
+<main class="boards-main">
+  <div class="boards-bar">
+    <h1>Boards</h1>
+    <div class="boards-search">
+      <label for="boards-search" class="sr-only">Search boards</label>
+      <Icon name="search" aria-hidden="true" />
+      <input id="boards-search" class="input" type="search" placeholder="Search boards" autocomplete="off" maxlength="100">
+    </div>
+    <a class="btn btn--primary" href="/" id="boards-new"><Icon name="plus" aria-hidden="true" /><span>New board</span></a>
+  </div>
+
+  <div class="boards-bar boards-bar--sub">
+    <div class="segmented boards-filters" role="radiogroup" aria-label="Show" id="boards-filter">
+      <button type="button" role="radio" class="seg" data-filter="all" aria-checked="true">All</button>
+      <button type="button" role="radio" class="seg" data-filter="owned" aria-checked="false">Owned by me</button>
+      <button type="button" role="radio" class="seg" data-filter="shared" aria-checked="false">Shared with me</button>
+    </div>
+    <span class="boards-fill"></span>
+    <span class="boards-sort hide-sm">Sorted by last edited</span>
+    <div class="segmented" role="radiogroup" aria-label="View" id="boards-view">
+      <button type="button" role="radio" class="seg seg--icon" data-view="grid" aria-checked="true" aria-label="Grid view" title="Grid view"><Icon name="view-grid" aria-hidden="true" /></button>
+      <button type="button" role="radio" class="seg seg--icon" data-view="list" aria-checked="false" aria-label="List view" title="List view"><Icon name="view-list" aria-hidden="true" /></button>
+    </div>
+  </div>
+
+  {/* Ready: one of these two, by data-view */}
+  <ul id="boards-grid" class="boards-grid" aria-label="Boards"></ul>
+  <div id="boards-list" class="boards-table-wrap">
+    <table class="boards-table">
+      <caption class="sr-only">Boards</caption>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col" class="hide-sm col-access">Access</th>
+          <th scope="col" class="hide-sm col-role">Role</th>
+          <th scope="col" class="hide-sm col-edited">Last edited</th>
+          <th scope="col" class="col-actions"><span class="sr-only">Actions</span></th>
+        </tr>
+      </thead>
+      <tbody id="boards-rows"></tbody>
+    </table>
+  </div>
+
+  <section id="boards-empty" class="boards-state boards-state--dashed" aria-labelledby="boards-empty-h">
+    <div class="board-thumb boards-empty-art" aria-hidden="true"><svg viewBox="0 0 32 32"><use href="#i-squiggle"/></svg></div>
+    <h2 id="boards-empty-h">No boards yet</h2>
+    <p id="boards-empty-msg">Boards you create, and boards you join through an invite link, show up here.</p>
+    <a class="btn btn--primary" href="/" id="boards-empty-new"><Icon name="plus" aria-hidden="true" /><span>New board</span></a>
+    <button type="button" class="btn" id="boards-empty-clear" hidden>Clear search and filters</button>
+  </section>
+
+  <div id="boards-loading" aria-busy="true">
+    <span class="sr-only" role="status">Loading boards…</span>
+    <ul class="boards-grid" aria-hidden="true">
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+      <li class="skel"><div class="skel-thumb"></div><div class="skel-line"></div><div class="skel-line skel-line--short"></div></li>
+    </ul>
+  </div>
+
+  <section id="boards-error" class="boards-state" role="alert">
+    <span class="boards-error-icon"><Icon name="warning" aria-hidden="true" /></span>
+    <h2>Couldn’t load your boards</h2>
+    <p>The server didn’t answer. Check your connection and try again. Your boards are safe.</p>
+    <div class="boards-state-actions">
+      <button type="button" class="btn btn--primary" id="boards-retry"><Icon name="retry" aria-hidden="true" /><span>Try again</span></button>
+      <a class="btn" href="/">New board</a>
+    </div>
+  </section>
+
+  <nav id="boards-pager" class="boards-pager" aria-label="Pagination" hidden>
+    <span class="boards-range hide-sm" id="boards-range"></span>
+    <div class="boards-pager-controls">
+      <button type="button" class="btn" id="boards-prev"><Icon name="prev" aria-hidden="true" /><span>Previous</span></button>
+      <span id="boards-pages" class="boards-pages hide-sm"></span>
+      <span id="boards-page-of" class="boards-page-of show-sm"></span>
+      <button type="button" class="btn" id="boards-next"><span>Next</span><Icon name="next" aria-hidden="true" /></button>
+    </div>
+  </nav>
+</main>
+
+{/* One card menu, moved next to whichever ⋯ button opened it */}
+<div id="board-menu" class="menu island board-menu" role="menu" hidden>
+  <a role="menuitem" href="#" target="_blank" rel="noopener" data-board-action="open-tab"><Icon name="external" aria-hidden="true" /><span>Open in new tab</span></a>
+  <button type="button" role="menuitem" data-board-action="rename" data-owner-only><Icon name="pencil" aria-hidden="true" /><span>Rename…</span></button>
+  <button type="button" role="menuitem" data-board-action="share" data-owner-only><Icon name="share" aria-hidden="true" /><span>Share…</span></button>
+  <button type="button" role="menuitem" data-board-action="copy-link"><Icon name="link" aria-hidden="true" /><span>Copy link</span></button>
+  <div class="menu-sep" role="separator"></div>
+  <button type="button" role="menuitem" class="menu-danger" data-board-action="delete" data-owner-only><Icon name="trash" aria-hidden="true" /><span>Delete…</span></button>
+  <p class="board-menu-note" data-member-only>Only the owner can rename, share or delete this board.</p>
+</div>
+
+<dialog id="rename-dialog" class="dialog" aria-labelledby="rename-title">
+  <form id="rename-form" method="dialog">
+    <DialogHead titleId="rename-title">Rename board</DialogHead>
+    <label for="rename-input" class="field-label">Name</label>
+    <input id="rename-input" class="input" type="text" maxlength="120" autocomplete="off" placeholder="Untitled board">
+    <p class="field-hint">Members see the new name on their boards page too.</p>
+    <footer class="dialog-foot">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn btn--primary">Save</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="boards-share-dialog" class="dialog" aria-labelledby="share-title">
+  <DialogHead titleId="share-title">Share</DialogHead>
+  <div class="field-row">
+    <label for="share-url" class="sr-only">Board link</label>
+    <input id="share-url" class="input" type="text" readonly value="">
+    <button type="button" id="share-copy" class="btn btn--primary"><Icon name="link" aria-hidden="true" /><span>Copy link</span></button>
+  </div>
+  <h3 class="share-h" id="share-access-title">Who can open this board</h3>
+  <div class="segmented" role="radiogroup" aria-labelledby="share-access-title" id="share-access">
+    <button type="button" role="radio" class="segmented-btn" data-visibility="private" aria-checked="true"><Icon name="lock" aria-hidden="true" /><span>Private</span></button>
+    <button type="button" role="radio" class="segmented-btn" data-visibility="public" aria-checked="false"><Icon name="link" aria-hidden="true" /><span>Anyone with the link</span></button>
+  </div>
+  <p class="share-note share-summary"><span id="share-counts"></span> <a id="share-manage" href="#">Manage invites and members on the board</a></p>
+  <footer class="dialog-foot dialog-foot--rule">
+    <button type="button" class="btn" data-close>Done</button>
+  </footer>
+</dialog>
+
+<dialog id="delete-dialog" class="dialog" aria-labelledby="delete-title" aria-describedby="delete-msg">
+  <DialogHead titleId="delete-title">Delete board?</DialogHead>
+  <p id="delete-msg" class="muted">This deletes the board and everything on it for everyone, members included. Anyone on it now is disconnected. This can’t be undone.</p>
+  <footer class="dialog-foot dialog-foot--rule">
+    <button type="button" class="btn" data-close>Cancel</button>
+    <button type="button" class="btn btn--danger" id="delete-confirm"><Icon name="trash" aria-hidden="true" /><span>Delete board</span></button>
+  </footer>
+</dialog>
+
+<div id="toasts" class="toasts page-toasts" aria-live="polite"></div>
+
+<script>import '../scripts/account.ts';
+import '../scripts/boards.ts';</script>
+</BaseLayout>

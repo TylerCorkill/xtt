@@ -1,0 +1,28 @@
+---
+// The account chip: "Sign in" when signed out, else an avatar menu. Driven by
+// scripts/account-chip.ts, which the page imports.
+interface Props {
+  /** Where "Sign in" goes before the script runs (it points board pages back at the board). */
+  signinHref: string;
+  /** Extra classes on the "Sign in" button (the board page's is a pill). */
+  signinClass?: string;
+}
+const { signinHref, signinClass } = Astro.props;
+---
+<div id="account" class="account" data-state="unknown">
+  <a id="account-signin" class:list={['btn', signinClass, 'account-signin']} href={signinHref} hidden>Sign in</a>
+  <button type="button" id="account-btn" class="avatar account-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu" hidden>
+    <span class="avatar-initials" id="account-initials">?</span>
+  </button>
+  <div id="account-menu" class="menu island account-menu" role="menu" aria-label="Account" hidden>
+    <div class="account-menu-head" role="presentation">
+      <span id="account-name" class="account-name"></span>
+      <span id="account-email" class="account-email"></span>
+    </div>
+    <div class="menu-sep" role="separator"></div>
+    <a role="menuitem" href="/boards" data-account-item="boards"><span>Boards</span></a>
+    <a role="menuitem" href="/account" data-account-item="account"><span>Account</span></a>
+    <div class="menu-sep" role="separator"></div>
+    <button type="button" role="menuitem" data-account-item="sign-out"><span>Sign out</span></button>
+  </div>
+</div>

@@ -1,0 +1,19 @@
+---
+// Served at /i/{token}. Viewing this page never redeems the token (link previews fetch
+// with GET); the "Join board" button POSTs /api/invites/{token}/accept.
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Icon from '../components/Icon.astro';
+---
+<BaseLayout title="Join a board — xtt" body={{ class: 'invite-page' }}>
+<main class="invite-card" aria-live="polite">
+  <Icon name="link" id="invite-icon" />
+  <h1 id="invite-title">You’re invited to a board</h1>
+  <p id="invite-msg">Checking your sign-in…</p>
+  <div class="invite-actions">
+    <button type="button" id="invite-join" class="btn btn--primary" hidden>Join board</button>
+    <a class="btn" href="/">New board</a>
+  </div>
+</main>
+
+<script>import '../scripts/invite.ts';</script>
+</BaseLayout>

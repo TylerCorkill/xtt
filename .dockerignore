@@ -1,5 +1,8 @@
 target
-web/pkg
+web
+frontend/node_modules
+frontend/src/pkg
+frontend/.astro
 *.db
 *.db-*
 .git

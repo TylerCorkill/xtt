@@ -1,0 +1,15 @@
+{
+  "name": "xtt-frontend",
+  "private": true,
+  "type": "module",
+  "description": "Static pages for xtt (Astro). Builds into ../web, which the server serves (XTT_WEB_DIR).",
+  "scripts": {
+    "build": "astro build",
+    "check": "astro check"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "astro": "^7.4.14",
+    "typescript": "^6.0.3"
+  }
+}

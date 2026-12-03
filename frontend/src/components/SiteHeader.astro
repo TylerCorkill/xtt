@@ -1,0 +1,22 @@
+---
+// Header of the signed-in pages (/boards, /account): brand, nav, account chip.
+import AccountChip from './AccountChip.astro';
+import Icon from './Icon.astro';
+
+interface Props {
+  current: 'boards' | 'account';
+}
+const { current } = Astro.props;
+const nav = [
+  { key: 'boards', href: '/boards', label: 'Boards' },
+  { key: 'account', href: '/account', label: 'Account' },
+] as const;
+---
+<header class="site-head">
+  <a class="auth-brand" href="/" aria-label="xtt — new board"><Icon name="logo" /><span>xtt</span></a>
+  <nav class="site-nav" aria-label="Main">
+    {nav.map((n) => <a href={n.href} aria-current={n.key === current ? 'page' : undefined}>{n.label}</a>)}
+  </nav>
+  <span class="site-head-fill"></span>
+  <AccountChip signinHref={`/login?next=/${current}`} />
+</header>

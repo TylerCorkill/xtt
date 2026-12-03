@@ -1,6 +1,6 @@
 # xtt — Design spec
 
-Owner: Designer. Source of truth for UX, the DOM contract between `web/index.html` and
+Owner: Designer. Source of truth for UX, the DOM contract between `frontend/src/pages/index.astro` and
 `crates/client/src/ui`, design tokens and palettes. Contract changes are announced in
 `docs/notes/designer.md`.
 
@@ -79,7 +79,7 @@ presentational and may change without notice. **R** = Rust reads, **W** = Rust w
 | `button[data-action="share"]` | JS | Opens share dialog. |
 | `#peer-count` | **W** `textContent` | Number of *other* people here (hidden by CSS when `0`... Rust may set `hidden`). |
 
-### Top-right: account chip (JS, `web/account.js`)
+### Top-right: account chip (TS, `frontend/src/scripts/account.ts`)
 Rust doesn't touch these; none carries `data-action`. State comes from `GET /api/auth/config`.
 | selector | dir | meaning |
 |---|---|---|
@@ -119,7 +119,7 @@ Rust doesn't touch these; none carries `data-action`. State comes from `GET /api
 | `#access-gate-title`, `#access-gate-msg` | **W** `textContent` | Per refusal (`ui::format::gate_text`). |
 | `a#access-gate-signin` | **W** `href`, `hidden` | `/login?next=<path+search>`; shown only for `sign-in`. "New board" (`/`) is always there. |
 
-### Share dialog: owner controls (JS, `web/account.js`)
+### Share dialog: owner controls (TS, `frontend/src/scripts/share-owner.ts`)
 Filled from `GET /api/boards/{id}` each time `#share-dialog` opens. Non-owners see only the
 link and `#share-desc`, which reads differently for a private board.
 | selector | meaning |
@@ -133,11 +133,11 @@ link and `#share-desc`, which reads differently for a private board.
 | `#share-delete` | Confirms, DELETEs the board, then goes to `/`. |
 
 ### Account pages
-Standalone documents (`body.page`, normal scrolling), sharing `web/auth.js` (`window.xttAuth`:
-`api`, `safeNext`, `errorText`, `providerLabel`…). They read the theme from
+Standalone documents (`body.page`, normal scrolling), sharing `frontend/src/scripts/auth.ts` (imported by each page's script:
+`api`, `safeNext`, `errorText`, `providerLabel`…, and the API's answer types). They read the theme from
 `localStorage["xtt:theme"]` like the board.
 
-**`/login?next=<path>`** (`web/login.html`, `web/login.js`). `next` is a board, an invite or
+**`/login?next=<path>`** (`pages/login.astro`, `scripts/login.ts`). `next` is a board, an invite or
 `/account` (else `/`), and is carried through every step. One step shows at a time
 (`body[data-step]` = `loading` \| `providers` \| `2fa` \| `done`):
 | selector | meaning |
@@ -147,10 +147,10 @@ Standalone documents (`body.page`, normal scrolling), sharing `web/auth.js` (`wi
 | `#login-2fa` | At `#2fa`, or whenever the session is `mfa_pending`. `#login-2fa-form` / `#login-2fa-code` take a 6-digit TOTP code or a recovery code; `#login-2fa-error`; `#login-2fa-cancel` signs out and goes back to the providers. Too many wrong codes return to the providers with an error. |
 | `#login-done` | Already signed in and no `next`: name, Continue, Account settings, Sign out. With a `next`, the page goes straight there. |
 
-**`/boards`** (`web/boards.html`, `web/boards.js`). Signed out → `/login?next=/boards`. The
+**`/boards`** (`pages/boards.astro`, `scripts/boards.ts`). Signed out → `/login?next=/boards`. The
 same `.site-head` as `/account`: brand (→ `/`, a new board), `.site-nav` Boards / Account
 (hidden under 640px, where the account chip's menu has both) and the account chip
-(`web/account.js`). The page, filter and search are in the query string (`?page=&filter=&q=`).
+(`scripts/account.ts`; the header is `components/SiteHeader.astro`). The page, filter and search are in the query string (`?page=&filter=&q=`).
 | selector | meaning |
 |---|---|
 | `body[data-status]` | `loading` (skeleton `#boards-loading`) \| `ready` \| `empty` (`#boards-empty`; with a search or filter it offers `#boards-empty-clear`) \| `error` (`#boards-error`, `#boards-retry`). |
@@ -164,7 +164,7 @@ same `.site-head` as `/account`: brand (→ `/`, a new board), `.site-nav` Board
 | `#delete-dialog` | `#delete-confirm` → DELETE `/api/boards/<id>`, then reload the page. |
 | `#boards-pager` | Shown past 12 boards: `#boards-range` ("1–12 of 31 boards"), `#boards-prev`, `#boards-pages` (`button[aria-current="page"]`, gaps as …), `#boards-page-of` on phones, `#boards-next`. |
 
-**`/account`** (`web/account.html`, `web/account-page.js`). Signed out → `/login?next=/account`.
+**`/account`** (`pages/account.astro`, `scripts/account-page.ts`). Signed out → `/login?next=/account`.
 `body[data-loading]` until `/api/me` answers. `#error=<code>` (a failed link) shows in `#account-error`.
 `/account#boards` redirects to `/boards`. Signing out is the account chip's menu.
 | selector | meaning |
@@ -173,7 +173,7 @@ same `.site-head` as `/account`: brand (→ `/`, a new board), `.site-nav` Board
 | `#account-providers` | `li[data-provider]` for every enabled or linked provider: `a[data-link]` (`/auth/<p>/start?intent=link&next=/account`) or `button[data-unlink]` (DELETE `/api/me/identities/<p>`, disabled for the last one). |
 | `#two-factor` | One of `#totp-off` (`#totp-setup`), `#totp-enroll` (`#totp-qr` SVG, `#totp-secret`, `#totp-uri` otpauth link, `#totp-enable-form`), `#totp-codes` (`#totp-codes-list`, shown once, with Copy / Download / `#totp-codes-done`), `#totp-on` (`#totp-disable-form`, a code or recovery code). `#totp-badge` "On"; errors in `#totp-error`. |
 
-**`/i/{token}`** (`web/invite.html`): signed out → `/login?next=/i/{token}`; signed in →
+**`/i/{token}`** (`pages/invite.astro`, `scripts/invite.ts`): signed out → `/login?next=/i/{token}`; signed in →
 `#invite-join` POSTs `/api/invites/{token}/accept`, then opens the board.
 
 ### JS helper API (`window.xtt`, defined before wasm init)
@@ -301,14 +301,14 @@ together". Hidden when ≥1 element exists. Never blocks clicks.
   `history.replaceState` to `/b/<new id>` at boot so the URL is always shareable.
   The helper text reads "Only the owner and members can open this board." on a private
   board. **Owner section** (`#share-owner`, shown only to the board's owner; filled by
-  `web/account.js` from `/api/boards/{id}` each time the dialog opens): a Private / "Anyone
+  `scripts/share-owner.ts` from `/api/boards/{id}` each time the dialog opens): a Private / "Anyone
   with the link" segmented radio (`[data-visibility]`, `aria-checked`); "Create invite
   link" (`#share-invite-create`) shows the new link once in `#share-invite-url` with a Copy
   button, and `#share-invites` lists live links (created / expires dates) with a revoke
   ✕; `#share-members` lists the owner and members, each member with a remove ✕; "Delete
   board" (`#share-delete`, `.btn--danger`) asks `confirm()` and then goes to `/`. Failures
   are error toasts.
-* **Invite page** (`/i/{token}`, `web/invite.html`): signed out → `/login?next=/i/{token}`.
+* **Invite page** (`/i/{token}`, `pages/invite.astro`): signed out → `/login?next=/i/{token}`.
   Signed in → "You're invited to a board" with a "Join board" button that POSTs the accept
   and goes to `/b/<id>`. Expired, revoked and unknown links say so, with a "New board"
   link. Opening the page never redeems the link.
@@ -364,7 +364,7 @@ curve, so it looks equally light in every hue. Dark mode mirrors the step (s →
 noted below.
 
 Where they live:
-* `web/style.css`: the ramps as `--<hue>-<step>: oklch(…)`, then the semantic tokens in `:root`
+* `frontend/src/styles/style.css`: the ramps as `--<hue>-<step>: oklch(…)`, then the semantic tokens in `:root`
   (light) and `:root[data-theme=dark]`. UI rules use only semantic tokens; blends use
   `color-mix(in oklab, …)`.
 * `crates/client/src/render/tokens.rs`: the same ramps, converted to sRGB at compile time by
@@ -505,12 +505,13 @@ font M (20), text top-left aligned, stroke none.
 * Touch targets ≥ 40 px on coarse pointers (`@media (pointer: coarse)`).
 
 ## 11. JS vs Rust responsibilities
-**JS (inline in index.html, ~150 lines, no app state):** theme resolution & toggle; random name
+**JS (`frontend/src/scripts/board-ui.ts`, ~200 lines, no app state):** theme resolution & toggle; random name
 generation + localStorage + `xtt:rename`; opening/closing help/share/name dialogs; `?` key;
 copy share link to clipboard; toast rendering; context-menu closing; notice dismissal;
 mobile style-panel collapse; toolbar roving focus; showing `#fatal` if `init()` rejects.
-`web/account.js` (also plain JS, no canvas state) runs the account chip and the share
-dialog's owner controls.
+`account.ts` and `share-owner.ts` (also plain DOM, no canvas state) run the account chip and
+the share dialog's owner controls. `board.ts` imports these in that order, then calls the wasm
+client's `init()`.
 
 **Rust (crates/client/src/ui + app):** everything that reflects or changes board/app state:
 tool selection, style values, selection-dependent panel visibility, undo/redo enablement,

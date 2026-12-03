@@ -6,15 +6,17 @@ use common::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-const HASH: &str = "0123456789abcdef";
-const CSS_HASH: &str = "00112233445566ff";
+const WASM: &str = "/_astro/xtt_client_bg.CMji29P4.wasm";
+const CSS: &str = "/_astro/Icon.AlDG9Kr8.css";
+const JS: &str = "/_astro/index.astro_astro_type_script_index_0_lang.BQNHQOUB.js";
 
-/// A web dir shaped like `scripts/dist-web.sh` output.
+/// A web dir shaped like the Astro build after `scripts/dist-web.sh`.
 fn web_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path();
-    let pkg = p.join("pkg").join(HASH);
-    std::fs::create_dir_all(&pkg).unwrap();
+    let assets = p.join("_astro");
+    std::fs::create_dir_all(&assets).unwrap();
+    let asset = |path: &str| p.join(path.trim_start_matches('/'));
     std::fs::write(p.join("index.html"), "<html>index</html>").unwrap();
     std::fs::write(p.join("index.html.br"), "BR-INDEX").unwrap();
     std::fs::write(p.join("index.html.gz"), "GZ-INDEX").unwrap();
@@ -27,12 +29,12 @@ fn web_dir() -> tempfile::TempDir {
         .unwrap();
     }
     std::fs::write(p.join("login.html.br"), "BR-LOGIN").unwrap();
-    std::fs::write(pkg.join("xtt_client_bg.wasm"), "\0asm").unwrap();
-    // A fingerprinted page asset: dist-web.sh gives each its own hash directory.
-    let css = p.join("pkg").join(CSS_HASH);
-    std::fs::create_dir_all(&css).unwrap();
-    std::fs::write(css.join("style.css"), "body{}").unwrap();
-    std::fs::write(pkg.join("xtt_client_bg.wasm.br"), "BR-WASM").unwrap();
+    std::fs::write(asset(WASM), "\0asm").unwrap();
+    std::fs::write(asset(&format!("{WASM}.br")), "BR-WASM").unwrap();
+    std::fs::write(asset(CSS), "body{}").unwrap();
+    std::fs::write(asset(JS), "init()").unwrap();
+    // Not content-hashed, so it must not be cached forever even under /_astro.
+    std::fs::write(assets.join("notes.txt"), "hi").unwrap();
     dir
 }
 
@@ -104,7 +106,7 @@ async fn precompressed_variants_follow_accept_encoding() {
         assert_eq!(r.header("content-encoding"), None, "{path}");
     }
 
-    let r = get(&srv, &format!("/pkg/{HASH}/xtt_client_bg.wasm"), Some("br")).await;
+    let r = get(&srv, WASM, Some("br")).await;
     assert_eq!((r.status, r.body.as_str()), (200, "BR-WASM"));
     assert_eq!(r.header("content-type"), Some("application/wasm"));
     // No .gz sibling: falls back to identity.
@@ -135,31 +137,32 @@ async fn account_pages_have_their_own_routes() {
 }
 
 #[tokio::test]
-async fn hashed_pkg_is_immutable_everything_else_revalidates() {
+async fn hashed_assets_are_immutable_everything_else_revalidates() {
     let (_d, db) = temp_db();
     let web = web_dir();
     let srv = start(web.path(), &db).await;
     let immutable = Some("public, max-age=31536000, immutable");
 
-    for path in [
-        format!("/pkg/{HASH}/xtt_client_bg.wasm"),
-        format!("/pkg/{CSS_HASH}/style.css"),
-    ] {
-        let r = get(&srv, &path, None).await;
+    for path in [WASM, CSS, JS] {
+        let r = get(&srv, path, None).await;
         assert_eq!((r.status, r.header("cache-control")), (200, immutable), "{path}");
     }
 
-    for path in ["/", "/b/board1", "/index.html", "/style.css", "/unknown/route"] {
+    for path in [
+        "/",
+        "/b/board1",
+        "/index.html",
+        "/style.css",
+        "/unknown/route",
+        "/_astro/notes.txt",
+    ] {
         let r = get(&srv, path, None).await;
         assert_eq!(r.status, 200, "{path}");
         assert_eq!(r.header("cache-control"), Some("no-cache"), "{path}");
     }
 
     // A stale hash 404s (never index.html served as immutable).
-    for path in [
-        "/pkg/fedcba9876543210/xtt_client_bg.wasm",
-        "/pkg/xtt_client.js",
-    ] {
+    for path in ["/_astro/xtt_client_bg.Zz9Yy8Xx.wasm", "/_astro/"] {
         let r = get(&srv, path, None).await;
         assert_eq!(r.status, 404, "{path}");
         assert_eq!(r.header("cache-control"), Some("no-cache"), "{path}");
@@ -174,11 +177,17 @@ async fn hashed_pkg_is_immutable_everything_else_revalidates() {
 #[test]
 fn hashed_asset_paths() {
     use xtt_server::http::is_hashed_asset;
-    assert!(is_hashed_asset("/pkg/0123456789abcdef/xtt_client.js"));
-    assert!(is_hashed_asset("/pkg/0123456789ABCDEF/snippets/a/b.js"));
-    assert!(!is_hashed_asset("/pkg/xtt_client.js"));
-    assert!(!is_hashed_asset("/pkg/0123456789abcdef/"));
-    assert!(!is_hashed_asset("/pkg/0123456789abcdeg/x.js"));
-    assert!(!is_hashed_asset("/pkg/0123456789abcde/x.js"));
+    assert!(is_hashed_asset(WASM));
+    assert!(is_hashed_asset(CSS));
+    assert!(is_hashed_asset(JS));
+    assert!(is_hashed_asset("/_astro/dom.Dq1k-i_C.js"));
+    assert!(!is_hashed_asset("/_astro/xtt_client.js"));
+    assert!(!is_hashed_asset("/_astro/dom.Dq1kyiD.js")); // hash too short
+    assert!(!is_hashed_asset("/_astro/dom.Dq1kyiD!.js"));
+    assert!(!is_hashed_asset("/_astro/.Dq1kyiDC.js"));
+    assert!(!is_hashed_asset("/_astro/sub/dom.Dq1kyiDC.js"));
+    assert!(!is_hashed_asset("/_astro/"));
+    assert!(!is_hashed_asset("/_astrox/dom.Dq1kyiDC.js"));
+    assert!(!is_hashed_asset("/pkg/0123456789abcdef/xtt_client.js"));
     assert!(!is_hashed_asset("/style.css"));
 }

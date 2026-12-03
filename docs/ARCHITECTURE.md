@@ -6,7 +6,7 @@ native server, wasm32 client rendering with WebGPU (via `wgpu`, WebGL2 fallback)
 ```
  Browser (wasm32)                                     Server (tokio)
  ┌──────────────────────────────────────────┐        ┌───────────────────────────────┐
- │ ui/ (DOM shell from web/)                │        │ axum: /, /b/{id}, /ws/{id},   │
+ │ ui/ (DOM shell from frontend/)           │        │ axum: /, /b/{id}, /ws/{id},   │
  │   ↕                                      │        │  /login, /account, /i/{tok},  │
  │                                          │        │  /auth/*, /api/*              │
  │ app.rs  rAF loop ── tools/ (input→ops)   │  WS    │        │                      │
@@ -81,9 +81,9 @@ format 2 (before `arrowheads`) decodes with every arrow's heads at the default, 
 
 ## Accounts and access
 Accounts are optional: an anonymous visitor can still create and edit public boards. The code
-is in `crates/server/src/accounts/` and `acl.rs`; the pages are `web/login.html`,
-`web/account.html`, `web/invite.html`, plus the account chip and the share dialog's owner
-section in `web/account.js`. The full strategy and setup guide (env vars, provider
+is in `crates/server/src/accounts/` and `acl.rs`; the pages are `login.astro`,
+`account.astro`, `boards.astro`, `invite.astro` in `frontend/src/pages/`, plus the account chip
+and the share dialog's owner section (`frontend/src/scripts/account.ts`, `share-owner.ts`). The full strategy and setup guide (env vars, provider
 registration, production checklist) is `docs/AUTH.md`.
 
 * **Sessions** (`session.rs`): the `xtt_session` cookie (`HttpOnly`, `SameSite=Lax`, `Secure`
@@ -137,23 +137,24 @@ registration, production checklist) is `docs/AUTH.md`.
 
 ## Build / run
 ```
-make dev    # wasm-pack build → web/pkg, then cargo run -p xtt-server → http://127.0.0.1:8080
-make dist   # release wasm + scripts/dist-web.sh → target/web-dist (hashed /pkg/<hash>/, .br/.gz siblings)
+make dev    # wasm-pack build → frontend/src/pkg, astro build → web/, then cargo run -p xtt-server → http://127.0.0.1:8080
+make dist   # release wasm + pages, then scripts/dist-web.sh → target/web-dist (.br/.gz siblings)
 make test   # cargo test --workspace
 make lint
 make e2e    # Playwright, 2+ browser contexts
 ```
 
-Static delivery: the Docker image serves the `make dist` layout. `index.html` imports the client
-from `/pkg/<content hash>/`, and every page asset the HTML pages reference (`style.css`,
-`auth.js`, `account.js`, `login.js`, `account-page.js`, `favicon.svg`) is moved to
-`/pkg/<its own content hash>/<name>` with the references rewritten. The server marks
-`/pkg/<hash>/…` `Cache-Control: public, max-age=31536000, immutable`; every other static
-response (in practice the HTML pages) is `no-cache` (revalidated with `Last-Modified`). So a
-deploy shows up on the next load, a repeat visit costs one conditional request per page and
-downloads nothing else, and changing one file busts only that file. `dist-web.sh` fails the
-build if a page still references a root `.css`/`.js`/`.svg` it did not fingerprint.
+Static delivery: the pages are an Astro project (`frontend/`, static output; the Rust server is
+the only server) built into `web/`, and the Docker image serves the `make dist` copy of it. Vite
+bundles every page's CSS and TypeScript, and the board page's import of the wasm client (whose
+`.wasm` it emits beside the JS), into `/_astro/<name>.<content hash>.<ext>`; the favicon is
+inlined. The server marks those `Cache-Control: public, max-age=31536000, immutable`; every
+other static response (in practice the HTML pages) is `no-cache` (revalidated with
+`Last-Modified`). So a deploy shows up on the next load, a repeat visit costs one conditional
+request per page and downloads nothing else, and changing one file busts only that file (and
+the chunks importing it). `dist-web.sh` fails the build if a page references a root
+`.css`/`.js`/`.svg`/`.wasm` that is not a hashed `/_astro/` file.
 A tab left open across a deploy keeps running its old client; if the wire format changed
 (`PROTOCOL_VERSION`), the server's `VersionMismatch` tells it to reload. `ServeDir`/`ServeFile`
 pick the prebuilt `.br`/`.gz` sibling by `Accept-Encoding`, so the server never compresses at
-request time. A plain `web/` (from `make dev`) has no hash or siblings and is served as is.
+request time. A plain `web/` (from `make dev`) has no siblings and is served as is.
