@@ -581,6 +581,126 @@ fn double_click_sticky_edits() {
     assert_eq!(h.tools.editing.as_ref().map(|e| e.id), Some(id));
 }
 
+impl H {
+    /// Two quick clicks at screen (x, y).
+    fn dbl(&mut self, x: f32, y: f32) {
+        self.t += 1000.0;
+        let p = PointerInfo { screen: pt(x, y), time_ms: self.t, ..Default::default() };
+        self.ev(InputEvent::PointerDown(p));
+        self.ev(InputEvent::PointerUp(p));
+        let p2 = PointerInfo { time_ms: self.t + 150.0, ..p };
+        self.ev(InputEvent::PointerDown(p2));
+        self.ev(InputEvent::PointerUp(p2));
+    }
+    fn commit(&mut self, text: &str, measured: Option<Point>) {
+        let mut ctx = Ctx { store: &mut self.store, camera: &mut self.cam };
+        self.tools.commit_text(&mut ctx, text, measured);
+    }
+}
+
+#[test]
+fn double_click_labels_a_shape() {
+    let mut h = H::new();
+    let id = h.rect(100.0, 100.0, 200.0, 100.0);
+    h.tools.take_requests();
+    h.dbl(150.0, 150.0);
+    let edit = h.tools.editing.clone().expect("editing the label");
+    let e = h.store.doc.get(id).unwrap().clone();
+    let (o, s) = xtt_doc::geom::label_box(&e).unwrap();
+    assert_eq!((edit.id, edit.kind, edit.is_new), (id, ElementKind::Rectangle, false));
+    assert_eq!((edit.origin, edit.size, edit.rotation), (o, s, 0.0));
+    assert!(h.tools.take_requests().iter().any(|r| matches!(r, UiRequest::BeginTextEdit(_))));
+    h.commit("Hello", Some(pt(40.0, 25.0)));
+    let e = h.store.doc.get(id).unwrap();
+    assert_eq!(e.text, "Hello");
+    assert_eq!(e.transform, Transform { x: 100.0, y: 100.0, w: 200.0, h: 100.0, rotation: 0.0 }, "fits: no resize");
+    assert_eq!(h.live().len(), 1, "no separate text element");
+    assert_eq!(h.tools.take_ops().len(), 1);
+    // Undo removes the label in one step.
+    h.cmd(Command::Undo);
+    assert_eq!(h.store.doc.get(id).unwrap().text, "");
+    h.cmd(Command::Redo);
+    assert_eq!(h.store.doc.get(id).unwrap().text, "Hello");
+    // Clearing the label removes it but keeps the shape.
+    h.dbl(150.0, 150.0);
+    assert_eq!(h.tools.editing.as_ref().map(|e| e.text.as_str()), Some("Hello"));
+    h.commit("  \n", None);
+    let e = h.store.doc.get(id).unwrap();
+    assert!(e.is_live() && e.text.is_empty());
+    // Double-clicking empty canvas still makes a text element.
+    h.dbl(600.0, 600.0);
+    let edit = h.tools.editing.clone().unwrap();
+    assert!(edit.is_new && edit.kind == ElementKind::Text);
+    h.tools.cancel_text_edit();
+}
+
+#[test]
+fn label_editing_reaches_unfilled_shapes_and_grows_them() {
+    let mut h = H::new();
+    let id = h.rect(100.0, 100.0, 200.0, 100.0);
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.set_style(&mut ctx, Field::FillColor(Color::TRANSPARENT));
+    }
+    let b = h.rect(150.0, 400.0, 100.0, 100.0);
+    h.tool(Tool::Arrow);
+    h.drag((200.0, 450.0), (200.0, 150.0), NONE); // into the bottom edge
+    let arrow = h.tools.selection[0];
+    assert_eq!(h.store.doc.get(arrow).unwrap().bindings, xtt_doc::Bindings { start: Some(b), end: Some(id) });
+    h.tool(Tool::Select);
+    h.tools.take_ops();
+    // Inside the unfilled rectangle (not on its outline): still its label.
+    h.dbl(200.0, 160.0);
+    assert_eq!(h.tools.editing.as_ref().map(|e| e.id), Some(id));
+    // A label taller than its box grows the shape about its centre, and bound arrows follow,
+    // all in one undo step.
+    let before = h.t_of(id);
+    let arrow_before = h.store.doc.get(arrow).unwrap().clone();
+    h.commit("one\ntwo\nthree\nfour\nfive", Some(pt(60.0, 150.0)));
+    let t = h.t_of(id);
+    let e = h.store.doc.get(id).unwrap().clone();
+    let (_, s) = xtt_doc::geom::label_box(&e).unwrap();
+    assert!(approx(s.y, 150.0), "{s:?}");
+    assert!(approx(t.y + t.h / 2.0, before.y + before.h / 2.0) && t.w == before.w, "{t:?}");
+    assert_ne!(h.store.doc.get(arrow).unwrap().transform, arrow_before.transform, "arrow re-routed");
+    // The label is now part of the shape for clicks, fill or not.
+    assert_eq!(h.store.hit_test(pt(200.0, 150.0), 0.0), Some(id));
+    h.cmd(Command::Undo);
+    assert_eq!(h.t_of(id), before);
+    assert_eq!(h.store.doc.get(id).unwrap().text, "");
+    assert_eq!(h.store.doc.get(arrow).unwrap().transform, arrow_before.transform);
+}
+
+#[test]
+fn text_tool_and_enter_edit_shape_labels() {
+    let mut h = H::new();
+    let id = h.rect(100.0, 100.0, 200.0, 100.0);
+    h.tool(Tool::Text);
+    h.down(200.0, 150.0, NONE);
+    h.up(200.0, 150.0, NONE);
+    assert_eq!(h.tools.editing.as_ref().map(|e| (e.id, e.is_new)), Some((id, false)));
+    h.commit("via tool", None);
+    h.tools.selection = vec![id];
+    h.cmd(Command::EditSelected);
+    assert_eq!(h.tools.editing.as_ref().map(|e| e.text.as_str()), Some("via tool"));
+    h.tools.cancel_text_edit();
+    // Locked shapes aren't edited.
+    h.cmd(Command::ToggleLock);
+    h.cmd(Command::EditSelected);
+    assert!(h.tools.editing.is_none());
+}
+
+#[test]
+fn font_size_applies_to_a_label_without_resizing_the_shape() {
+    let mut h = H::new();
+    let id = h.rect(100.0, 100.0, 200.0, 100.0);
+    let before = h.t_of(id);
+    let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+    h.tools.set_style(&mut ctx, Field::FontSize(36.0));
+    let e = h.store.doc.get(id).unwrap();
+    assert_eq!((e.font_size, e.transform), (36.0, before));
+}
+
 #[test]
 fn copy_paste_and_duplicate_new_ids() {
     let mut h = H::new();

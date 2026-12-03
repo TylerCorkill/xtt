@@ -159,7 +159,7 @@ pub fn num_value(v: f32) -> String {
 }
 
 /// Style-panel groups relevant to these element kinds (DESIGN.md: `font` only for
-/// text/sticky; `fill` not for line/arrow/pen/text). `layers`/`actions` need a selection, and
+/// text/sticky and selected shapes, for their label; `fill` not for line/arrow/pen/text). `layers`/`actions` need a selection, and
 /// so does `arrowheads` (selected arrows; the arrow tool's variant decides new arrows' heads).
 pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static str> {
     let mut g = Vec::new();
@@ -182,7 +182,8 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
     if has_selection && any(|k| k == ElementKind::Arrow) {
         g.push("arrowheads");
     }
-    if any(|k| matches!(k, ElementKind::Text | ElementKind::Sticky)) {
+    // Selected shapes size their label (drawing a shape doesn't need the control).
+    if any(|k| matches!(k, ElementKind::Text | ElementKind::Sticky)) || (has_selection && any(ElementKind::has_label)) {
         g.push("font");
     }
     g.push("opacity");
@@ -312,6 +313,9 @@ mod tests {
         let g = style_groups(&[ElementKind::Text], false);
         assert!(g.contains(&"font") && !g.contains(&"fill") && !g.contains(&"width"));
         let g = style_groups(&[ElementKind::Rectangle], true);
-        assert!(g.contains(&"fill") && g.contains(&"layers") && !g.contains(&"font"));
+        assert!(g.contains(&"fill") && g.contains(&"layers") && g.contains(&"font"));
+        // The rectangle tool with nothing selected: no label to size yet.
+        assert!(!style_groups(&[ElementKind::Rectangle], false).contains(&"font"));
+        assert!(!style_groups(&[ElementKind::Arrow, ElementKind::Line], true).contains(&"font"));
     }
 }

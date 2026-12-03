@@ -123,6 +123,36 @@ test.describe('shortcuts, a11y, backend', () => {
     await expectExport(request, board, (els) => live(els).some((e) => e.kind === 'Text' && e.text === 'rope 😀 שלום'), 'text committed verbatim');
   });
 
+  test('double-clicking a shape edits its centred label', async ({ alice, board, request }) => {
+    await openBoard(alice, board);
+    await drawRect(alice, 300, 300, 500, 400);
+    await alice.mouse.dblclick(400, 350);
+    const ed = alice.locator('textarea#text-editor');
+    await expect(ed).toBeVisible();
+    await expect(ed).toHaveAttribute('data-kind', 'label');
+    await alice.keyboard.type('Label');
+    // The editor sits centred on the shape, inside it.
+    const b = (await ed.boundingBox())!;
+    expect(Math.abs(b.x + b.width / 2 - 400)).toBeLessThan(3);
+    expect(Math.abs(b.y + b.height / 2 - 350)).toBeLessThan(3);
+    expect(b.width).toBeLessThan(200);
+    await alice.keyboard.press('Escape');
+    await expect(ed).toBeHidden();
+    await expectExport(
+      request,
+      board,
+      (els) => {
+        const l = live(els);
+        return l.length === 1 && l[0].kind === 'Rectangle' && l[0].text === 'Label';
+      },
+      'label stored on the rectangle',
+    );
+    // Double-clicking empty canvas still makes a text element.
+    await alice.mouse.dblclick(700, 600);
+    await expect(ed).toHaveAttribute('data-kind', 'text');
+    await alice.keyboard.press('Escape');
+  });
+
   test('after drawing, tool returns to select unless locked', async ({ alice, board }) => {
     await openBoard(alice, board);
     await drawRect(alice, 300, 300, 400, 400);

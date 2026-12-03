@@ -276,6 +276,19 @@ impl Store {
         hits.into_iter().rev().map(|e| e.id).collect()
     }
 
+    /// Topmost live shape that can hold a label and whose outline contains `p`, filled or not.
+    pub fn shape_at(&self, p: Point) -> Option<ElementId> {
+        let env = AABB::from_point([p.x, p.y]);
+        let mut hits: Vec<&Element> = self
+            .tree
+            .locate_in_envelope_intersecting(env)
+            .filter_map(|en| self.doc.get_live(en.id))
+            .filter(|e| hit::inside_shape(e, p))
+            .collect();
+        self.sort_paint(&mut hits, |e| e);
+        hits.last().map(|e| e.id)
+    }
+
     /// Live elements whose bounds intersect `r`, in paint order ("touch" marquee).
     pub fn query(&self, r: Rect) -> Vec<&Element> {
         self.query_intersecting(r)

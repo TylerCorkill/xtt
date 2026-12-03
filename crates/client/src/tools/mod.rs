@@ -25,6 +25,7 @@ use crate::render::{Overlay, SelectionBox};
 use crate::store::Store;
 use edit::Editor;
 use geom::*;
+use xtt_doc::geom::{height_for_label, label_box};
 use xtt_doc::{Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
@@ -1189,10 +1190,33 @@ impl Tools {
         self.touch();
     }
 
-    /// Start editing an existing text/sticky element.
+    /// Whether [`Tools::edit_element`] would open an editor for `id`.
+    pub fn is_editable_text(store: &Store, id: ElementId) -> bool {
+        store
+            .doc
+            .get_live(id)
+            .is_some_and(|e| !e.locked && (matches!(e.kind, ElementKind::Text | ElementKind::Sticky) || e.kind.has_label()))
+    }
+
+    /// Start editing an existing text/sticky element, or a shape's label.
     pub fn edit_element(&mut self, store: &Store, id: ElementId) {
+        if !Self::is_editable_text(store, id) {
+            return;
+        }
         let Some(e) = store.doc.get_live(id) else { return };
-        if e.locked || !matches!(e.kind, ElementKind::Text | ElementKind::Sticky) {
+        if let Some((origin, size)) = label_box(e) {
+            // The renderer draws labels upright, so the editor isn't rotated either.
+            self.begin_text_edit(TextEdit {
+                id,
+                kind: e.kind,
+                is_new: false,
+                origin,
+                size,
+                rotation: 0.0,
+                font_size: e.font_size,
+                color: e.stroke_color,
+                text: e.text.clone(),
+            });
             return;
         }
         let t = e.transform;
@@ -1246,6 +1270,26 @@ impl Tools {
                         t.h = m.y;
                         self.editor.set(ctx.store, edit.id, Field::Transform(t));
                     }
+                }
+                self.editor.commit();
+            }
+            (k, _) if k.has_label() => {
+                // Shape label: an empty one is removed. Grow the shape (about its centre, so
+                // the label stays put) when the label is taller than its box.
+                self.editor.begin();
+                let text = if blank { "" } else { text };
+                self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
+                if let (Some(m), Some(e)) = (measured, ctx.store.doc.get(edit.id))
+                    && !blank
+                    && m.y > edit.size.y + 0.5
+                {
+                    let mut t = e.transform;
+                    let cy = t.y + t.h / 2.0;
+                    t.h = height_for_label(e, m.y).copysign(t.h);
+                    t.y = cy - t.h / 2.0;
+                    self.editor.set(ctx.store, edit.id, Field::Transform(t));
+                    let moved = self.editor.take_moved();
+                    arrows::update_bound_arrows(self, ctx, &moved);
                 }
                 self.editor.commit();
             }
