@@ -20,7 +20,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cp target/release/xtt-server /usr/local/bin/xtt-server
 
 # ---- web: the Astro pages, bundling the wasm client; hashed + precompressed ----
-FROM node:24-bookworm-slim AS web
+FROM node:25-bookworm-slim AS web
 WORKDIR /src
 RUN apt-get update \
  && apt-get install -y --no-install-recommends brotli \
