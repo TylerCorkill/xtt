@@ -25,6 +25,77 @@ pub fn test_config(db: &Path) -> Config {
     }
 }
 
+/// Breaks `table` under a running server (renames it away), so the next query on it fails
+/// like a disk or schema error would.
+pub async fn break_table(srv: &TestServer, table: &str) {
+    exec(
+        srv,
+        &format!("ALTER TABLE {table} RENAME TO broken_{table}"),
+    )
+    .await;
+}
+
+/// Makes every `op` (`INSERT`, `UPDATE` or `DELETE`) on `table` fail, leaving other
+/// statements on it working.
+pub async fn fail_on(srv: &TestServer, op: &str, table: &str) {
+    exec(
+        srv,
+        &format!(
+            "CREATE TRIGGER fail_{op}_{table} BEFORE {op} ON {table} \
+             BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
+        ),
+    )
+    .await;
+}
+
+/// Run one statement on the server's database.
+pub async fn exec(srv: &TestServer, sql: &str) {
+    sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+        .execute(srv.state.store().pool())
+        .await
+        .unwrap();
+}
+
+/// Takes SQLite's write lock (`BEGIN IMMEDIATE` on a pooled connection) until
+/// [`release`], so the server's next write waits on it.
+pub async fn hold_write_lock(srv: &TestServer) -> sqlx::pool::PoolConnection<sqlx::Sqlite> {
+    let mut c = srv.state.store().pool().acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    c
+}
+
+/// Commit what was done under [`hold_write_lock`] and let waiting writers in.
+pub async fn release(mut c: sqlx::pool::PoolConnection<sqlx::Sqlite>) {
+    sqlx::query("COMMIT").execute(&mut *c).await.unwrap();
+}
+
+/// Wait (up to [`TIMEOUT`]) for `f` to hold.
+pub async fn eventually(mut f: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while !f() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "condition not met in time"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Replace `board`'s stored snapshot with bytes that don't decode, so loading it fails.
+pub async fn corrupt_snapshot(srv: &TestServer, board: &str) {
+    exec(
+        srv,
+        &format!(
+            "INSERT OR REPLACE INTO snapshots (board_id, seq, bytes, format) \
+             VALUES ('{board}', 1, x'00', 99)"
+        ),
+    )
+    .await;
+}
+
 pub struct TestServer {
     pub addr: SocketAddr,
     pub state: AppState,
@@ -158,8 +229,7 @@ impl Client {
     pub async fn connect_with_cookie(url: &str, cookie: &str) -> Self {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let mut req = url.into_client_request().unwrap();
-        req.headers_mut()
-            .insert("Cookie", cookie.parse().unwrap());
+        req.headers_mut().insert("Cookie", cookie.parse().unwrap());
         let (ws, _) = tokio_tungstenite::connect_async(req)
             .await
             .expect("ws connect");
@@ -182,7 +252,9 @@ impl Client {
                 .await
                 .expect("recv timed out");
             match next {
-                Some(Ok(Message::Binary(b))) => return Some(xtt_protocol::decode_server_msg(&b).unwrap()),
+                Some(Ok(Message::Binary(b))) => {
+                    return Some(xtt_protocol::decode_server_msg(&b).unwrap());
+                }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return None,
                 Some(Ok(other)) => panic!("unexpected frame {other:?}"),

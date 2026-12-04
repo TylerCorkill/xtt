@@ -101,9 +101,9 @@ impl Registry {
         let mut waits = Vec::new();
         for (id, (_, tx)) in boards {
             let (reply, rx) = oneshot::channel();
-            if tx.send(BoardCmd::Shutdown { reply }).await.is_ok() {
-                waits.push((id, rx));
-            }
+            // An actor already gone drops `reply` with the command: reported below.
+            let _ = tx.send(BoardCmd::Shutdown { reply }).await;
+            waits.push((id, rx));
         }
         for (id, rx) in waits {
             if rx.await.is_err() {

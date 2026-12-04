@@ -112,10 +112,8 @@ impl<K: Hash + Eq + Clone> KeyedLimiter<K> {
 
     /// Forget `key`'s failures (after a success).
     pub fn clear(&self, key: &K) {
-        self.buckets
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
+        let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(key);
     }
 
     #[cfg(test)]
@@ -150,6 +148,18 @@ mod tests {
             assert!(!l.fail(&2));
         }
         assert!(l.fail(&2));
+    }
+
+    #[test]
+    fn many_keys_prune_the_refilled_ones() {
+        // Refills instantly: every bucket but the one just failed is back to full.
+        let l = KeyedLimiter::new(1e9, 5.0);
+        for k in 0..PRUNE_ABOVE {
+            assert!(!l.fail(&k));
+        }
+        assert_eq!(l.len(), PRUNE_ABOVE);
+        assert!(!l.fail(&PRUNE_ABOVE));
+        assert_eq!(l.len(), 1);
     }
 
     #[test]

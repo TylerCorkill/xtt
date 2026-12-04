@@ -366,11 +366,9 @@ pub fn apple_client_secret(a: &AppleConfig, now: i64) -> anyhow::Result<String> 
         aud: "https://appleid.apple.com".into(),
         sub: a.oidc.client_id.clone(),
     };
-    Ok(jsonwebtoken::encode(
-        &header,
-        &claims,
-        &apple_signing_key(a)?,
-    )?)
+    let key = apple_signing_key(a)?;
+    let jwt = jsonwebtoken::encode(&header, &claims, &key)?;
+    Ok(jwt)
 }
 
 /// Apple posts `user={"name":{"firstName":..,"lastName":..},"email":..}` on the first
@@ -456,6 +454,13 @@ AG/dGt1ocOOvaccyN/ZIFdE31DuqjctHu4+9lRxegd/r7rS9lqK0SD7Low==
         let mut a = apple();
         a.key_pem = Secret("not a key".into());
         assert!(apple_signing_key(&a).is_err());
+        assert!(apple_client_secret(&a, 0).is_err());
+    }
+
+    #[test]
+    fn labels_name_the_provider() {
+        let labels = [Provider::Github, Provider::Google, Provider::Apple].map(Provider::label);
+        assert_eq!(labels, ["GitHub", "Google", "Apple"]);
     }
 
     #[test]

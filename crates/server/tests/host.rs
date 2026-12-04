@@ -105,3 +105,18 @@ async fn unset_public_origin_allows_any_host() {
 
     srv.stop().await;
 }
+
+/// An HTTP/1.0 request may carry no Host at all: it's treated like a wrong host.
+#[tokio::test]
+async fn request_without_a_host() {
+    let (_d, db) = temp_db();
+    let srv = start(&db).await;
+    let mut s = TcpStream::connect(srv.addr).await.unwrap();
+    s.write_all(b"GET /b/abc HTTP/1.0\r\n\r\n").await.unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf);
+    assert!(text.starts_with("HTTP/1.0 301"), "{text}");
+    assert!(text.contains("location: https://xtt.me/b/abc"), "{text}");
+    srv.stop().await;
+}

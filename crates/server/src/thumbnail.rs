@@ -571,6 +571,74 @@ mod tests {
     }
 
     #[test]
+    fn styles_and_skips() {
+        let pt = |x: f32, y: f32| Point { x, y };
+        // Drawn, each with a style the defaults don't use.
+        let mut clear_stroke = el(ElementKind::Rectangle, 0.0, 0.0, 100.0, 0.0);
+        clear_stroke.stroke_color = Color([0, 0, 0, 0]);
+        let mut dashed = el(ElementKind::Ellipse, 200.0, 0.0, 80.0, 80.0);
+        dashed.stroke_style = StrokeStyle::Dashed;
+        dashed.stroke_color = Color([10, 20, 30, 128]);
+        dashed.opacity = 0.5;
+        let mut dotted = el(ElementKind::Line, 0.0, 200.0, 100.0, 100.0);
+        dotted.stroke_style = StrokeStyle::Dotted;
+        dotted.opacity = 0.25;
+        // A non-finite point is dropped; the rest still draws.
+        dotted.points = vec![pt(0.0, 0.0), pt(f32::NAN, 1.0), pt(100.0, 100.0)];
+        // Its last two points coincide: no head at that end.
+        let mut stub = el(ElementKind::Arrow, 300.0, 200.0, 100.0, 0.0);
+        stub.points = vec![pt(0.0, 0.0), pt(100.0, 0.0), pt(100.0, 0.0)];
+        stub.arrowheads = xtt_doc::Arrowheads::BOTH;
+        let mut faded_label = el(ElementKind::Diamond, 400.0, 0.0, 100.0, 100.0);
+        faded_label.text = "it's".into();
+        faded_label.opacity = 0.5;
+        let mut blank_label = el(ElementKind::Rectangle, 600.0, 0.0, 100.0, 100.0);
+        blank_label.text = " \n ".into();
+        // Skipped.
+        let one_point = {
+            let mut e = el(ElementKind::Freehand, 0.0, 400.0, 10.0, 10.0);
+            e.points = vec![pt(0.0, 0.0)];
+            e
+        };
+        let mut tiny = el(ElementKind::Rectangle, 0.0, 600.0, 0.001, 0.001);
+        tiny.stroke_width = 0.0;
+        let mut blank_text = el(ElementKind::Text, 100.0, 600.0, 0.0, 0.0);
+        blank_text.text = "  ".into();
+        let mut no_font = el(ElementKind::Text, 200.0, 600.0, 0.0, 0.0);
+        no_font.text = "x".into();
+        no_font.font_size = 0.0;
+        // Finite, but its stroke pushes the bounds past f32::MAX.
+        let mut nowhere = el(ElementKind::Rectangle, f32::MAX * 0.9, 0.0, 1.0, 1.0);
+        nowhere.stroke_width = f32::MAX;
+        assert!(nowhere.bounds().1.x.is_infinite());
+        let els = [clear_stroke, dashed, dotted, stub, faded_label, blank_label, one_point, tiny, blank_text, no_font, nowhere];
+        let svg = render(&els).unwrap();
+        for needle in [
+            r#"stroke="none""#,
+            r#"stroke-opacity="0.5""#,
+            "stroke-dasharray=\"",
+            r#"stroke-dasharray="0 "#,
+            r#" opacity="0.5""#,
+            r#"<g fill="none" class="i" stroke-width"#,
+            r#" opacity="0.25">"#,
+            "it&apos;s",
+        ] {
+            assert!(svg.contains(needle), "missing {needle}: {svg}");
+        }
+        // The zero-height rectangle gets no corner radius.
+        assert!(svg.contains(r#"height="0" fill"#), "{svg}");
+        // Line, arrow shaft, one head (the stub's start) and the diamond; one label.
+        assert_eq!(svg.matches("<path").count(), 4, "{svg}");
+        assert_eq!(svg.matches("<text").count(), 1, "{svg}");
+
+        // Nothing drawable at all.
+        assert_eq!(render(&els[6..]), None);
+        // Bounds too far apart to scale.
+        let far = [el(ElementKind::Rectangle, -3e38, 0.0, 1.0, 1.0), el(ElementKind::Rectangle, 3e38, 0.0, 1.0, 1.0)];
+        assert_eq!(render(&far), None);
+    }
+
+    #[test]
     fn numbers_are_short() {
         assert_eq!(n(1.0), "1");
         assert_eq!(n(-0.001), "0");

@@ -167,12 +167,9 @@ pub async fn enforce(State(state): State<AppState>, req: Request, next: Next) ->
         match check(public, req.method(), host, origin, pq) {
             Verdict::Allow => {}
             Verdict::Redirect(to) => {
-                return match HeaderValue::try_from(to) {
-                    Ok(loc) => {
-                        (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, loc)]).into_response()
-                    }
-                    Err(_) => StatusCode::BAD_REQUEST.into_response(),
-                };
+                // The configured origin plus a path and query that already parsed as a URI.
+                let loc = HeaderValue::try_from(to).expect("redirect target is a header value");
+                return (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, loc)]).into_response();
             }
             Verdict::Reject(code) => {
                 tracing::debug!(?host, ?origin, path = pq, %code, "rejected by host check");
