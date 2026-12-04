@@ -2,7 +2,7 @@
  * delete). Plain DOM over the JSON API in crates/server/src/accounts/; it never touches
  * canvas state, so it stays out of the wasm client. Non-owners see the share dialog
  * unchanged apart from the description line. */
-import { api, errorCode, type ApiResult, type BoardInfo, type BoardPatch, type Invite, type Members, type NewInvite, type Visibility } from './auth';
+import { api, boardIdFromPath, errorCode, failText, type ApiResult, type BoardInfo, type BoardPatch, type Invite, type Members, type NewInvite, type Visibility } from './auth';
 import { all, byId, copyText, req, toast } from './dom';
 
 const dialog = document.getElementById('share-dialog') as HTMLDialogElement | null;
@@ -11,14 +11,10 @@ if (dialog && owner) {
   const DESC_PUBLIC = 'Anyone with the link can view and edit. Changes sync live.';
   const DESC_PRIVATE = 'Only the owner and members can open this board. Changes sync live.';
 
-  const boardId = (): string | null => {
-    const m = /^\/b\/([^/]+)$/.exec(location.pathname);
-    return m ? decodeURIComponent(m[1]) : null;
-  };
+  const boardId = (): string | null => boardIdFromPath(location.pathname);
 
   const failed = (what: string, res?: ApiResult<unknown>) => {
-    const code = errorCode(res);
-    toast('Couldn’t ' + what + (code ? ' (' + code.replace(/_/g, ' ') + ')' : ''), 'error');
+    toast(failText(what, errorCode(res)), 'error');
   };
 
   const base = (id: string) => '/api/boards/' + encodeURIComponent(id);

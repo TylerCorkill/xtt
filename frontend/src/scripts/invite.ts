@@ -1,11 +1,10 @@
 /* /i/{token}: viewing never redeems the token (link previews fetch with GET); "Join board"
  * POSTs /api/invites/{token}/accept. */
-import { api, errorCode, type AuthConfig } from './auth';
+import { api, errorCode, inviteFailure, inviteToken, type AuthConfig } from './auth';
 import { byId } from './dom';
 
 const join = byId<HTMLButtonElement>('invite-join');
-const m = /^\/i\/([A-Za-z0-9_-]+)$/.exec(location.pathname);
-const token = m?.[1];
+const token = inviteToken(location.pathname);
 
 function fail(title: string, msg: string) {
   byId('invite-icon').firstElementChild?.setAttribute('href', '#i-warning');
@@ -38,11 +37,7 @@ if (!token) {
       if (res.ok && res.data?.board_id) { location.replace('/b/' + encodeURIComponent(res.data.board_id)); return; }
       join.disabled = false;
       if (res.status === 401) { toLogin(); return; }
-      const e = errorCode(res);
-      if (e === 'invite_expired') fail('This invite link has expired', 'Invite links last 7 days. Ask the board’s owner for a new one.');
-      else if (e === 'invite_revoked') fail('This invite link was revoked', 'Ask the board’s owner for a new one.');
-      else if (e === 'invite_not_found') fail('This invite link isn’t valid', 'It may be mistyped, or the board was deleted.');
-      else fail('Something went wrong', 'Reload to try again.');
+      fail(...inviteFailure(errorCode(res)));
     }, () => {
       join.disabled = false;
       fail('Something went wrong', 'We couldn’t reach the server. Reload to try again.');

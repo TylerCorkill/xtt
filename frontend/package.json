@@ -5,11 +5,18 @@
   "description": "Static pages for xtt (Astro). Builds into ../web, which the server serves (XTT_WEB_DIR).",
   "scripts": {
     "build": "astro build",
-    "check": "astro check"
+    "check": "astro check",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage.enabled"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "astro": "^7.4.14",
-    "typescript": "^6.0.3"
+    "happy-dom": "^21.0.4",
+    "monocart-coverage-reports": "^3.3.1",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2",
+    "vitest-monocart-coverage": "^5.0.0"
   }
 }

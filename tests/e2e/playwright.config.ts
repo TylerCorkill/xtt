@@ -11,6 +11,9 @@
 //                 the Linux CI defaults
 //   XTT_E2E_REQUIRE_GPU fail, rather than skip, when the renderer can't start or the webgpu project
 //                 gets no WebGPU adapter (CI sets it)
+//   XTT_TS_COVERAGE=1 collect V8 coverage of frontend/src/scripts/*.ts in the chromium projects
+//                 into target/ts-coverage/e2e (needs `make web-coverage`; see specs/coverage.ts)
+//   XTT_WASM_COVERAGE=1 save the wasm client's LLVM profiles (a coverage build; `make wasm-coverage`)
 import { defineConfig, devices } from '@playwright/test';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -31,6 +34,7 @@ const webgpuCiArgs = process.env.XTT_E2E_WEBGPU_ARGS !== undefined
 
 export default defineConfig({
   testDir: './specs',
+  globalSetup: process.env.XTT_TS_COVERAGE === '1' || process.env.XTT_WASM_COVERAGE === '1' ? './coverage-global.ts' : undefined,
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,

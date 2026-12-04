@@ -34,6 +34,14 @@ glyphon = "0.12"
 lyon = "1.0.19"
 bytemuck = { version = "1.25", features = ["derive"] }
 png = "0.18.1"
+# Nightly-only coverage of the wasm client (scripts/wasm-coverage.sh): the LLVM profiler
+# runtime for `-Cinstrument-coverage` on wasm32.
+minicov = { version = "0.3.9", optional = true }
+
+[features]
+# `window.__xttCoverage()` returns the page's coverage profile (src/coverage.rs). Build with
+# `cargo +nightly` and `-Cinstrument-coverage -Zno-profiler-runtime`; see wasm-coverage.sh.
+coverage = ["dep:minicov"]
 
 [dev-dependencies]
 proptest = "1.12" # store/net tests (Eng 2)
