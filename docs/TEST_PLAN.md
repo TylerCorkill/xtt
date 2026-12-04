@@ -139,10 +139,16 @@ Integration tests live in `tests/integration/tests/`. There are 33 tests; `soak`
 | cold_join.rs | seed 5k elements, time a fresh Hello → Welcome snapshot with the board loaded and after a server restart (500 ms target asserted under `--release`); prints the Welcome size on the wire and uncompressed |
 | presence.rs | N clients move cursors at 30 Hz; prints frames, bytes and presence updates per receiver per second and cursor latency; every receiver ends on each sender's last cursor |
 
-E2E specs live in `tests/e2e/specs/`. There are 16, each run under the `webgpu` and `webgl2` projects.
+E2E specs live in `tests/e2e/specs/`. There are 43, each run under the `webgpu` and `webgl2` projects.
 
 | file | specs |
 |---|---|
 | collab.spec.ts | A's rectangle appears in B (export plus pixels); remote cursor and avatar; undo isolation plus redo; reload persistence; offline then online sync; peer-left avatar removal |
 | ui.spec.ts | letter and number shortcuts set aria-pressed; shortcuts are ignored in the text editor (emoji and RTL round-trip); tool returns to select unless locked; undo/redo disabled state; Delete tombstones; a11y names and roles; backend matches project and the fallback notice; zoom extremes |
 | perf.spec.ts | Boards seeded by `xtt-seed`; each probe prints rAF frame p50/p95 plus `build_ms` and re-tessellation / re-shape counts from `window.__xtt_render_stats` (`localStorage['xtt:stats']`). Probes: 5k pan (soft p95 budget 20 ms WebGPU, 34 ms WebGL2), ~3k-point freehand stroke on 5k, dragging a 1k selection, marquee over 5k, zoom on 5k text elements |
+| boards.spec.ts | the /boards page: paging with thumbnails, rename, share, list view, delete; filters all/owned/shared, case-insensitive search over titles and ids, empty states, paging edges (past the end clamps, bad pages are page 1, exactly 12 has no pager, API limit cap and bad filter); rename and clear a title, delete (a connected member gets 4403; thumbnail 404s, the id is unowned and empty again) |
+| access.spec.ts | `#access-gate` for 4401 and 4403 (UI, raw join and API); removing a connected member closes them with 4403; making a public board private closes an anonymous viewer with 4401; on a second server, `XTT_ALLOW_UNOWNED_BOARDS=0` (anonymous refused, a signed-in user's new board is private, an old unowned board with data refused to everyone) and `XTT_ALLOW_SIGNUP=0` (unknown name gets `signup_disabled`, an existing user still signs in) |
+| login.spec.ts | `?next=` returns to the board, invite, /boards or /account, unsafe targets go home; TOTP with codes generated in the test (`otpauth`): enable, the `#2fa` step, replay refused, recovery codes (single use), cancel, five wrong codes revoke the pending session, disable |
+| invite.spec.ts | GETs of `/i/{token}` never redeem, Join does; a link is multi-use until revoked; revoked and unknown tokens; joining again or as the owner changes nothing |
+
+`fixtures.ts`'s accounts block has `joinWs` (a hand-encoded `Hello` over a raw WebSocket, which claims boards without the wasm client) and `accountsTest`, whose worker-scoped `xttServer(env)` spawns a second server with its own temp DB for env overrides.
