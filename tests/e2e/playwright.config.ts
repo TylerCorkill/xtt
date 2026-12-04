@@ -86,7 +86,15 @@ export default defineConfig({
       use: {
         ...devices['Desktop Firefox'],
         viewport: { width: 1280, height: 800 },
-        launchOptions: { firefoxUserPrefs: { 'dom.webgpu.enabled': false } },
+        launchOptions: {
+          firefoxUserPrefs: {
+            'dom.webgpu.enabled': false,
+            // GPU-less Linux runners only have Mesa's software GL (llvmpipe), which Firefox
+            // blocklists or refuses as a "major performance caveat".
+            'webgl.force-enabled': true,
+            'webgl.disable-fail-if-major-performance-caveat': true,
+          },
+        },
       },
       metadata: { backend: 'webgl2' },
     },

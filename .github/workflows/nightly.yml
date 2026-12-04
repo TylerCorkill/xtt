@@ -27,6 +27,7 @@ jobs:
   # 20 clients × 30 s of random edits, then of growing pen strokes, against a release server.
   # Fails past the docs/TEST_PLAN.md §6 budget (p99 fan-out under 50 ms; scripts/soak-check.sh).
   soak:
+    if: ${{ github.event_name != 'pull_request' }} # TEMPORARY: tested in the first run
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -77,9 +78,11 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-firefox-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
-      - name: Install Firefox
+      - name: Install Firefox (and Mesa's software GL for its WebGL2)
         working-directory: tests/e2e
-        run: npx playwright install --with-deps firefox
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1-mesa-dri libegl1
+          npx playwright install --with-deps firefox
       - name: Build (web-release, server, xtt-seed)
         run: |
           make web-release
@@ -101,6 +104,7 @@ jobs:
   # the webgpu project, the webkit project (Safari), the perf probes (fail only past their
   # budgets) and the native wgpu bench. Each is its own step and its own check in `report`.
   macos:
+    if: ${{ github.event_name != 'pull_request' }} # TEMPORARY: one macOS test run only
     runs-on: macos-latest
     timeout-minutes: 75
     outputs:
@@ -203,6 +207,7 @@ jobs:
   # Report-only: line coverage of the wasm client under the e2e suite (scripts/wasm-coverage.sh).
   # Not a check: `report` ignores it and its test failures don't fail the job.
   wasm-coverage:
+    if: ${{ github.event_name != 'pull_request' }} # TEMPORARY: tested in the first run
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
