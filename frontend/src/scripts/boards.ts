@@ -7,27 +7,19 @@
  * State lives in the query string (?page=&filter=&q=), so reload and back work; the
  * grid/list choice is remembered in localStorage. */
 import {
-  api as call, boardTitle, errorCode, fmtAgo, fmtWhen, roleLabel, visLabel,
+  api as call, boardTitle, errorCode, failText, fmtAgo, fmtWhen, roleLabel, visLabel,
   type ApiResult, type BoardPage, type BoardPatch, type BoardSummary, type Invite, type Members, type Visibility,
 } from './auth';
+import {
+  listUrl, pageCount, pageList, pageUrl, PAGE_SIZE, rangeText, readState,
+  type BoardsState as State, type Filter, type View,
+} from './boards-state';
 import { all, byId, copyText, req, store, toast } from './dom';
 
-type Filter = 'all' | 'owned' | 'shared';
-type View = 'grid' | 'list';
-interface State { page: number; filter: Filter; q: string; view: View }
-
 const body = document.body;
-const PAGE_SIZE = 12;
 const VIEW_KEY = 'xtt:boards-view';
-const FILTERS: readonly string[] = ['all', 'owned', 'shared'];
 
-const params = new URLSearchParams(location.search);
-const state: State = {
-  page: Math.max(1, parseInt(params.get('page') ?? '', 10) || 1),
-  filter: FILTERS.includes(params.get('filter') ?? '') ? params.get('filter') as Filter : 'all',
-  q: (params.get('q') || '').slice(0, 100),
-  view: store.get(VIEW_KEY) === 'list' ? 'list' : 'grid',
-};
+const state: State = readState(location.search, store.get(VIEW_KEY));
 let boards: BoardSummary[] = []; /* the page shown */
 let total = 0;
 let loadSeq = 0; /* drops answers to superseded loads */
@@ -36,8 +28,7 @@ function toLogin() { location.replace('/login?next=' + encodeURIComponent('/boar
 
 function failed(what: string, res?: ApiResult<unknown>) {
   if (res && res.status === 401) return toLogin();
-  const code = errorCode(res);
-  toast('Couldn’t ' + what + (code ? ' (' + code.replace(/_/g, ' ') + ')' : ''), 'error');
+  toast(failText(what, errorCode(res)), 'error');
 }
 
 const boardUrl = (b: BoardSummary) => '/b/' + encodeURIComponent(b.id);
@@ -167,23 +158,12 @@ function tableRow(b: BoardSummary) {
   return tr;
 }
 
-/* 1 … 4 5 6 … 20: the first, the last, and two around the current page. */
-function pageList(cur: number, count: number): (number | '…')[] {
-  const out: (number | '…')[] = [];
-  for (let n = 1; n <= count; n++) {
-    if (n === 1 || n === count || Math.abs(n - cur) <= 1 || count <= 7) out.push(n);
-    else if (out[out.length - 1] !== '…') out.push('…');
-  }
-  return out;
-}
-
 function renderPager() {
-  const count = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const count = pageCount(total);
   const pager = byId('boards-pager');
   pager.hidden = total <= PAGE_SIZE;
   if (pager.hidden) return;
-  const from = (state.page - 1) * PAGE_SIZE + 1, to = Math.min(state.page * PAGE_SIZE, total);
-  byId('boards-range').textContent = from + '–' + to + ' of ' + total + ' boards';
+  byId('boards-range').textContent = rangeText(state.page, total);
   byId('boards-page-of').textContent = 'Page ' + state.page + ' of ' + count;
   byId<HTMLButtonElement>('boards-prev').disabled = state.page <= 1;
   byId<HTMLButtonElement>('boards-next').disabled = state.page >= count;
@@ -231,12 +211,7 @@ function syncControls() {
 }
 
 function writeUrl() {
-  const p = new URLSearchParams();
-  if (state.page > 1) p.set('page', String(state.page));
-  if (state.filter !== 'all') p.set('filter', state.filter);
-  if (state.q) p.set('q', state.q);
-  const qs = p.toString();
-  history.replaceState(null, '', '/boards' + (qs ? '?' + qs : ''));
+  history.replaceState(null, '', pageUrl(state));
 }
 
 function load(opts: { scroll?: boolean } = {}): Promise<void> {
@@ -244,15 +219,12 @@ function load(opts: { scroll?: boolean } = {}): Promise<void> {
   /* Keep the current page on screen while a page change loads; show the skeleton only on
    * first load or after an error. */
   if (!boards.length || body.dataset.status === 'error' || body.dataset.status === 'loading') setStatus('loading');
-  const p = new URLSearchParams({ page: String(state.page), limit: String(PAGE_SIZE) });
-  if (state.filter !== 'all') p.set('filter', state.filter);
-  if (state.q) p.set('q', state.q);
-  return call<BoardPage>('GET', '/api/boards?' + p).then((res) => {
+  return call<BoardPage>('GET', listUrl(state)).then((res) => {
     if (seq !== loadSeq) return;
     if (res.status === 401) return toLogin();
     if (!res.ok) { setStatus('error'); return; }
     total = res.data.total;
-    const count = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const count = pageCount(total);
     if (state.page > count) { state.page = count; writeUrl(); return load(opts); }
     boards = res.data.boards;
     render();

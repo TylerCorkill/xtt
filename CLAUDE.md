@@ -14,6 +14,9 @@ make dist          # web-release + scripts/dist-web.sh → target/web-dist: web/
 make test          # cargo test --workspace
 make lint          # clippy native AND --target wasm32-unknown-unknown, -D warnings, then `astro check` (TypeScript) in frontend/
 make e2e           # make web-release, then Playwright (tests/e2e) in webgpu + webgl2 projects (server started with XTT_DEV_LOGIN=1)
+make ts-test       # vitest unit tests of frontend/src/scripts (frontend/tests/*.test.ts, happy-dom)
+make ts-coverage   # web-coverage (source-mapped pages), vitest + chromium e2e with V8 coverage, merged → target/ts-coverage/merged; fails under TS_COVERAGE_MIN_LINES
+make wasm-coverage # nightly only, not gated: scripts/wasm-coverage.sh, the e2e suite's coverage of the wasm client (app.rs, ui/dom.rs, render/web.rs) → target/wasm-coverage
 ```
 
 - The pages are an Astro project in `frontend/` (static output, no SSR; needs Node ≥ 22, `npm ci` runs on first `make web`). It builds into `web/`, which is gitignored output: edit `frontend/`, never `web/`. The board page bundles the wasm client from `frontend/src/pkg` (wasm-pack's output, also gitignored), so the client is built before the pages.
@@ -22,6 +25,7 @@ make e2e           # make web-release, then Playwright (tests/e2e) in webgpu + w
 - Ignored and bench tests:
   - `cargo test -p xtt-integration-tests --release --test soak -- --ignored --nocapture`
   - `cargo test -p xtt-client --release render::bench -- --ignored --nocapture` (needs a real GPU)
+- TS coverage: page scripts get unit tests in `frontend/tests/` where the logic is pure (keep it in importable modules like `auth.ts`, `boards-state.ts`; page modules run on import). The e2e half comes from `tests/e2e/specs/coverage.ts`, auto fixtures on fixtures.ts's `base`: any spec whose `test` comes from fixtures.ts (or `.extend`s it, or imports `test` from `./coverage`) is measured, including pages from `browser.newContext()`; specs on bare `@playwright/test` aren't. `make ts-coverage` prints per-file numbers; raise `TS_COVERAGE_MIN_LINES` in the Makefile when they go up.
 - e2e against a server that's already running: set `XTT_E2E_URL=http://127.0.0.1:PORT`. Run one project with `npm run test:webgpu` from `tests/e2e`.
 - Server env vars:
   - `XTT_ADDR` (default `127.0.0.1:8080`)

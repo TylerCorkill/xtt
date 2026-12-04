@@ -9,7 +9,13 @@
 //   bundled too: src/pkg (wasm-pack's output) is imported by the board page, and Vite
 //   rewrites wasm-bindgen's `new URL('xtt_client_bg.wasm', import.meta.url)` to the hashed
 //   file.
+// - XTT_COVERAGE=1 (`make web-coverage`) adds source maps (`x.<hash>.js.map` next to each
+//   chunk) and leaves the JS unminified, so the Playwright V8 coverage maps back to
+//   src/scripts/*.ts line by line. The shipped build (`make web`, `make web-release`,
+//   `make dist`) is unchanged.
 import { defineConfig } from 'astro/config';
+
+const coverage = process.env.XTT_COVERAGE === '1';
 
 export default defineConfig({
   outDir: '../web',
@@ -24,6 +30,8 @@ export default defineConfig({
       cssTarget: ['chrome111', 'edge111', 'firefox113', 'safari16.4'],
       // The dev wasm build is large; it is an asset, not a chunk to split.
       chunkSizeWarningLimit: 4096,
+      // Coverage builds: maps, and no minifying, which would fold lines together.
+      ...(coverage ? { sourcemap: true, minify: false } : {}),
     },
   },
 });

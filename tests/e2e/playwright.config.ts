@@ -7,6 +7,9 @@
 //                 accounts.spec.ts needs it started with XTT_DEV_LOGIN=1 (and XTT_SECRET_KEY)
 //   XTT_E2E_PORT  port for the spawned server (default 8086)
 //   XTT_SERVER_BIN path to the server binary (default ../../target/debug/xtt-server)
+//   XTT_TS_COVERAGE=1 collect V8 coverage of frontend/src/scripts/*.ts in the chromium projects
+//                 into target/ts-coverage/e2e (needs `make web-coverage`; see specs/coverage.ts)
+//   XTT_WASM_COVERAGE=1 save the wasm client's LLVM profiles (a coverage build; `make wasm-coverage`)
 import { defineConfig, devices } from '@playwright/test';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -21,6 +24,7 @@ const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xtt-e2e-'));
 
 export default defineConfig({
   testDir: './specs',
+  globalSetup: process.env.XTT_TS_COVERAGE === '1' || process.env.XTT_WASM_COVERAGE === '1' ? './coverage-global.ts' : undefined,
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,

@@ -1,5 +1,8 @@
-import { test as base, expect, type Page, type BrowserContext, type APIRequestContext, type TestInfo } from '@playwright/test';
+import { expect, type Page, type BrowserContext, type APIRequestContext, type TestInfo } from '@playwright/test';
 import { PNG } from 'pngjs';
+// Playwright's `test` plus the XTT_TS_COVERAGE fixtures (a no-op without it): every `test`
+// built from `base` here measures the page scripts. See coverage.ts.
+import { test as base } from './coverage';
 
 export type ExportedElement = {
   id: unknown;

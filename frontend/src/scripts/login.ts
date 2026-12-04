@@ -1,6 +1,6 @@
 /* /login: provider buttons, dev sign-in, and the #2fa code step. `next` (a board, an
  * invite or /account) is passed through every path back to where the user started. */
-import { api, errorCode, errorText, safeNext, signOut, takeHashError, type AuthConfig } from './auth';
+import { api, errorCode, errorText, safeNext, signOut, takeHashError, withNext, type AuthConfig } from './auth';
 import { all, byId, req } from './dom';
 
 const params = new URLSearchParams(location.search);
@@ -26,10 +26,6 @@ function showError(el: HTMLElement, msg: string | null) {
 
 function go() { location.replace(next); }
 
-function withNext(url: string) {
-  return next === '/' ? url : url + (url.includes('?') ? '&' : '?') + 'next=' + encodeURIComponent(next);
-}
-
 function showProviders(cfg: AuthConfig | null, error: string | null) {
   const enabled: string[] = cfg?.enabled_providers ?? [];
   let any = false;
@@ -37,7 +33,7 @@ function showProviders(cfg: AuthConfig | null, error: string | null) {
     const p = a.dataset.provider ?? '';
     const on = enabled.includes(p);
     a.hidden = !on;
-    a.href = withNext('/auth/' + p + '/start');
+    a.href = withNext('/auth/' + p + '/start', next);
     any = any || on;
   });
   const devOn = enabled.includes('dev');

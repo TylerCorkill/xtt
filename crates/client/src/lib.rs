@@ -8,6 +8,8 @@
 
 pub mod app;
 pub mod camera;
+#[cfg(all(feature = "coverage", target_arch = "wasm32"))]
+mod coverage;
 pub mod idmap;
 pub mod net;
 pub mod render;
@@ -20,6 +22,8 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
+    #[cfg(all(feature = "coverage", target_arch = "wasm32"))]
+    coverage::install();
     wasm_bindgen_futures::spawn_local(async {
         if let Err(e) = app::run().await {
             web_sys::console::error_1(&e);

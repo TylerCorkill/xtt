@@ -123,6 +123,11 @@ export function errorCode(res: ApiResult<unknown> | null | undefined): string | 
   return res && !res.ok ? res.data?.error : undefined;
 }
 
+/** A failed action's toast: "Couldn’t <what>", plus the server's code in words. */
+export function failText(what: string, code?: string): string {
+  return 'Couldn’t ' + what + (code ? ' (' + code.replace(/_/g, ' ') + ')' : '');
+}
+
 const LABELS: Record<string, string> = { github: 'GitHub', google: 'Google', apple: 'Apple', dev: 'Dev sign-in' };
 export function providerLabel(p: string): string { return LABELS[p] ?? p; }
 
@@ -135,6 +140,30 @@ export function safeNext(n: string | null): string {
   if (!/^[\x21-\x7e]+$/.test(n) || n.includes('\\') || n.includes('//')) return '/';
   if (n.split(/[/?#]/).includes('..')) return '/';
   return n;
+}
+
+/** `url` carrying a (safe) `next` on to the page after it; nothing when `next` is "/". */
+export function withNext(url: string, next: string): string {
+  return next === '/' ? url : url + (url.includes('?') ? '&' : '?') + 'next=' + encodeURIComponent(next);
+}
+
+/** The board id of a `/b/{id}` path, else null. */
+export function boardIdFromPath(pathname: string): string | null {
+  const m = /^\/b\/([^/]+)$/.exec(pathname);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+/** The token of an `/i/{token}` path, else undefined. */
+export function inviteToken(pathname: string): string | undefined {
+  return /^\/i\/([A-Za-z0-9_-]+)$/.exec(pathname)?.[1];
+}
+
+/** Title and message for an invite that can't be accepted (`POST …/accept`'s error code). */
+export function inviteFailure(code: string | undefined): [title: string, msg: string] {
+  if (code === 'invite_expired') return ['This invite link has expired', 'Invite links last 7 days. Ask the board’s owner for a new one.'];
+  if (code === 'invite_revoked') return ['This invite link was revoked', 'Ask the board’s owner for a new one.'];
+  if (code === 'invite_not_found') return ['This invite link isn’t valid', 'It may be mistyped, or the board was deleted.'];
+  return ['Something went wrong', 'Reload to try again.'];
 }
 
 /* Messages for the `#error=<code>` the OAuth callback redirects with, and API errors. */
@@ -159,6 +188,19 @@ export function initials(n: string | null | undefined): string {
   const p = (n || '').trim().split(/\s+/).filter(Boolean);
   if (!p.length) return '?';
   return (p.length > 1 ? p[0][0] + p[p.length - 1][0] : p[0].slice(0, 2)).toUpperCase();
+}
+
+/** A TOTP secret in groups of four, as people type it. */
+export function fmtSecret(secret: string): string {
+  return secret.replace(/(.{4})/g, '$1 ').trim();
+}
+
+/** The sign-in methods /account lists: the enabled providers (not dev sign-in), then any
+ * other linked one. */
+export function accountProviders(me: Pick<Me, 'providers' | 'enabled_providers'>): string[] {
+  const names: string[] = me.enabled_providers.filter((p) => p !== 'dev');
+  me.providers.forEach((p) => { if (!names.includes(p.provider)) names.push(p.provider); });
+  return names;
 }
 
 export function fmtDate(secs: number): string {
