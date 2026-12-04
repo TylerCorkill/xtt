@@ -1,6 +1,5 @@
 //! xtt-server binary. Env: XTT_ADDR, XTT_WEB_DIR, XTT_DB (see config.rs), RUST_LOG (default `info`).
-
-use xtt_server::{Config, build_app, serve};
+//! SIGTERM or Ctrl-C shuts down gracefully (`xtt_server::serve`) and exits 0.
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -12,32 +11,6 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
 
-    let config = Config::from_env()?;
-    let addr = config.addr;
-    tracing::info!(db = %config.db_path.display(), web = %config.web_dir.display(), "starting");
-    let (router, state) = build_app(config).await?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("listening on http://{addr}");
-    serve(listener, router, state, shutdown_signal()).await
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let term = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut s) => {
-                s.recv().await;
-            }
-            Err(_) => std::future::pending().await,
-        }
-    };
-    #[cfg(not(unix))]
-    let term = std::future::pending::<()>();
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = term => {},
-    }
+    let config = xtt_server::Config::from_env()?;
+    xtt_server::run(config, xtt_server::shutdown_signal()).await
 }
