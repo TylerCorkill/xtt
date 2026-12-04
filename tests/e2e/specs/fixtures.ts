@@ -10,6 +10,9 @@ export type ExportedElement = {
   [k: string]: unknown;
 };
 
+/** Set in CI: a renderer that can't start (or a webgpu project without an adapter) fails instead of skipping. */
+export const requireGpu = !!process.env.XTT_E2E_REQUIRE_GPU;
+
 /** Unique board id per test. */
 export function boardId(info: TestInfo): string {
   const slug = info.title.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 24);
@@ -47,7 +50,10 @@ export async function waitForBoard(page: Page, errors: string[] = []) {
   const boot = await page.evaluate(() => document.body.dataset.boot);
   if (boot === 'failed') {
     const detail = await page.locator('#fatal-detail').textContent().catch(() => '');
-    base.skip(true, `renderer could not start in this environment: ${detail} ${errors.join(' | ')}`);
+    const why = `renderer could not start in this environment: ${detail} ${errors.join(' | ')}`;
+    // CI sets XTT_E2E_REQUIRE_GPU so a broken GPU setup fails the run instead of skipping it.
+    if (requireGpu) throw new Error(why);
+    base.skip(true, why);
   }
   await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'online', { timeout: 15_000 });
 }

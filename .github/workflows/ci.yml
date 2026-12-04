@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: read # dorny/paths-filter lists a PR's files through the API
+
+env:
+  CARGO_TERM_COLOR: always
+  WASM_PACK_VERSION: 0.15.1 # same as the Dockerfile
+
+# The job ids (lint, test, e2e, docker) are the required status checks: keep them stable.
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: cargo fmt --check
+        run: cargo fmt --check
+      - name: clippy (native)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: clippy (wasm32)
+        run: cargo clippy -p xtt-client --target wasm32-unknown-unknown -- -D warnings
+      - name: astro check
+        run: |
+          cd frontend && npm ci && cd ..
+          # astro check types the board page's import of the wasm client's bindings.
+          wasm-pack build crates/client --dev --target web --out-dir ../../frontend/src/pkg
+          cd frontend && npm run check
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test
+        run: cargo test --workspace --no-fail-fast
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            tests/e2e/package-lock.json
+      - name: Software Vulkan (lavapipe) for WebGPU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary || true
+      - name: npm ci (tests/e2e)
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          echo "PLAYWRIGHT_VERSION=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+      - name: Install Chromium
+        working-directory: tests/e2e
+        run: npx playwright install --with-deps chromium
+      # web-release, server + xtt-seed, then the webgl2 and webgpu projects without perf.spec.ts.
+      # XTT_E2E_REQUIRE_GPU turns "renderer could not start" skips into failures.
+      - name: make e2e-ci
+        run: make e2e-ci
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            tests/e2e/playwright-report/
+            tests/e2e/test-results/
+          retention-days: 14
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # A required check must report a status on every PR, so the job always runs and only
+      # the build is skipped when nothing the image depends on changed.
+      - uses: dorny/paths-filter@v4
+        id: changes
+        with:
+          filters: |
+            image:
+              - Dockerfile
+              - .dockerignore
+              - Cargo.lock
+              - frontend/package-lock.json
+              - rust-toolchain.toml
+              - .github/workflows/ci.yml
+      - if: steps.changes.outputs.image == 'true'
+        uses: docker/setup-buildx-action@v4
+      - name: docker build (no push)
+        if: steps.changes.outputs.image == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - if: steps.changes.outputs.image != 'true'
+        run: echo "No image inputs changed; docker build skipped."

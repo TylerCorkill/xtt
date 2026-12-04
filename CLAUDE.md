@@ -12,8 +12,9 @@ make web-release   # same with the optimized wasm: `wasm-release` profile (opt-l
 make pages         # astro build only (frontend/ changed, the wasm didn't); the running server picks it up on reload
 make dist          # web-release + scripts/dist-web.sh → target/web-dist: web/ checked for unhashed asset references, plus .br/.gz siblings. Serve with XTT_WEB_DIR=target/web-dist
 make test          # cargo test --workspace
-make lint          # clippy native AND --target wasm32-unknown-unknown, -D warnings, then `astro check` (TypeScript) in frontend/
+make lint          # cargo fmt --check (rustfmt.toml: 120 columns), clippy native AND --target wasm32-unknown-unknown, -D warnings, then `astro check` (TypeScript) in frontend/
 make e2e           # make web-release, then Playwright (tests/e2e) in webgpu + webgl2 projects (server started with XTT_DEV_LOGIN=1)
+make ci            # what .github/workflows/ci.yml runs on a PR: lint, test, then e2e-ci (webgl2 + webgpu, no perf.spec.ts, XTT_E2E_REQUIRE_GPU=1). CI also runs `docker build` when the image's inputs change
 ```
 
 - The pages are an Astro project in `frontend/` (static output, no SSR; needs Node ≥ 22, `npm ci` runs on first `make web`). It builds into `web/`, which is gitignored output: edit `frontend/`, never `web/`. The board page bundles the wasm client from `frontend/src/pkg` (wasm-pack's output, also gitignored), so the client is built before the pages.

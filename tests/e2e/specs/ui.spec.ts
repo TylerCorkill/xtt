@@ -1,4 +1,4 @@
-import { test, expect, openBoard, TOOLS, drawRect, expectExport, live, selectTool } from './fixtures';
+import { test, expect, openBoard, TOOLS, drawRect, expectExport, live, selectTool, requireGpu } from './fixtures';
 
 test.describe('shortcuts, a11y, backend', () => {
   test('letter shortcuts switch tools (aria-pressed)', async ({ alice, board }) => {
@@ -210,6 +210,7 @@ test.describe('shortcuts, a11y, backend', () => {
       await expect(alice.locator('#notice-fallback')).toBeVisible();
     } else {
       const hasGpu = await alice.evaluate(async () => !!(navigator as any).gpu && !!(await (navigator as any).gpu.requestAdapter()));
+      if (requireGpu) expect(hasGpu, 'WebGPU adapter (XTT_E2E_REQUIRE_GPU is set)').toBe(true);
       test.skip(!hasGpu, 'no WebGPU adapter on this host/headless shell');
       expect(backend).toBe('webgpu');
       await expect(alice.locator('#notice-fallback')).toBeHidden();
