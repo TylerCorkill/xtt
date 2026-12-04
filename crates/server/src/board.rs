@@ -46,7 +46,7 @@ use xtt_protocol::{Peer, Presence, ServerMsg, frame};
 /// client's reconnects while its slot is free). Only `color` goes on the wire.
 /// Keep this the ONLY copy.
 pub const PEER_PALETTE: [([u8; 4], [u8; 4]); 12] = [
-    ([224, 49, 49, 255], [255, 255, 255, 255]),  // 0 Red
+    ([218, 42, 42, 255], [255, 255, 255, 255]),  // 0 Red
     ([11, 114, 133, 255], [255, 255, 255, 255]), // 1 Teal
     ([250, 176, 5, 255], [30, 30, 30, 255]),     // 2 Amber
     ([112, 72, 232, 255], [255, 255, 255, 255]), // 3 Violet

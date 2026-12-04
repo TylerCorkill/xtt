@@ -45,21 +45,21 @@ import Icon from '../components/Icon.astro';
   {/* Top-center: toolbar */}
   <div class="toolbar-wrap">
     <div id="toolbar" class="island" role="toolbar" aria-label="Tools" aria-orientation="horizontal">
-      <button type="button" class="tool" data-tool="select" data-shortcut="V" aria-pressed="true" aria-label="Select" aria-keyshortcuts="V 1" title="Select — V"><Icon name="select" /><span class="tool-key">1</span></button>
+      <button type="button" class="tool" data-tool="select" data-shortcut="V" aria-pressed="true" aria-label="Select" aria-keyshortcuts="V 1" title="Select — V"><Icon name="select" /><span class="tool-key" data-key="1" aria-hidden="true"></span></button>
       <button type="button" class="tool" data-tool="hand" data-shortcut="H" aria-pressed="false" aria-label="Hand (pan)" aria-keyshortcuts="H" title="Hand — H or hold Space"><Icon name="hand" /></button>
       <span class="sep" role="separator"></span>
       {/* Rectangle variants share one button: Rust sets its data-tool, label and icon to the
            last variant used; R / 2 cycles them, hovering it opens #rect-menu. */}
-      <button type="button" class="tool" data-tool="rectangle" data-tool-group="rect" data-shortcut="R" aria-pressed="false" aria-label="Rectangle" aria-keyshortcuts="R 2" aria-haspopup="menu" aria-expanded="false" aria-controls="rect-menu"><Icon name="rectangle" /><span class="tool-key">2</span></button>
-      <button type="button" class="tool" data-tool="ellipse" data-shortcut="O" aria-pressed="false" aria-label="Ellipse" aria-keyshortcuts="O 3" title="Ellipse — O"><Icon name="ellipse" /><span class="tool-key">3</span></button>
-      <button type="button" class="tool" data-tool="diamond" data-shortcut="D" aria-pressed="false" aria-label="Diamond" aria-keyshortcuts="D 4" title="Diamond — D"><Icon name="diamond" /><span class="tool-key">4</span></button>
-      <button type="button" class="tool" data-tool="line" data-shortcut="L" aria-pressed="false" aria-label="Line" aria-keyshortcuts="L 5" title="Line — L"><Icon name="line" /><span class="tool-key">5</span></button>
+      <button type="button" class="tool" data-tool="rectangle" data-tool-group="rect" data-shortcut="R" aria-pressed="false" aria-label="Rectangle" aria-keyshortcuts="R 2" aria-haspopup="menu" aria-expanded="false" aria-controls="rect-menu"><Icon name="rectangle" /><span class="tool-key" data-key="2" aria-hidden="true"></span></button>
+      <button type="button" class="tool" data-tool="ellipse" data-shortcut="O" aria-pressed="false" aria-label="Ellipse" aria-keyshortcuts="O 3" title="Ellipse — O"><Icon name="ellipse" /><span class="tool-key" data-key="3" aria-hidden="true"></span></button>
+      <button type="button" class="tool" data-tool="diamond" data-shortcut="D" aria-pressed="false" aria-label="Diamond" aria-keyshortcuts="D 4" title="Diamond — D"><Icon name="diamond" /><span class="tool-key" data-key="4" aria-hidden="true"></span></button>
+      <button type="button" class="tool" data-tool="line" data-shortcut="L" aria-pressed="false" aria-label="Line" aria-keyshortcuts="L 5" title="Line — L"><Icon name="line" /><span class="tool-key" data-key="5" aria-hidden="true"></span></button>
       {/* Arrow variants share one button the same way: A / 6 cycles them, hovering opens #arrow-menu. */}
-      <button type="button" class="tool" data-tool="arrow" data-tool-group="arrow" data-shortcut="A" aria-pressed="false" aria-label="Arrow" aria-keyshortcuts="A 6" aria-haspopup="menu" aria-expanded="false" aria-controls="arrow-menu"><Icon name="arrow" /><span class="tool-key">6</span></button>
-      <button type="button" class="tool" data-tool="pen" data-shortcut="P" aria-pressed="false" aria-label="Pen (freehand)" aria-keyshortcuts="P 7" title="Pen — P"><Icon name="pen" /><span class="tool-key">7</span></button>
-      <button type="button" class="tool" data-tool="text" data-shortcut="T" aria-pressed="false" aria-label="Text" aria-keyshortcuts="T 8" title="Text — T"><Icon name="text" /><span class="tool-key">8</span></button>
-      <button type="button" class="tool" data-tool="sticky" data-shortcut="S" aria-pressed="false" aria-label="Sticky note" aria-keyshortcuts="S 9" title="Sticky note — S"><Icon name="sticky" /><span class="tool-key">9</span></button>
-      <button type="button" class="tool" data-tool="eraser" data-shortcut="E" aria-pressed="false" aria-label="Eraser" aria-keyshortcuts="E 0" title="Eraser — E"><Icon name="eraser" /><span class="tool-key">0</span></button>
+      <button type="button" class="tool" data-tool="arrow" data-tool-group="arrow" data-shortcut="A" aria-pressed="false" aria-label="Arrow" aria-keyshortcuts="A 6" aria-haspopup="menu" aria-expanded="false" aria-controls="arrow-menu"><Icon name="arrow" /><span class="tool-key" data-key="6" aria-hidden="true"></span></button>
+      <button type="button" class="tool" data-tool="pen" data-shortcut="P" aria-pressed="false" aria-label="Pen (freehand)" aria-keyshortcuts="P 7" title="Pen — P"><Icon name="pen" /><span class="tool-key" data-key="7" aria-hidden="true"></span></button>
+      <button type="button" class="tool" data-tool="text" data-shortcut="T" aria-pressed="false" aria-label="Text" aria-keyshortcuts="T 8" title="Text — T"><Icon name="text" /><span class="tool-key" data-key="8" aria-hidden="true"></span></button>
+      <button type="button" class="tool" data-tool="sticky" data-shortcut="S" aria-pressed="false" aria-label="Sticky note" aria-keyshortcuts="S 9" title="Sticky note — S"><Icon name="sticky" /><span class="tool-key" data-key="9" aria-hidden="true"></span></button>
+      <button type="button" class="tool" data-tool="eraser" data-shortcut="E" aria-pressed="false" aria-label="Eraser" aria-keyshortcuts="E 0" title="Eraser — E"><Icon name="eraser" /><span class="tool-key" data-key="0" aria-hidden="true"></span></button>
       <span class="sep" role="separator"></span>
       <button type="button" id="tool-lock" class="tool tool--lock" data-action="toggle-tool-lock" aria-pressed="false" aria-label="Keep tool active after drawing" aria-keyshortcuts="Q" title="Keep tool active — Q"><Icon name="unlock" class="icon-off" /><Icon name="lock" class="icon-on" /></button>
     </div>

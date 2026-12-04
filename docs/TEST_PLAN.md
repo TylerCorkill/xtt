@@ -50,8 +50,8 @@ and talk to it only through WS (`/ws/{board}`, postcard binary frames) and HTTP
 | Chromium, WebGPU disabled, so WebGL2 fallback | Playwright project `webgl2` (`--disable-webgpu`, init script removes `navigator.gpu`) | yes |
 | Firefox (WebGL2 path; WebGPU behind flag) | manual, plus optional Playwright `firefox` project | manual |
 | Safari 18+ (WebGPU) | manual on macOS | manual |
-| Window sizes | 1440x900, 1024x768, 375x667 (tiny) | e2e default 1280x800; tiny is manual |
-| DPR | 1 and 2 | manual (retina) |
+| Window sizes | 1440x900, 1024x768, 375x667 (tiny) | e2e default 1280x800; 375x667 in `viewport.spec.ts` |
+| DPR | 1 and 2 | DPR 2 in `viewport.spec.ts` (backing store, text sharpness) |
 
 ## 5. Acceptance criteria per feature
 
@@ -139,10 +139,14 @@ Integration tests live in `tests/integration/tests/`. There are 33 tests; `soak`
 | cold_join.rs | seed 5k elements, time a fresh Hello → Welcome snapshot with the board loaded and after a server restart (500 ms target asserted under `--release`); prints the Welcome size on the wire and uncompressed |
 | presence.rs | N clients move cursors at 30 Hz; prints frames, bytes and presence updates per receiver per second and cursor latency; every receiver ends on each sender's last cursor |
 
-E2E specs live in `tests/e2e/specs/`. There are 16, each run under the `webgpu` and `webgl2` projects.
+E2E specs live in `tests/e2e/specs/`, each run under the `webgpu` and `webgl2` projects.
 
 | file | specs |
 |---|---|
 | collab.spec.ts | A's rectangle appears in B (export plus pixels); remote cursor and avatar; undo isolation plus redo; reload persistence; offline then online sync; peer-left avatar removal |
 | ui.spec.ts | letter and number shortcuts set aria-pressed; shortcuts are ignored in the text editor (emoji and RTL round-trip); tool returns to select unless locked; undo/redo disabled state; Delete tombstones; a11y names and roles; backend matches project and the fallback notice; zoom extremes |
+| export.spec.ts | PNG export size = element bounds + 24 px padding at 2x, opaque theme background, ink inside the padding, matches the on-screen render (≤ 1 % of pixels off by more than 60, allowing a 1 px shift); a selection exports only itself; dark theme; empty board toasts; sticky text. Transparent background is `test.fixme` (not implemented) |
+| theme.spec.ts | toggle persists across reload and the canvas background and ink follow it; no flash: `data-theme` is resolved when `<body>` is inserted, before any module, on all five pages, for stored and system preferences |
+| viewport.spec.ts | 375x667 at DPR 2: every tool reachable in the scrolling toolbar, chrome inside the viewport, style bottom sheet, context-menu export, text editing; DPR 2: canvas backing store and text edge crispness vs DPR 1 |
+| a11y.spec.ts | `@axe-core/playwright` on board (plus help/share dialogs, tool menu, style panel, context menu), login, account, boards and invite, light and dark, failing on serious/critical; keyboard-only tool switching with a 2 px `--focus` ring; dialogs return focus to a keyboard opener |
 | perf.spec.ts | Boards seeded by `xtt-seed`; each probe prints rAF frame p50/p95 plus `build_ms` and re-tessellation / re-shape counts from `window.__xtt_render_stats` (`localStorage['xtt:stats']`). Probes: 5k pan (soft p95 budget 20 ms WebGPU, 34 ms WebGL2), ~3k-point freehand stroke on 5k, dragging a 1k selection, marquee over 5k, zoom on 5k text elements |

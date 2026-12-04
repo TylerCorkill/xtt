@@ -9,9 +9,10 @@
     "install-browsers": "playwright install chromium"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.65.1",
-    "pngjs": "^7.0.0",
+    "@types/node": "^26.6.11",
     "@types/pngjs": "^6.0.5",
-    "@types/node": "^26.6.11"
+    "pngjs": "^7.0.0"
   }
 }

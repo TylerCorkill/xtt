@@ -281,6 +281,9 @@ body[data-boot="loading"] #board, body:not([data-boot]) #board {
   pointer-events: none;
 }
 .tool[aria-pressed="true"] .tool-key { color: var(--accent); }
+/* The digit is generated content, so it stays out of the button's text: the accessible name
+   is the aria-label, and the shortcut is in aria-keyshortcuts (axe label-content-name-mismatch). */
+.tool-key::after { content: attr(data-key); }
 .tool--lock .icon-on, .tool--lock[aria-pressed="true"] .icon-off { display: none; }
 .tool--lock[aria-pressed="true"] .icon-on { display: block; }
 

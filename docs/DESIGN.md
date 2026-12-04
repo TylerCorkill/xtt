@@ -414,7 +414,7 @@ ink drawn is neutral-950 where this table says `#1e1e1e` and neutral-25 where it
 
 | # | name | color | ink | contrast |
 |---|---|---|---|---|
-| 0 | Red | `#e03131` — `[224,49,49,255]` | `#ffffff` | 4.5:1 |
+| 0 | Red | `#da2a2a` — `[218,42,42,255]` | `#ffffff` | 4.8:1 |
 | 1 | Teal | `#0b7285` — `[11,114,133,255]` | `#ffffff` | 5.6:1 |
 | 2 | Amber | `#fab005` — `[250,176,5,255]` | `#1e1e1e` | 9.0:1 |
 | 3 | Violet | `#7048e8` — `[112,72,232,255]` | `#ffffff` | 5.6:1 |
@@ -431,7 +431,7 @@ Rust constant for Eng 1 (server):
 ```rust
 /// (color, ink) — designer peer palette, assign in order.
 pub const PEER_PALETTE: [([u8; 4], [u8; 4]); 12] = [
-    ([224, 49, 49, 255], [255, 255, 255, 255]), // 0 Red
+    ([218, 42, 42, 255], [255, 255, 255, 255]), // 0 Red
     ([11, 114, 133, 255], [255, 255, 255, 255]), // 1 Teal
     ([250, 176, 5, 255], [30, 30, 30, 255]), // 2 Amber
     ([112, 72, 232, 255], [255, 255, 255, 255]), // 3 Violet

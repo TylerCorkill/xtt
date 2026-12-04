@@ -23,13 +23,15 @@ if (root) {
     signin.hidden = !!user;
     btn.hidden = !user;
     if (!user) { setOpen(false); return; }
-    byId('account-initials').textContent = initials(user.display_name);
+    const ini = initials(user.display_name);
+    byId('account-initials').textContent = ini;
     byId('account-name').textContent = user.display_name;
     const email = byId('account-email');
     email.textContent = user.email || '';
     email.hidden = !user.email;
     btn.title = user.display_name + ' — account';
-    btn.setAttribute('aria-label', 'Account: ' + user.display_name);
+    /* The visible initials are part of the name (WCAG 2.5.3, label in name). */
+    btn.setAttribute('aria-label', 'Account ' + ini + ': ' + user.display_name);
   };
 
   /* Sign-in comes back to this board. */

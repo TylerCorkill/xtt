@@ -56,9 +56,11 @@ let name = (store.get('xtt:name') || '').trim();
 if (!name) { name = randomName(); store.set('xtt:name', name); firstVisit = true; }
 function renderName() {
   const a = byId('self-avatar');
-  req('.avatar-initials', a).textContent = initials(name);
+  const ini = initials(name);
+  req('.avatar-initials', a).textContent = ini;
   a.title = name + ' (you) — click to rename';
-  a.setAttribute('aria-label', 'You are ' + name + '. Click to rename.');
+  /* The visible initials are part of the name (WCAG 2.5.3, label in name). */
+  a.setAttribute('aria-label', ini + ': you are ' + name + '. Click to rename.');
   all('.js-self-name').forEach((e) => { e.textContent = name; });
 }
 function setName(n: string) {
@@ -73,10 +75,16 @@ renderName();
 const board = () => document.getElementById('board');
 const shareUrl = byId<HTMLInputElement>('share-url');
 const nameInput = byId<HTMLInputElement>('name-input');
+/** The control that opened the current dialog from the keyboard: focus goes back to it on
+ *  close (DESIGN.md §10). Opened with the pointer (or a shortcut), focus goes to the canvas,
+ *  so Space pans rather than pressing the button again. */
+let opener: HTMLElement | null = null;
 function openDialog(id: string) {
   const d = document.getElementById(id) as HTMLDialogElement | null;
   if (!d || d.open) return;
   closeDialogs(); closeContextMenu();
+  const a = document.activeElement;
+  opener = a instanceof HTMLElement && a !== board() && a.matches(':focus-visible') ? a : null;
   if (id === 'share-dialog') shareUrl.value = location.origin + location.pathname;
   if (id === 'name-dialog') nameInput.value = name;
   d.showModal();
@@ -87,7 +95,12 @@ function openDialog(id: string) {
 function closeDialogs() { all<HTMLDialogElement>('dialog[open]').forEach((d) => d.close()); }
 all<HTMLDialogElement>('dialog').forEach((d) => {
   d.addEventListener('click', (e) => { if (e.target === d) d.close(); }); /* backdrop click */
-  d.addEventListener('close', () => board()?.focus({ preventScroll: true }));
+  d.addEventListener('close', () => {
+    if (document.querySelector('dialog[open]')) return; /* another dialog replaced this one */
+    const back = opener?.isConnected && !opener.closest('[hidden]') ? opener : board();
+    opener = null;
+    back?.focus({ preventScroll: true });
+  });
 });
 byId('name-form').addEventListener('submit', () => setName(nameInput.value));
 
@@ -210,6 +223,16 @@ for (const group of ['rect', 'arrow']) {
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) setOpen(false); });
 }
+
+/* ---- Space/Enter activate the keyboard-focused control ----
+ * The wasm client's window keydown takes Space (hold to pan) and prevents its default, which
+ * stopped a button focused from the keyboard from clicking on Space. Those keys don't reach it
+ * from such a control. A button focused by a click isn't :focus-visible, so Space still pans. */
+document.addEventListener('keydown', (e) => {
+  if (e.key !== ' ' && e.key !== 'Enter') return;
+  const t = e.target as Element | null;
+  if (t?.matches?.(':focus-visible') && t.closest('button, a[href], summary, [role=button], [role=menuitem], [role=menuitemradio], [role=radio]')) e.stopPropagation();
+});
 
 /* ---- Toolbar roving focus (arrow keys move focus only) ---- */
 toolbar.addEventListener('keydown', (e) => {

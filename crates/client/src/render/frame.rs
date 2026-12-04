@@ -1082,10 +1082,14 @@ mod tests {
 
     #[test]
     fn peer_palette_ink_matches_spec() {
-        let pal = [[224, 49, 49], [11, 114, 133], [250, 176, 5], [112, 72, 232], [130, 201, 30], [214, 51, 108], [25, 113, 194], [253, 126, 20], [43, 122, 57], [174, 62, 201], [77, 171, 247], [141, 90, 43]];
+        let pal = [[218, 42, 42], [11, 114, 133], [250, 176, 5], [112, 72, 232], [130, 201, 30], [214, 51, 108], [25, 113, 194], [253, 126, 20], [43, 122, 57], [174, 62, 201], [77, 171, 247], [141, 90, 43]];
         for (i, c) in pal.iter().enumerate() {
             let dark = ink_for(Color([c[0], c[1], c[2], 255])) == LIGHT_INK;
             assert_eq!(dark, [2, 4, 7, 10].contains(&i), "palette index {i}");
+            // Avatar initials are small text: WCAG AA needs 4.5:1 against the ink drawn.
+            let ink = ink_for(Color([c[0], c[1], c[2], 255]));
+            let ratio = xtt_doc::oklab::contrast(Color([c[0], c[1], c[2], 255]), ink);
+            assert!(ratio >= 4.5, "palette index {i}: ink contrast {ratio:.2}");
         }
     }
 }
