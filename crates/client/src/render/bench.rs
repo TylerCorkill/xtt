@@ -21,14 +21,24 @@ fn stress(n: usize, spacing: f32) -> Vec<Element> {
         .map(|i| {
             let k = kinds[i % kinds.len()];
             let mut e = Element::new(ElementId::new(), k);
-            e.transform = Transform { x: (i % cols) as f32 * spacing, y: (i / cols) as f32 * spacing, w: 70.0, h: 60.0, rotation: (i % 7) as f32 * 0.05 };
+            e.transform = Transform {
+                x: (i % cols) as f32 * spacing,
+                y: (i / cols) as f32 * spacing,
+                w: 70.0,
+                h: 60.0,
+                rotation: (i % 7) as f32 * 0.05,
+            };
             e.fill_color = if i % 3 == 0 { Color([255, 220, 180, 255]) } else { Color::TRANSPARENT };
             e.stroke_style = [StrokeStyle::Solid, StrokeStyle::Solid, StrokeStyle::Dashed, StrokeStyle::Dotted][i % 4];
             match k {
-                ElementKind::Arrow | ElementKind::Line => e.points = vec![Point { x: 0.0, y: 60.0 }, Point { x: 70.0, y: 0.0 }],
+                ElementKind::Arrow | ElementKind::Line => {
+                    e.points = vec![Point { x: 0.0, y: 60.0 }, Point { x: 70.0, y: 0.0 }]
+                }
                 ElementKind::Freehand => {
                     e.stroke_style = StrokeStyle::Solid;
-                    e.points = (0..40).map(|j| Point { x: j as f32 * 1.75, y: 30.0 + (j as f32 * 0.4 + i as f32).sin() * 25.0 }).collect()
+                    e.points = (0..40)
+                        .map(|j| Point { x: j as f32 * 1.75, y: 30.0 + (j as f32 * 0.4 + i as f32).sin() * 25.0 })
+                        .collect()
                 }
                 ElementKind::Text => e.text = format!("item {i}"),
                 ElementKind::Sticky => e.text = format!("note {i}"),

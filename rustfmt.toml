@@ -1,0 +1,3 @@
+# Lines here run to about 120 columns; keep that rather than reflowing everything to 100.
+max_width = 120
+use_small_heuristics = "Max"

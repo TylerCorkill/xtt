@@ -71,7 +71,10 @@ pub enum ClientMsg {
         last_seq: Option<u64>,
     },
     /// A batch of local ops. `batch_id` is client-local and echoed in `Ack`.
-    Ops { batch_id: u64, ops: Vec<Op> },
+    Ops {
+        batch_id: u64,
+        ops: Vec<Op>,
+    },
     Presence(Presence),
     /// Update display name.
     Rename(String),
@@ -110,20 +113,40 @@ pub enum ServerMsg {
         peers: Vec<Peer>,
     },
     /// Your batch was accepted and assigned `seq` (it is NOT echoed back as RemoteOps).
-    Ack { batch_id: u64, seq: u64 },
+    Ack {
+        batch_id: u64,
+        seq: u64,
+    },
     /// Another client's batch, assigned `seq`.
-    RemoteOps { from: ClientId, seq: u64, ops: Vec<Op> },
+    RemoteOps {
+        from: ClientId,
+        seq: u64,
+        ops: Vec<Op>,
+    },
     PeerJoined(Peer),
     PeerLeft(ClientId),
     /// Unused by protocol 2 servers, which send [`ServerMsg::PeerPresenceBatch`].
-    PeerPresence { client_id: ClientId, presence: Presence },
-    PeerRenamed { client_id: ClientId, name: String },
-    Error { code: ErrorCode, message: String },
+    PeerPresence {
+        client_id: ClientId,
+        presence: Presence,
+    },
+    PeerRenamed {
+        client_id: ClientId,
+        name: String,
+    },
+    Error {
+        code: ErrorCode,
+        message: String,
+    },
     Pong(u64),
     /// Your batch `batch_id` was rejected (validation/size) and NOT applied; the
     /// connection stays open. The client drops it from its pending queue.
     /// (Appended last so earlier variant indices are unchanged.)
-    Nack { batch_id: u64, code: ErrorCode, message: String },
+    Nack {
+        batch_id: u64,
+        code: ErrorCode,
+        message: String,
+    },
     /// The latest presence of every peer that changed during the last tick. One shared frame
     /// goes to every peer, so it can include the receiver's own entry: ignore it.
     PeerPresenceBatch(Vec<(ClientId, Presence)>),
@@ -257,7 +280,12 @@ mod tests {
         (
             proptest::option::of((arb_f32(), arb_f32()).prop_map(|(x, y)| [x, y])),
             proptest::collection::vec(arb_element_id(), 0..4),
-            proptest::option::of((arb_f32(), arb_f32(), arb_f32(), arb_f32()).prop_map(|(x, y, w, h)| Rect { x, y, w, h })),
+            proptest::option::of((arb_f32(), arb_f32(), arb_f32(), arb_f32()).prop_map(|(x, y, w, h)| Rect {
+                x,
+                y,
+                w,
+                h,
+            })),
             proptest::option::of("[a-z]{0,10}"),
         )
             .prop_map(|(cursor, selection, viewport, tool)| Presence { cursor, selection, viewport, tool })
@@ -274,9 +302,14 @@ mod tests {
 
     fn arb_client_msg() -> impl Strategy<Value = ClientMsg> {
         prop_oneof![
-            (any::<u16>(), "[a-zA-Z0-9_-]{1,16}", any::<u64>(), ".{0,10}", proptest::option::of(any::<u64>())).prop_map(
-                |(version, board_id, client_id, name, last_seq)| ClientMsg::Hello { version, board_id, client_id, name, last_seq }
-            ),
+            (any::<u16>(), "[a-zA-Z0-9_-]{1,16}", any::<u64>(), ".{0,10}", proptest::option::of(any::<u64>()))
+                .prop_map(|(version, board_id, client_id, name, last_seq)| ClientMsg::Hello {
+                    version,
+                    board_id,
+                    client_id,
+                    name,
+                    last_seq
+                }),
             (any::<u64>(), arb_ops()).prop_map(|(batch_id, ops)| ClientMsg::Ops { batch_id, ops }),
             arb_presence().prop_map(ClientMsg::Presence),
             ".{0,10}".prop_map(ClientMsg::Rename),
@@ -306,16 +339,31 @@ mod tests {
     fn arb_server_msg() -> impl Strategy<Value = ServerMsg> {
         prop_oneof![
             (any::<u64>(), any::<[u8; 4]>(), any::<u64>(), arb_sync(), proptest::collection::vec(arb_peer(), 0..3))
-                .prop_map(|(client_id, color, seq, sync, peers)| ServerMsg::Welcome { client_id, color, seq, sync, peers }),
+                .prop_map(|(client_id, color, seq, sync, peers)| ServerMsg::Welcome {
+                    client_id,
+                    color,
+                    seq,
+                    sync,
+                    peers
+                }),
             (any::<u64>(), any::<u64>()).prop_map(|(batch_id, seq)| ServerMsg::Ack { batch_id, seq }),
-            (any::<u64>(), any::<u64>(), arb_ops()).prop_map(|(from, seq, ops)| ServerMsg::RemoteOps { from, seq, ops }),
+            (any::<u64>(), any::<u64>(), arb_ops()).prop_map(|(from, seq, ops)| ServerMsg::RemoteOps {
+                from,
+                seq,
+                ops
+            }),
             arb_peer().prop_map(ServerMsg::PeerJoined),
             any::<u64>().prop_map(ServerMsg::PeerLeft),
-            (any::<u64>(), arb_presence()).prop_map(|(client_id, presence)| ServerMsg::PeerPresence { client_id, presence }),
+            (any::<u64>(), arb_presence())
+                .prop_map(|(client_id, presence)| ServerMsg::PeerPresence { client_id, presence }),
             (any::<u64>(), ".{0,10}").prop_map(|(client_id, name)| ServerMsg::PeerRenamed { client_id, name }),
             (arb_code(), ".{0,20}").prop_map(|(code, message)| ServerMsg::Error { code, message }),
             any::<u64>().prop_map(ServerMsg::Pong),
-            (any::<u64>(), arb_code(), ".{0,20}").prop_map(|(batch_id, code, message)| ServerMsg::Nack { batch_id, code, message }),
+            (any::<u64>(), arb_code(), ".{0,20}").prop_map(|(batch_id, code, message)| ServerMsg::Nack {
+                batch_id,
+                code,
+                message
+            }),
             proptest::collection::vec((any::<u64>(), arb_presence()), 0..4).prop_map(ServerMsg::PeerPresenceBatch),
         ]
     }
@@ -346,7 +394,12 @@ mod tests {
     fn big_welcome() -> ServerMsg {
         let mut doc = xtt_doc::Document::new();
         for i in 0..200 {
-            let op = xtt_doc::ops::create(&mut doc, 7, xtt_doc::ElementKind::Text, vec![xtt_doc::Field::Text(format!("item {i}"))]);
+            let op = xtt_doc::ops::create(
+                &mut doc,
+                7,
+                xtt_doc::ElementKind::Text,
+                vec![xtt_doc::Field::Text(format!("item {i}"))],
+            );
             doc.apply(&op);
         }
         ServerMsg::Welcome { client_id: 1, color: [0; 4], seq: 9, sync: Sync::Snapshot(doc.snapshot()), peers: vec![] }

@@ -150,7 +150,8 @@ impl Editor {
             && self.tx.as_ref().is_some_and(|tx| {
                 !(tx.created.contains(&id) && tag != FieldTag::Deleted) && !tx.index.contains_key(&(id, tag))
             });
-        let need_after = record && !self.tx.as_ref().is_some_and(|tx| tx.created.contains(&id) && tag != FieldTag::Deleted);
+        let need_after =
+            record && !self.tx.as_ref().is_some_and(|tx| tx.created.contains(&id) && tag != FieldTag::Deleted);
         let before = need_before.then(|| el.get(tag));
         let after = need_after.then(|| field.clone());
         let op = xtt_doc::ops::set(&mut store.doc, self.client, id, field);

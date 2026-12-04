@@ -152,9 +152,13 @@ mod tests {
         for r in RAMPS {
             for s in STEPS {
                 let name = format!("{}-{s}", r.name);
-                let (l, c, h) = css_oklch(&name).unwrap_or_else(|| panic!("--{name} missing from frontend/src/styles/style.css"));
+                let (l, c, h) =
+                    css_oklch(&name).unwrap_or_else(|| panic!("--{name} missing from frontend/src/styles/style.css"));
                 let want = r.oklch(s);
-                assert!((l - want.l).abs() < 1e-9 && (c - want.c).abs() < 1e-9 && (h - want.h).abs() < 1e-9, "--{name}: css {l} {c} {h} vs {want:?}");
+                assert!(
+                    (l - want.l).abs() < 1e-9 && (c - want.c).abs() < 1e-9 && (h - want.h).abs() < 1e-9,
+                    "--{name}: css {l} {c} {h} vs {want:?}"
+                );
             }
         }
     }

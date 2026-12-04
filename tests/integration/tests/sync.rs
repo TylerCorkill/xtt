@@ -228,8 +228,10 @@ async fn rename_is_relayed() {
     let a = Client::join(&server, &board, 1).await;
     let mut b = Client::join(&server, &board, 2).await;
     a.send(&xtt_protocol::ClientMsg::Rename("Grace".into()));
-    b.wait_event("PeerRenamed", STEP, |m| {
-        matches!(m, ServerMsg::PeerRenamed { client_id: 1, name } if name == "Grace")
-    })
+    b.wait_event(
+        "PeerRenamed",
+        STEP,
+        |m| matches!(m, ServerMsg::PeerRenamed { client_id: 1, name } if name == "Grace"),
+    )
     .await;
 }

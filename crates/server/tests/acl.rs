@@ -9,11 +9,7 @@ use xtt_server::Config;
 use xtt_server::acl::Visibility;
 
 fn config(db: &std::path::Path) -> Config {
-    Config {
-        dev_login: true,
-        secret_key: Some([7; 32]),
-        ..test_config(db)
-    }
+    Config { dev_login: true, secret_key: Some([7; 32]), ..test_config(db) }
 }
 
 async fn connect(srv: &TestServer, board: &str, cookie: Option<&str>) -> Client {
@@ -77,9 +73,7 @@ async fn user_id(srv: &TestServer, name: &str) -> i64 {
 }
 
 fn peer_names(welcome: &ServerMsg) -> Vec<String> {
-    let ServerMsg::Welcome { peers, .. } = welcome else {
-        panic!("{welcome:?}")
-    };
+    let ServerMsg::Welcome { peers, .. } = welcome else { panic!("{welcome:?}") };
     peers.iter().map(|p| p.name.clone()).collect()
 }
 
@@ -90,11 +84,7 @@ async fn anonymous_new_board_is_public_and_unowned() {
     let alice = login(&srv, "alice").await;
 
     let (mut anon, _) = join_as(&srv, "anon", None, 1).await;
-    anon.send(&ClientMsg::Ops {
-        batch_id: 1,
-        ops: vec![rect(1, 1, 0.0)],
-    })
-    .await;
+    anon.send(&ClientMsg::Ops { batch_id: 1, ops: vec![rect(1, 1, 0.0)] }).await;
     assert!(matches!(anon.recv().await, ServerMsg::Ack { .. }));
     assert_eq!(owner_row(&srv, "anon").await, None);
 
@@ -112,11 +102,7 @@ async fn existing_anonymous_board_stays_public_when_a_signed_in_user_joins() {
     let srv = TestServer::start_with(config(&db)).await;
     let alice = login(&srv, "alice").await;
     let (mut anon, _) = join_as(&srv, "old", None, 1).await;
-    anon.send(&ClientMsg::Ops {
-        batch_id: 1,
-        ops: vec![rect(1, 1, 0.0)],
-    })
-    .await;
+    anon.send(&ClientMsg::Ops { batch_id: 1, ops: vec![rect(1, 1, 0.0)] }).await;
     assert!(matches!(anon.recv().await, ServerMsg::Ack { .. }));
     anon.close().await;
     srv.stop().await;
@@ -192,10 +178,7 @@ async fn concurrent_signed_in_joins_of_an_empty_board_make_exactly_one_owner() {
             .await
             .unwrap();
         assert_eq!(n, 1);
-        assert_eq!(
-            owner_row(&srv, &board).await.unwrap().0,
-            user_id(&srv, owner).await
-        );
+        assert_eq!(owner_row(&srv, &board).await.unwrap().0, user_id(&srv, owner).await);
     }
     srv.stop().await;
 }
@@ -209,11 +192,7 @@ async fn export_respects_the_acl() {
     let path = "/api/boards/priv/export";
 
     let (mut a, _) = join_as(&srv, "priv", Some(&alice), 1).await;
-    a.send(&ClientMsg::Ops {
-        batch_id: 1,
-        ops: vec![rect(1, 1, 0.0)],
-    })
-    .await;
+    a.send(&ClientMsg::Ops { batch_id: 1, ops: vec![rect(1, 1, 0.0)] }).await;
     assert!(matches!(a.recv().await, ServerMsg::Ack { .. }));
 
     // From the running actor.
@@ -245,20 +224,12 @@ async fn unowned_boards_switched_off() {
     // An unowned board with data, made while unowned boards were allowed.
     let srv = TestServer::start_with(config(&db)).await;
     let (mut anon, _) = join_as(&srv, "old", None, 1).await;
-    anon.send(&ClientMsg::Ops {
-        batch_id: 1,
-        ops: vec![rect(1, 1, 0.0)],
-    })
-    .await;
+    anon.send(&ClientMsg::Ops { batch_id: 1, ops: vec![rect(1, 1, 0.0)] }).await;
     assert!(matches!(anon.recv().await, ServerMsg::Ack { .. }));
     anon.close().await;
     srv.stop().await;
 
-    let srv = TestServer::start_with(Config {
-        allow_unowned_boards: false,
-        ..config(&db)
-    })
-    .await;
+    let srv = TestServer::start_with(Config { allow_unowned_boards: false, ..config(&db) }).await;
     let alice = login(&srv, "alice").await;
 
     // Anonymous visitors can't create a board, or open the old unowned one.
@@ -275,10 +246,7 @@ async fn unowned_boards_switched_off() {
 
     // A signed-in user still creates boards: a new one is claimed, private.
     let (a, _) = join_as(&srv, "fresh", Some(&alice), 5).await;
-    assert_eq!(
-        owner_row(&srv, "fresh").await,
-        Some((user_id(&srv, "alice").await, "private".into()))
-    );
+    assert_eq!(owner_row(&srv, "fresh").await, Some((user_id(&srv, "alice").await, "private".into())));
     a.close().await;
     srv.stop().await;
 }

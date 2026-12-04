@@ -67,14 +67,20 @@ async fn arrowheads_sync_and_survive_restart_and_snapshot() {
     let heads = a.set(double, Field::Arrowheads(Arrowheads::BOTH));
     a.send_ops(vec![op, heads]);
     a.wait_acked().await;
-    b.pump_until("heads", Duration::from_secs(5), |c| c.doc.get(double).is_some_and(|e| e.arrowheads == Arrowheads::BOTH)).await;
+    b.pump_until("heads", Duration::from_secs(5), |c| {
+        c.doc.get(double).is_some_and(|e| e.arrowheads == Arrowheads::BOTH)
+    })
+    .await;
     // An arrow that never wrote the field keeps the end head.
     assert_eq!(b.doc.get(plain).unwrap().arrowheads, Arrowheads::END);
     // A peer edits them (LWW like any field).
     let none = b.set(double, Field::Arrowheads(Arrowheads::START));
     b.send_ops(vec![none]);
     b.wait_acked().await;
-    a.pump_until("start head", Duration::from_secs(5), |c| c.doc.get(double).is_some_and(|e| e.arrowheads == Arrowheads::START)).await;
+    a.pump_until("start head", Duration::from_secs(5), |c| {
+        c.doc.get(double).is_some_and(|e| e.arrowheads == Arrowheads::START)
+    })
+    .await;
     let off = a.disconnect();
     drop(b);
     server.restart().await;
@@ -89,7 +95,9 @@ async fn arrowheads_sync_and_survive_restart_and_snapshot() {
 #[tokio::test]
 async fn many_batches_survive_restart_past_snapshot_threshold() {
     // Small thresholds so a few hundred batches cross snapshot + truncation several times.
-    let mut server = TestServer::start_with(&[("XTT_SNAPSHOT_EVERY", "50"), ("XTT_SNAPSHOT_SECS", "0"), ("XTT_RETAIN_OPS", "100")]).await;
+    let mut server =
+        TestServer::start_with(&[("XTT_SNAPSHOT_EVERY", "50"), ("XTT_SNAPSHOT_SECS", "0"), ("XTT_RETAIN_OPS", "100")])
+            .await;
     let board = unique_board("snap");
     let mut rng = Rng::from_env();
     let mut a = Client::join(&server, &board, 1).await;
@@ -129,15 +137,14 @@ async fn presence_is_relayed_but_not_persisted() {
     let board = unique_board("presence");
     let a = Client::join(&server, &board, 1).await;
     let mut b = Client::join(&server, &board, 2).await;
-    let p = Presence {
-        cursor: Some([12.5, -3.0]),
-        selection: vec![],
-        viewport: None,
-        tool: Some("rectangle".into()),
-    };
+    let p = Presence { cursor: Some([12.5, -3.0]), selection: vec![], viewport: None, tool: Some("rectangle".into()) };
     a.presence(p.clone());
     let got = b
-        .wait_event("PeerPresenceBatch", STEP, |m| matches!(m, ServerMsg::PeerPresenceBatch(v) if v.iter().any(|(c, _)| *c == 1)))
+        .wait_event(
+            "PeerPresenceBatch",
+            STEP,
+            |m| matches!(m, ServerMsg::PeerPresenceBatch(v) if v.iter().any(|(c, _)| *c == 1)),
+        )
         .await;
     let ServerMsg::PeerPresenceBatch(v) = got else { unreachable!() };
     assert_eq!(v, vec![(1, p)], "only A changed, and B doesn't get its own presence");

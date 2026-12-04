@@ -86,10 +86,9 @@ pub fn gate_attr(d: Denied) -> &'static str {
 /// `#access-gate` (title, message) for a refusal.
 pub fn gate_text(d: Denied) -> (&'static str, &'static str) {
     match d {
-        Denied::SignInRequired => (
-            "Sign in to view this board",
-            "This board is private. Sign in with an account that has access.",
-        ),
+        Denied::SignInRequired => {
+            ("Sign in to view this board", "This board is private. Sign in with an account that has access.")
+        }
         Denied::Forbidden => (
             "You don’t have access to this board",
             "This board is private. Ask its owner to invite you, or start a new board.",
@@ -169,10 +168,16 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
     if !stickies_only {
         g.push("stroke");
     }
-    if any(|k| matches!(
-        k,
-        ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky
-    )) {
+    if any(|k| {
+        matches!(
+            k,
+            ElementKind::Rectangle
+                | ElementKind::RoundedRectangle
+                | ElementKind::Ellipse
+                | ElementKind::Diamond
+                | ElementKind::Sticky
+        )
+    }) {
         g.push("fill");
     }
     if any(|k| !matches!(k, ElementKind::Text | ElementKind::Sticky)) {
@@ -251,7 +256,12 @@ mod tests {
 
     #[test]
     fn arrowheads_style() {
-        for (v, a) in [("none", Arrowheads::NONE), ("start", Arrowheads::START), ("end", Arrowheads::END), ("both", Arrowheads::BOTH)] {
+        for (v, a) in [
+            ("none", Arrowheads::NONE),
+            ("start", Arrowheads::START),
+            ("end", Arrowheads::END),
+            ("both", Arrowheads::BOTH),
+        ] {
             assert_eq!(style_field("arrowheads", v), Some(Field::Arrowheads(a)));
             assert_eq!(arrowheads_value(a), v);
         }

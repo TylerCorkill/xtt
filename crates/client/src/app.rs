@@ -26,7 +26,10 @@ pub enum AppEvent {
     CommitText,
     JumpToPeer(xtt_doc::ClientId),
     Rename(String),
-    ContextMenu { screen: xtt_doc::Point, client: xtt_doc::Point },
+    ContextMenu {
+        screen: xtt_doc::Point,
+        client: xtt_doc::Point,
+    },
     Resize,
     Theme,
 }
@@ -261,7 +264,10 @@ mod imp {
         }
         let Some(t) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return false };
         let tag = t.tag_name().to_ascii_lowercase();
-        tag == "input" || tag == "textarea" || tag == "select" || t.closest("[contenteditable]").ok().flatten().is_some()
+        tag == "input"
+            || tag == "textarea"
+            || tag == "select"
+            || t.closest("[contenteditable]").ok().flatten().is_some()
     }
 
     fn listen<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
@@ -304,7 +310,11 @@ mod imp {
             let opts = web_sys::AddEventListenerOptions::new();
             opts.set_capture(true);
             opts.set_passive(true);
-            win.add_event_listener_with_callback_and_add_event_listener_options("scroll", cb.as_ref().unchecked_ref(), &opts)?;
+            win.add_event_listener_with_callback_and_add_event_listener_options(
+                "scroll",
+                cb.as_ref().unchecked_ref(),
+                &opts,
+            )?;
             cb.forget();
         }
 
@@ -343,7 +353,9 @@ mod imp {
         }
         {
             let q = q.clone();
-            listen::<PointerEvent>(cv, "pointerleave", None, move |_| push(&q, AppEvent::Input(InputEvent::PointerLeave)))?;
+            listen::<PointerEvent>(cv, "pointerleave", None, move |_| {
+                push(&q, AppEvent::Input(InputEvent::PointerLeave))
+            })?;
         }
         {
             let (q, c, o) = (q.clone(), canvas.clone(), origin.clone());
@@ -434,7 +446,10 @@ mod imp {
                 if cut {
                     push(&app.borrow().queue, AppEvent::Command(Command::Delete));
                 }
-                dom::toast(&format!("{} {n} element{}", if cut { "Cut" } else { "Copied" }, if n == 1 { "" } else { "s" }), "success");
+                dom::toast(
+                    &format!("{} {n} element{}", if cut { "Cut" } else { "Copied" }, if n == 1 { "" } else { "s" }),
+                    "success",
+                );
             })?;
         }
         {
@@ -492,7 +507,10 @@ mod imp {
                 if e.key() != "Enter" && e.key() != " " {
                     return;
                 }
-                if let Some(av) = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|t| t.closest("[data-client-id]").ok().flatten())
+                if let Some(av) = e
+                    .target()
+                    .and_then(|t| t.dyn_into::<Element>().ok())
+                    .and_then(|t| t.closest("[data-client-id]").ok().flatten())
                     && let Some(id) = av.get_attribute("data-client-id").and_then(|s| s.parse().ok())
                 {
                     e.prevent_default();
@@ -629,7 +647,10 @@ mod imp {
                     ev = AppEvent::Input(merged);
                 }
                 if self.debug && !matches!(ev, AppEvent::Input(InputEvent::PointerMove(_))) {
-                    web_sys::console::log_1(&format!("xtt ev {ev:?} tool={:?} editing={}", self.tools.tool, self.tools.editing.is_some()).into());
+                    web_sys::console::log_1(
+                        &format!("xtt ev {ev:?} tool={:?} editing={}", self.tools.tool, self.tools.editing.is_some())
+                            .into(),
+                    );
                 }
                 self.on_event(ev);
             }
@@ -674,8 +695,17 @@ mod imp {
             let viewport = Some(self.camera.view_rect());
             let tool = self.tools.tool.name();
             let lp = &self.last_presence;
-            if lp.cursor != cursor || lp.viewport != viewport || lp.tool.as_deref() != Some(tool) || lp.selection != self.tools.selection {
-                let presence = Presence { cursor, selection: self.tools.selection.clone(), viewport, tool: Some(tool.to_string()) };
+            if lp.cursor != cursor
+                || lp.viewport != viewport
+                || lp.tool.as_deref() != Some(tool)
+                || lp.selection != self.tools.selection
+            {
+                let presence = Presence {
+                    cursor,
+                    selection: self.tools.selection.clone(),
+                    viewport,
+                    tool: Some(tool.to_string()),
+                };
                 self.net.set_presence(presence.clone());
                 self.last_presence = presence;
             }
@@ -727,7 +757,12 @@ mod imp {
             let theme = if self.dark { render::Theme::Dark } else { render::Theme::Light };
             self.overlay.theme = theme;
             let background = theme.background();
-            self.renderer.render(&Scene { camera: &self.camera, source: &self.store, overlay: &self.overlay, background });
+            self.renderer.render(&Scene {
+                camera: &self.camera,
+                source: &self.store,
+                overlay: &self.overlay,
+                background,
+            });
             if self.stats {
                 self.publish_stats();
             }

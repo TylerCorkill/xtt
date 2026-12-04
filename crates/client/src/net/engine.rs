@@ -236,9 +236,8 @@ impl SyncEngine {
             }
             CLOSE_VERSION_MISMATCH => {
                 self.stopped = true;
-                self.events.push(NetEvent::Error(
-                    "VersionMismatch: the server runs a newer version, reload the page".into(),
-                ));
+                self.events
+                    .push(NetEvent::Error("VersionMismatch: the server runs a newer version, reload the page".into()));
                 self.on_close(now);
             }
             CLOSE_FELL_BEHIND => {
@@ -351,9 +350,7 @@ impl SyncEngine {
             }
             // decode_server_msg unwraps these.
             ServerMsg::Compressed(_) => {}
-            ServerMsg::PeerRenamed { client_id, name } => {
-                self.events.push(NetEvent::PeerRenamed { client_id, name })
-            }
+            ServerMsg::PeerRenamed { client_id, name } => self.events.push(NetEvent::PeerRenamed { client_id, name }),
             ServerMsg::Error { code, message } => {
                 self.events.push(NetEvent::Error(format!("{code:?}: {message}")));
             }
@@ -394,10 +391,12 @@ impl SyncEngine {
             let bytes = frame::op(&op);
             let n = bytes.len();
             if n + overhead > self.cfg.max_batch_bytes {
-                self.events.push(NetEvent::Error(format!("dropping op for {:?}: {n} bytes exceeds frame limit", op.id())));
+                self.events
+                    .push(NetEvent::Error(format!("dropping op for {:?}: {n} bytes exceeds frame limit", op.id())));
                 continue;
             }
-            if !cur.0.is_empty() && (cur.0.len() >= self.cfg.max_batch_ops || cur_bytes + n > self.cfg.max_batch_bytes) {
+            if !cur.0.is_empty() && (cur.0.len() >= self.cfg.max_batch_ops || cur_bytes + n > self.cfg.max_batch_bytes)
+            {
                 batches.push(std::mem::take(&mut cur));
                 cur_bytes = overhead;
             }
@@ -544,12 +543,15 @@ mod tests {
         srv(&mut e, ServerMsg::PeerPresenceBatch(vec![(3, at(1.0)), (7, at(2.0)), (9, at(3.0))]), 1.0);
         let ev = e.take_events();
         assert_eq!(ev.len(), 2);
-        assert!(matches!(&ev[0], NetEvent::PeerPresence { client_id: 3, presence } if presence.cursor == Some([1.0, 0.0])));
+        assert!(
+            matches!(&ev[0], NetEvent::PeerPresence { client_id: 3, presence } if presence.cursor == Some([1.0, 0.0]))
+        );
         assert!(matches!(&ev[1], NetEvent::PeerPresence { client_id: 9, .. }));
 
         // A large frame arrives compressed and is unwrapped before handling.
         let ops = some_ops(200);
-        let frame = xtt_protocol::encode_server_msg(&ServerMsg::RemoteOps { from: 3, seq: 5, ops: ops.clone() }).unwrap();
+        let frame =
+            xtt_protocol::encode_server_msg(&ServerMsg::RemoteOps { from: 3, seq: 5, ops: ops.clone() }).unwrap();
         assert!(matches!(decode::<ServerMsg>(&frame).unwrap(), ServerMsg::Compressed(_)));
         e.on_message(&frame, 2.0);
         assert!(matches!(&e.take_events()[..], [NetEvent::RemoteOps(got)] if *got == ops));
@@ -674,11 +676,7 @@ mod tests {
             assert_eq!(e.tick(0.0), Some(Action::Connect));
             e.on_connecting(0.0);
             e.on_open(0.0);
-            srv(
-                &mut e,
-                ServerMsg::Error { code: xtt_protocol::ErrorCode::Forbidden, message: "no".into() },
-                1.0,
-            );
+            srv(&mut e, ServerMsg::Error { code: xtt_protocol::ErrorCode::Forbidden, message: "no".into() }, 1.0);
             e.on_close_code(2.0, code);
             assert!(e.is_stopped());
             assert_eq!(e.denied(), Some(want));
@@ -781,7 +779,10 @@ mod tests {
         assert!(matches!(&sent(&mut e)[..], [ClientMsg::Hello { last_seq: None, .. }]));
         srv(&mut e, welcome(9, Sync::Snapshot(vec![])), 6.0);
         let ev = e.take_events();
-        assert!(matches!(&ev[..], [NetEvent::Disconnected, NetEvent::Connected { .. }, NetEvent::Snapshot(_), NetEvent::RemoteOps(o)] if o.len() == 1), "batch 2 re-applied over snapshot");
+        assert!(
+            matches!(&ev[..], [NetEvent::Disconnected, NetEvent::Connected { .. }, NetEvent::Snapshot(_), NetEvent::RemoteOps(o)] if o.len() == 1),
+            "batch 2 re-applied over snapshot"
+        );
         sent(&mut e);
         e.rename("Bob");
         assert!(matches!(&sent(&mut e)[..], [ClientMsg::Rename(n)] if n == "Bob"));

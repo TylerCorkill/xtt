@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use xtt_doc::*;
-use xtt_protocol::{ClientMsg, Presence, ServerMsg, Sync, PROTOCOL_VERSION};
+use xtt_protocol::{ClientMsg, PROTOCOL_VERSION, Presence, ServerMsg, Sync};
 
 pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -61,9 +61,7 @@ pub fn server_bin() -> PathBuf {
             .status()
             .expect("cargo build -p xtt-server");
         assert!(status.success(), "building xtt-server failed");
-        let target = std::env::var("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| root.join("target"));
+        let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| root.join("target"));
         target.join(if RELEASE { "release" } else { "debug" }).join("xtt-server")
     })
     .clone()
@@ -159,13 +157,8 @@ pub async fn http_get(addr: SocketAddr, path: &str) -> std::io::Result<(u16, Str
     )
     .await?;
     let mut buf = Vec::new();
-    tokio::time::timeout(STEP, s.read_to_end(&mut buf))
-        .await
-        .map_err(|_| std::io::Error::other("http timeout"))??;
-    let split = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| std::io::Error::other("no header end"))?;
+    tokio::time::timeout(STEP, s.read_to_end(&mut buf)).await.map_err(|_| std::io::Error::other("http timeout"))??;
+    let split = buf.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| std::io::Error::other("no header end"))?;
     let head = String::from_utf8_lossy(&buf[..split]).to_string();
     let mut body = buf[split + 4..].to_vec();
     let status: u16 = head
@@ -213,9 +206,9 @@ pub fn parse_export(ctype: &str, body: &[u8]) -> Result<Vec<Element>, String> {
         let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("json: {e}"))?;
         let arr = match v {
             serde_json::Value::Array(_) => v,
-            serde_json::Value::Object(mut m) => m
-                .remove("elements")
-                .ok_or("export JSON object has no `elements` key")?,
+            serde_json::Value::Object(mut m) => {
+                m.remove("elements").ok_or("export JSON object has no `elements` key")?
+            }
             _ => return Err("export JSON is neither array nor object".into()),
         };
         // The export omits per-field stamps; fill an empty map so it parses as `Element`.
@@ -241,9 +234,7 @@ pub fn parse_export(ctype: &str, body: &[u8]) -> Result<Vec<Element>, String> {
 
 /// Server export: live (non-deleted) elements only, stamps omitted (see server http.rs).
 pub async fn export(addr: SocketAddr, board: &str) -> Snapshot {
-    let (status, ctype, body) = http_get(addr, &format!("/api/boards/{board}/export"))
-        .await
-        .expect("export request");
+    let (status, ctype, body) = http_get(addr, &format!("/api/boards/{board}/export")).await.expect("export request");
     assert_eq!(status, 200, "export status; body: {}", String::from_utf8_lossy(&body));
     let els = parse_export(&ctype, &body).unwrap_or_else(|e| {
         panic!("cannot parse export ({ctype}): {e}\n{}", String::from_utf8_lossy(&body[..body.len().min(400)]))
@@ -300,7 +291,9 @@ pub fn encode(msg: &ClientMsg) -> Message {
 
 pub fn decode(m: &Message) -> Option<ServerMsg> {
     match m {
-        Message::Binary(b) => Some(xtt_protocol::decode_server_msg(b).unwrap_or_else(|e| panic!("undecodable server frame: {e}"))),
+        Message::Binary(b) => {
+            Some(xtt_protocol::decode_server_msg(b).unwrap_or_else(|e| panic!("undecodable server frame: {e}")))
+        }
         _ => None,
     }
 }
@@ -314,13 +307,7 @@ pub async fn raw_connect(url: &str) -> Ws {
 }
 
 pub fn hello(board: &str, client_id: ClientId, name: &str, last_seq: Option<u64>) -> ClientMsg {
-    ClientMsg::Hello {
-        version: PROTOCOL_VERSION,
-        board_id: board.into(),
-        client_id,
-        name: name.into(),
-        last_seq,
-    }
+    ClientMsg::Hello { version: PROTOCOL_VERSION, board_id: board.into(), client_id, name: name.into(), last_seq }
 }
 
 /// What happened to a raw socket after we provoked it.
@@ -521,10 +508,7 @@ impl Client {
             id,
             kind,
             stamp,
-            fields: vec![
-                Field::Transform(Transform { x, y, w: 100.0, h: 60.0, rotation: 0.0 }),
-                Field::Z(z),
-            ],
+            fields: vec![Field::Transform(Transform { x, y, w: 100.0, h: 60.0, rotation: 0.0 }), Field::Z(z)],
         };
         (id, op)
     }
@@ -650,7 +634,15 @@ impl Client {
 
     /// Drop the socket (pending batches are kept, like a real client going offline).
     pub fn disconnect(self) -> Offline {
-        Offline { id: self.id, board: self.board, doc: self.doc, seq: self.seq, pending: self.pending, next_batch: self.next_batch, url: self.url }
+        Offline {
+            id: self.id,
+            board: self.board,
+            doc: self.doc,
+            seq: self.seq,
+            pending: self.pending,
+            next_batch: self.next_batch,
+            url: self.url,
+        }
     }
 }
 
@@ -677,7 +669,8 @@ impl Offline {
 
     /// Reconnect with Hello{last_seq}, keep the doc and pending queue, then resend pending.
     pub async fn reconnect(self) -> Client {
-        let c = Client::open(self.url, &self.board, self.id, Some(self.seq), self.doc, self.pending, self.next_batch).await;
+        let c =
+            Client::open(self.url, &self.board, self.id, Some(self.seq), self.doc, self.pending, self.next_batch).await;
         c.resend_pending();
         c
     }
@@ -776,8 +769,12 @@ pub fn random_batch(c: &mut Client, rng: &mut Rng) -> Vec<Op> {
             6 => Field::Opacity(rng.f(0.1, 1.0)),
             7 => Field::Deleted(rng.below(3) == 0),
             8 => Field::Z(xtt_doc::zindex::between(c.doc.top_z(), None)),
-            9 => Field::StrokeStyle([StrokeStyle::Solid, StrokeStyle::Dashed, StrokeStyle::Dotted][rng.below(3) as usize]),
-            _ => Field::Arrowheads([Arrowheads::NONE, Arrowheads::START, Arrowheads::END, Arrowheads::BOTH][rng.below(4) as usize]),
+            9 => Field::StrokeStyle(
+                [StrokeStyle::Solid, StrokeStyle::Dashed, StrokeStyle::Dotted][rng.below(3) as usize],
+            ),
+            _ => Field::Arrowheads(
+                [Arrowheads::NONE, Arrowheads::START, Arrowheads::END, Arrowheads::BOTH][rng.below(4) as usize],
+            ),
         };
         ops.push(c.set(id, field));
     }

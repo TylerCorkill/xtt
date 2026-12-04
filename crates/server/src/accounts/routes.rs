@@ -79,13 +79,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(e) = session::revoke(&state, &headers).await {
         return internal(e);
     }
-    (
-        StatusCode::NO_CONTENT,
-        [(
-            header::SET_COOKIE,
-            session::clear_cookie(state.config().secure_cookies()),
-        )],
-    )
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, session::clear_cookie(state.config().secure_cookies()))])
         .into_response()
 }
 
@@ -99,40 +93,22 @@ const MAX_NAME_CHARS: usize = 64;
 /// `POST /auth/dev {name}` (only with `XTT_DEV_LOGIN`): sign in as `name`, creating the
 /// user on first use unless account creation is disabled. 204 when signed in; 200
 /// `{mfa_required: true}` when the user has TOTP on and the session waits on `/auth/2fa`.
-async fn dev_login(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<DevLogin>,
-) -> Response {
+async fn dev_login(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<DevLogin>) -> Response {
     let name = body.name.trim();
-    if name.is_empty()
-        || name.chars().count() > MAX_NAME_CHARS
-        || name.chars().any(char::is_control)
-    {
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
         return (StatusCode::BAD_REQUEST, "invalid name").into_response();
     }
     let pool = state.store().pool();
-    let user_id = match db::sign_in_identity(
-        pool,
-        "dev",
-        name,
-        name,
-        None,
-        state.config().allow_signup,
-        session::now_secs(),
-    )
-    .await
-    {
-        Ok(SignIn::Existing(id) | SignIn::Created(id)) => id,
-        Ok(SignIn::SignupClosed) => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({ "error": "signup_disabled" })),
-            )
-                .into_response();
-        }
-        Err(e) => return internal(e),
-    };
+    let user_id =
+        match db::sign_in_identity(pool, "dev", name, name, None, state.config().allow_signup, session::now_secs())
+            .await
+        {
+            Ok(SignIn::Existing(id) | SignIn::Created(id)) => id,
+            Ok(SignIn::SignupClosed) => {
+                return (StatusCode::FORBIDDEN, Json(json!({ "error": "signup_disabled" }))).into_response();
+            }
+            Err(e) => return internal(e),
+        };
     // Replace any session this browser already had.
     if let Err(e) = session::revoke(&state, &headers).await {
         return internal(e);
@@ -146,11 +122,7 @@ async fn dev_login(
         Err(e) => return internal(e),
     };
     if mfa {
-        (
-            [(header::SET_COOKIE, cookie)],
-            Json(json!({ "mfa_required": true })),
-        )
-            .into_response()
+        ([(header::SET_COOKIE, cookie)], Json(json!({ "mfa_required": true }))).into_response()
     } else {
         (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
     }

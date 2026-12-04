@@ -22,11 +22,7 @@ fn web_dir() -> tempfile::TempDir {
     std::fs::write(p.join("index.html.gz"), "GZ-INDEX").unwrap();
     std::fs::write(p.join("style.css"), "body{}").unwrap();
     for page in ["login", "account", "boards", "invite"] {
-        std::fs::write(
-            p.join(format!("{page}.html")),
-            format!("<html>{page}</html>"),
-        )
-        .unwrap();
+        std::fs::write(p.join(format!("{page}.html")), format!("<html>{page}</html>")).unwrap();
     }
     std::fs::write(p.join("login.html.br"), "BR-LOGIN").unwrap();
     std::fs::write(asset(WASM), "\0asm").unwrap();
@@ -46,18 +42,13 @@ struct Resp {
 
 impl Resp {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 }
 
 async fn get(srv: &TestServer, path: &str, accept_encoding: Option<&str>) -> Resp {
     let mut s = TcpStream::connect(srv.addr).await.unwrap();
-    let ae = accept_encoding
-        .map(|v| format!("Accept-Encoding: {v}\r\n"))
-        .unwrap_or_default();
+    let ae = accept_encoding.map(|v| format!("Accept-Encoding: {v}\r\n")).unwrap_or_default();
     let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{ae}Connection: close\r\n\r\n");
     s.write_all(req.as_bytes()).await.unwrap();
     let mut buf = Vec::new();
@@ -66,23 +57,12 @@ async fn get(srv: &TestServer, path: &str, accept_encoding: Option<&str>) -> Res
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
     let mut lines = head.lines();
     let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
-    let headers = lines
-        .filter_map(|l| l.split_once(": "))
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    Resp {
-        status,
-        headers,
-        body: body.to_string(),
-    }
+    let headers = lines.filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    Resp { status, headers, body: body.to_string() }
 }
 
 async fn start(web: &std::path::Path, db: &std::path::Path) -> TestServer {
-    TestServer::start_with(xtt_server::Config {
-        web_dir: web.to_path_buf(),
-        ..test_config(db)
-    })
-    .await
+    TestServer::start_with(xtt_server::Config { web_dir: web.to_path_buf(), ..test_config(db) }).await
 }
 
 #[tokio::test]
@@ -148,14 +128,7 @@ async fn hashed_assets_are_immutable_everything_else_revalidates() {
         assert_eq!((r.status, r.header("cache-control")), (200, immutable), "{path}");
     }
 
-    for path in [
-        "/",
-        "/b/board1",
-        "/index.html",
-        "/style.css",
-        "/unknown/route",
-        "/_astro/notes.txt",
-    ] {
+    for path in ["/", "/b/board1", "/index.html", "/style.css", "/unknown/route", "/_astro/notes.txt"] {
         let r = get(&srv, path, None).await;
         assert_eq!(r.status, 200, "{path}");
         assert_eq!(r.header("cache-control"), Some("no-cache"), "{path}");

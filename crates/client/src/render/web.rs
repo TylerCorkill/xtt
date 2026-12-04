@@ -75,7 +75,11 @@ impl WebRenderer {
             wgpu::Backend::Gl => "webgl2",
             _ => "other",
         };
-        let base = if backend == "webgl2" { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::downlevel_defaults() };
+        let base = if backend == "webgl2" {
+            wgpu::Limits::downlevel_webgl2_defaults()
+        } else {
+            wgpu::Limits::downlevel_defaults()
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("xtt"),

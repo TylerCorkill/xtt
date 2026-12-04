@@ -51,10 +51,7 @@ const MAX_QUERY_CHARS: usize = 100;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/boards", get(list_boards))
-        .route(
-            "/api/boards/{id}",
-            get(board_info).patch(set_visibility).delete(delete_board),
-        )
+        .route("/api/boards/{id}", get(board_info).patch(set_visibility).delete(delete_board))
         .route("/api/boards/{id}/thumbnail", get(thumbnail))
         .route("/api/boards/{id}/members", get(list_members))
         .route("/api/boards/{id}/members/{user}", delete(remove_member))
@@ -225,11 +222,7 @@ async fn list_boards(
 /// `GET /api/boards/{id}` → `{id, owned, role, title, visibility, owner}`. `role` is
 /// `owner|member|none`; an unowned board is `{owned: false, title: null, visibility:
 /// "public", owner: null}`. A private board answers only its owner and members (401/403 like a join).
-async fn board_info(
-    Path(id): Path<String>,
-    State(state): State<AppState>,
-    MaybeUser(session): MaybeUser,
-) -> Response {
+async fn board_info(Path(id): Path<String>, State(state): State<AppState>, MaybeUser(session): MaybeUser) -> Response {
     if !valid_board_id(&id) {
         return error(StatusCode::BAD_REQUEST, "invalid_board_id");
     }
@@ -272,17 +265,11 @@ async fn board_info(
 }
 
 async fn display_name(state: &AppState, user: UserId) -> sqlx::Result<String> {
-    sqlx::query_scalar("SELECT display_name FROM users WHERE id = ?")
-        .bind(user)
-        .fetch_one(state.store().pool())
-        .await
+    sqlx::query_scalar("SELECT display_name FROM users WHERE id = ?").bind(user).fetch_one(state.store().pool()).await
 }
 
 async fn board_title(state: &AppState, id: &str) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar("SELECT title FROM boards WHERE board_id = ?")
-        .bind(id)
-        .fetch_one(state.store().pool())
-        .await
+    sqlx::query_scalar("SELECT title FROM boards WHERE board_id = ?").bind(id).fetch_one(state.store().pool()).await
 }
 
 #[derive(Deserialize)]
@@ -330,11 +317,8 @@ async fn set_visibility(
     };
     let pool = state.store().pool();
     if let Some(t) = &title {
-        if let Err(e) = sqlx::query("UPDATE boards SET title = ? WHERE board_id = ?")
-            .bind(t)
-            .bind(&id)
-            .execute(pool)
-            .await
+        if let Err(e) =
+            sqlx::query("UPDATE boards SET title = ? WHERE board_id = ?").bind(t).bind(&id).execute(pool).await
         {
             return internal(e);
         }
@@ -462,9 +446,7 @@ async fn thumbnail(
 /// Draw `doc` on a blocking thread and store it (a no-op if the board lost its owner
 /// meanwhile). None if the drawing task failed.
 async fn draw(state: &AppState, id: &str, seq: u64, doc: xtt_doc::Document) -> Option<Option<String>> {
-    let svg = tokio::task::spawn_blocking(move || crate::thumbnail::render(doc.visible_sorted()))
-        .await
-        .ok()?;
+    let svg = tokio::task::spawn_blocking(move || crate::thumbnail::render(doc.visible_sorted())).await.ok()?;
     if let Err(e) = state.store().put_thumbnail(id, seq, svg.as_deref()).await {
         tracing::warn!(board_id = %id, error = %e, "thumbnail write failed");
     }
@@ -474,11 +456,7 @@ async fn draw(state: &AppState, id: &str, seq: u64, doc: xtt_doc::Document) -> O
 /// `DELETE /api/boards/{id}` (owner) → 204. Closes every live connection (4403) and
 /// deletes the board's ops, snapshots, members, invites and ownership; the id then loads
 /// as a new, empty, unowned board.
-async fn delete_board(
-    Path(id): Path<String>,
-    State(state): State<AppState>,
-    RequireUser(s): RequireUser,
-) -> Response {
+async fn delete_board(Path(id): Path<String>, State(state): State<AppState>, RequireUser(s): RequireUser) -> Response {
     if let Err(r) = owned(&state, &id, s.user.id).await {
         return r.into_response();
     }
@@ -506,11 +484,7 @@ async fn delete_board(
 
 /// `GET /api/boards/{id}/members` (owner) → `{owner: {id, display_name}, members: [{id,
 /// display_name, added_at}]}`, members oldest first.
-async fn list_members(
-    Path(id): Path<String>,
-    State(state): State<AppState>,
-    RequireUser(s): RequireUser,
-) -> Response {
+async fn list_members(Path(id): Path<String>, State(state): State<AppState>, RequireUser(s): RequireUser) -> Response {
     let acl = match owned(&state, &id, s.user.id).await {
         Ok(a) => a,
         Err(r) => return r.into_response(),
@@ -585,20 +559,13 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return None;
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
-        .collect()
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
 /// `GET /api/boards/{id}/invites` (owner) → `{invites: [{id, created_at, expires_at}]}`:
 /// the live (unexpired, unrevoked) links, newest first. The link itself is shown only
 /// once, when created.
-async fn list_invites(
-    Path(id): Path<String>,
-    State(state): State<AppState>,
-    RequireUser(s): RequireUser,
-) -> Response {
+async fn list_invites(Path(id): Path<String>, State(state): State<AppState>, RequireUser(s): RequireUser) -> Response {
     if let Err(r) = owned(&state, &id, s.user.id).await {
         return r.into_response();
     }
@@ -632,11 +599,7 @@ async fn list_invites(
 
 /// `POST /api/boards/{id}/invites` (owner) → 201 `{id, url: "/i/{token}", created_at,
 /// expires_at}`.
-async fn create_invite(
-    Path(id): Path<String>,
-    State(state): State<AppState>,
-    RequireUser(s): RequireUser,
-) -> Response {
+async fn create_invite(Path(id): Path<String>, State(state): State<AppState>, RequireUser(s): RequireUser) -> Response {
     if let Err(r) = owned(&state, &id, s.user.id).await {
         return r.into_response();
     }
@@ -659,10 +622,8 @@ async fn create_invite(
         return internal(e);
     }
     // Housekeeping: links that can never be redeemed again.
-    if let Err(e) = sqlx::query("DELETE FROM board_invites WHERE expires_at <= ? OR revoked != 0")
-        .bind(now)
-        .execute(pool)
-        .await
+    if let Err(e) =
+        sqlx::query("DELETE FROM board_invites WHERE expires_at <= ? OR revoked != 0").bind(now).execute(pool).await
     {
         tracing::warn!(error = %e, "invite cleanup failed");
     }

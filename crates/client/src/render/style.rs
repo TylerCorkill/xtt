@@ -193,4 +193,3 @@ mod tests {
         assert_eq!(color_to_hex(DEFAULT_FILL), "#9399a226");
     }
 }
-

@@ -38,8 +38,9 @@ impl Socket {
             }
         });
         let q = inbox.clone();
-        let on_close =
-            Closure::<dyn FnMut(CloseEvent)>::new(move |e: CloseEvent| q.borrow_mut().push_back(SockEvent::Closed(e.code())));
+        let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |e: CloseEvent| {
+            q.borrow_mut().push_back(SockEvent::Closed(e.code()))
+        });
         // An `error` is always followed by `close`; nothing to do but log.
         let on_error = Closure::<dyn FnMut(Event)>::new(move |_| {
             web_sys::console::warn_1(&"xtt: websocket error".into());

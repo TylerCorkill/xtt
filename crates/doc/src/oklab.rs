@@ -123,7 +123,13 @@ impl Color {
 
 /// Interpolate two colors in OKLab; alpha is interpolated linearly. `t` is clamped to 0–1.
 pub const fn mix(a: Color, b: Color, t: f64) -> Color {
-    let t = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t };
+    let t = if t < 0.0 {
+        0.0
+    } else if t > 1.0 {
+        1.0
+    } else {
+        t
+    };
     let alpha = a.0[3] as f64 + (b.0[3] as f64 - a.0[3] as f64) * t;
     a.to_oklab().lerp(b.to_oklab(), t).to_color(round_u8(alpha))
 }
@@ -164,7 +170,13 @@ pub const fn encode_u8(v: f64) -> u8 {
 }
 
 const fn round_u8(v: f64) -> u8 {
-    let v = if v < 0.0 { 0.0 } else if v > 255.0 { 255.0 } else { v };
+    let v = if v < 0.0 {
+        0.0
+    } else if v > 255.0 {
+        255.0
+    } else {
+        v
+    };
     (v + 0.5) as u8
 }
 
@@ -318,7 +330,10 @@ mod tests {
                 }
                 let want = y.atan2(x).to_degrees().rem_euclid(360.0);
                 let got = atan2_deg(y, x);
-                assert!(close(got, want, 1e-10) || close((got - want).abs(), 360.0, 1e-10), "atan2 {y} {x}: {got} vs {want}");
+                assert!(
+                    close(got, want, 1e-10) || close((got - want).abs(), 360.0, 1e-10),
+                    "atan2 {y} {x}: {got} vs {want}"
+                );
             }
         }
     }
@@ -362,7 +377,10 @@ mod tests {
         assert!(close(w.l, 1.0, 1e-4) && close(w.a, 0.0, 1e-4) && close(w.b, 0.0, 1e-4), "{w:?}");
         assert_eq!(Color([0, 0, 0, 255]).to_oklab().l, 0.0);
         let red = Color([255, 0, 0, 255]).to_oklab();
-        assert!(close(red.l, 0.627_955, 1e-4) && close(red.a, 0.224_863, 1e-4) && close(red.b, 0.125_846, 1e-4), "{red:?}");
+        assert!(
+            close(red.l, 0.627_955, 1e-4) && close(red.a, 0.224_863, 1e-4) && close(red.b, 0.125_846, 1e-4),
+            "{red:?}"
+        );
         // A token straight from the design system ramps (neutral-950 → #212326).
         assert_eq!(Color::from_oklch(0.255, 0.007, 262.0), Color([0x21, 0x23, 0x26, 255]));
         const AT_COMPILE_TIME: Color = Color::from_oklch(0.59, 0.205, 25.0);

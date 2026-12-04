@@ -9,9 +9,7 @@ impl Tools {
     pub(crate) fn select_down(&mut self, p: PointerInfo, ctx: &mut Ctx) {
         let zoom = ctx.camera.zoom;
         // Double-click → edit text / sticky, or new text on empty canvas.
-        let dbl = self
-            .last_click
-            .is_some_and(|(t, s)| p.time_ms - t <= DOUBLE_CLICK_MS && dist(s, p.screen) <= 6.0);
+        let dbl = self.last_click.is_some_and(|(t, s)| p.time_ms - t <= DOUBLE_CLICK_MS && dist(s, p.screen) <= 6.0);
         self.last_click = Some((p.time_ms, p.screen));
         let tol = HIT_TOLERANCE_PX / zoom;
         if dbl {
@@ -65,8 +63,7 @@ impl Tools {
             None => {
                 // Dragging from inside the current selection's frame moves it (lets you grab
                 // an unfilled shape by its interior once selected).
-                let inside_sel = !p.mods.shift
-                    && self.selection_frame(ctx.store).is_some_and(|f| f.contains(p.world));
+                let inside_sel = !p.mods.shift && self.selection_frame(ctx.store).is_some_and(|f| f.contains(p.world));
                 if !inside_sel {
                     let base = if p.mods.shift { self.selection.clone() } else { Vec::new() };
                     self.selection = base.clone();
@@ -113,11 +110,8 @@ impl Tools {
             State::Marquee { start, base, touching } => {
                 let r = rect_from_points(start, p.world);
                 // Fully-contained by default; alt = touching (DESIGN.md §3).
-                let found = if touching || p.mods.alt {
-                    ctx.store.query_intersecting(r)
-                } else {
-                    ctx.store.query_contained(r)
-                };
+                let found =
+                    if touching || p.mods.alt { ctx.store.query_intersecting(r) } else { ctx.store.query_contained(r) };
                 // Set membership, not `Vec::contains`: a big marquee selects thousands of
                 // elements and runs on every pointer move, so this must stay O(n).
                 let mut seen: std::collections::HashSet<ElementId> = base.iter().copied().collect();
@@ -165,10 +159,8 @@ impl Tools {
                 d.x = 0.0;
             }
         }
-        let writes: Vec<(ElementId, Transform)> = origins
-            .iter()
-            .map(|(id, t)| (*id, Transform { x: t.x + d.x, y: t.y + d.y, ..*t }))
-            .collect();
+        let writes: Vec<(ElementId, Transform)> =
+            origins.iter().map(|(id, t)| (*id, Transform { x: t.x + d.x, y: t.y + d.y, ..*t })).collect();
         for (id, t) in writes {
             self.editor.set(ctx.store, id, Field::Transform(t));
         }
@@ -304,8 +296,8 @@ pub fn resized(e: &Element, frame: &Frame, map: &ScaleMap) -> (Transform, Option
         let c = to_world(map.apply(rotate(to_local(center(&t)), -frame.rot)));
         let w = t.w * map.sx.abs();
         let h = t.h * map.sy.abs();
-        let pts = is_path_kind(e.kind)
-            .then(|| e.points.iter().map(|p| pt(p.x * map.sx.abs(), p.y * map.sy.abs())).collect());
+        let pts =
+            is_path_kind(e.kind).then(|| e.points.iter().map(|p| pt(p.x * map.sx.abs(), p.y * map.sy.abs())).collect());
         return (Transform { x: c.x - w / 2.0, y: c.y - h / 2.0, w, h, rotation: t.rotation }, pts);
     }
     // Aligned: the element's unrotated geometry, relative to the frame center, *is* local space

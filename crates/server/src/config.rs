@@ -192,9 +192,7 @@ impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         let mut c = Self::default();
         if let Ok(v) = std::env::var("XTT_ADDR") {
-            c.addr = v
-                .parse()
-                .map_err(|e| anyhow::anyhow!("XTT_ADDR={v}: {e}"))?;
+            c.addr = v.parse().map_err(|e| anyhow::anyhow!("XTT_ADDR={v}: {e}"))?;
         }
         if let Ok(v) = std::env::var("XTT_WEB_DIR") {
             c.web_dir = v.into();
@@ -223,18 +221,13 @@ impl Config {
         if let Ok(v) = std::env::var("XTT_PUBLIC_ORIGIN")
             && !v.trim().is_empty()
         {
-            c.public_origin = Some(
-                PublicOrigin::parse(&v).map_err(|e| anyhow::anyhow!("XTT_PUBLIC_ORIGIN={e}"))?,
-            );
+            c.public_origin = Some(PublicOrigin::parse(&v).map_err(|e| anyhow::anyhow!("XTT_PUBLIC_ORIGIN={e}"))?);
         }
         if let Some(v) = env_nonempty("XTT_SECRET_KEY") {
-            c.secret_key =
-                Some(parse_secret_key(&v).map_err(|e| anyhow::anyhow!("XTT_SECRET_KEY: {e}"))?);
+            c.secret_key = Some(parse_secret_key(&v).map_err(|e| anyhow::anyhow!("XTT_SECRET_KEY: {e}"))?);
         }
         if let Some(v) = env_nonempty("XTT_AUTH_BASE_URL") {
-            c.auth_base_url = Some(
-                PublicOrigin::parse(&v).map_err(|e| anyhow::anyhow!("XTT_AUTH_BASE_URL={e}"))?,
-            );
+            c.auth_base_url = Some(PublicOrigin::parse(&v).map_err(|e| anyhow::anyhow!("XTT_AUTH_BASE_URL={e}"))?);
         }
         if let Some(v) = env_bool("XTT_DEV_LOGIN")? {
             c.dev_login = v;
@@ -245,28 +238,18 @@ impl Config {
         if let Some(v) = env_bool("XTT_ALLOW_UNOWNED_BOARDS")? {
             c.allow_unowned_boards = v;
         }
-        if let Some([id, secret]) = env_group(["XTT_GITHUB_CLIENT_ID", "XTT_GITHUB_CLIENT_SECRET"])?
-        {
+        if let Some([id, secret]) = env_group(["XTT_GITHUB_CLIENT_ID", "XTT_GITHUB_CLIENT_SECRET"])? {
             c.github = Some(GithubConfig::new(id, secret));
         }
-        if let Some([id, secret]) = env_group(["XTT_GOOGLE_CLIENT_ID", "XTT_GOOGLE_CLIENT_SECRET"])?
-        {
+        if let Some([id, secret]) = env_group(["XTT_GOOGLE_CLIENT_ID", "XTT_GOOGLE_CLIENT_SECRET"])? {
             c.google = Some(OidcConfig::google(id, secret));
         }
-        if let Some([id, team_id, key_id, key_path]) = env_group([
-            "XTT_APPLE_CLIENT_ID",
-            "XTT_APPLE_TEAM_ID",
-            "XTT_APPLE_KEY_ID",
-            "XTT_APPLE_KEY_PATH",
-        ])? {
+        if let Some([id, team_id, key_id, key_path]) =
+            env_group(["XTT_APPLE_CLIENT_ID", "XTT_APPLE_TEAM_ID", "XTT_APPLE_KEY_ID", "XTT_APPLE_KEY_PATH"])?
+        {
             let key_pem = std::fs::read_to_string(&key_path)
                 .map_err(|e| anyhow::anyhow!("XTT_APPLE_KEY_PATH={key_path}: {e}"))?;
-            c.apple = Some(AppleConfig {
-                oidc: OidcConfig::apple(id),
-                team_id,
-                key_id,
-                key_pem: Secret(key_pem),
-            });
+            c.apple = Some(AppleConfig { oidc: OidcConfig::apple(id), team_id, key_id, key_pem: Secret(key_pem) });
         }
         c.validate()?;
         Ok(c)
@@ -274,12 +257,7 @@ impl Config {
 
     /// Refuse combinations that are unsafe to run with. `build_app` calls this too.
     pub fn validate(&self) -> anyhow::Result<()> {
-        if self.dev_login
-            && self
-                .public_origin
-                .as_ref()
-                .is_some_and(PublicOrigin::is_https)
-        {
+        if self.dev_login && self.public_origin.as_ref().is_some_and(PublicOrigin::is_https) {
             anyhow::bail!("XTT_DEV_LOGIN is refused when XTT_PUBLIC_ORIGIN is https");
         }
         let any_provider = self.github.is_some() || self.google.is_some() || self.apple.is_some();
@@ -287,17 +265,13 @@ impl Config {
             anyhow::bail!("XTT_SECRET_KEY is required when a sign-in method is enabled");
         }
         if any_provider && self.auth_base_url().is_none() {
-            anyhow::bail!(
-                "XTT_AUTH_BASE_URL (or XTT_PUBLIC_ORIGIN) is required when an SSO provider is enabled"
-            );
+            anyhow::bail!("XTT_AUTH_BASE_URL (or XTT_PUBLIC_ORIGIN) is required when an SSO provider is enabled");
         }
         if let Some(apple) = &self.apple {
             crate::accounts::providers::apple_signing_key(apple)
                 .map_err(|e| anyhow::anyhow!("XTT_APPLE_KEY_PATH: not an EC private key: {e}"))?;
             if !self.auth_base_url().is_some_and(PublicOrigin::is_https) {
-                tracing::warn!(
-                    "Sign in with Apple needs an https XTT_AUTH_BASE_URL on a real domain"
-                );
+                tracing::warn!("Sign in with Apple needs an https XTT_AUTH_BASE_URL on a real domain");
             }
         }
         Ok(())
@@ -328,9 +302,7 @@ impl Config {
 
     /// Session cookies get `Secure` when the site is served over https.
     pub fn secure_cookies(&self) -> bool {
-        self.public_origin
-            .as_ref()
-            .is_some_and(PublicOrigin::is_https)
+        self.public_origin.as_ref().is_some_and(PublicOrigin::is_https)
     }
 }
 
@@ -338,20 +310,13 @@ fn parse_secret_key(v: &str) -> Result<[u8; 32], String> {
     use base64::Engine;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE};
     let v = v.trim();
-    let bytes = STANDARD
-        .decode(v)
-        .or_else(|_| URL_SAFE.decode(v))
-        .map_err(|e| format!("not base64: {e}"))?;
-    bytes
-        .try_into()
-        .map_err(|b: Vec<u8>| format!("expected 32 bytes, got {}", b.len()))
+    let bytes = STANDARD.decode(v).or_else(|_| URL_SAFE.decode(v)).map_err(|e| format!("not base64: {e}"))?;
+    bytes.try_into().map_err(|b: Vec<u8>| format!("expected 32 bytes, got {}", b.len()))
 }
 
 fn env_num(key: &str) -> anyhow::Result<Option<u64>> {
     match std::env::var(key) {
-        Ok(v) => Ok(Some(
-            v.parse().map_err(|e| anyhow::anyhow!("{key}={v}: {e}"))?,
-        )),
+        Ok(v) => Ok(Some(v.parse().map_err(|e| anyhow::anyhow!("{key}={v}: {e}"))?)),
         Err(_) => Ok(None),
     }
 }
@@ -366,20 +331,12 @@ fn env_group<const N: usize>(keys: [&str; N]) -> anyhow::Result<Option<[String; 
     group(keys, keys.map(env_nonempty))
 }
 
-fn group<const N: usize>(
-    keys: [&str; N],
-    vals: [Option<String>; N],
-) -> anyhow::Result<Option<[String; N]>> {
+fn group<const N: usize>(keys: [&str; N], vals: [Option<String>; N]) -> anyhow::Result<Option<[String; N]>> {
     if vals.iter().all(Option::is_none) {
         return Ok(None);
     }
     if let Some(i) = vals.iter().position(Option::is_none) {
-        let set: Vec<&str> = keys
-            .iter()
-            .zip(&vals)
-            .filter(|(_, v)| v.is_some())
-            .map(|(k, _)| *k)
-            .collect();
+        let set: Vec<&str> = keys.iter().zip(&vals).filter(|(_, v)| v.is_some()).map(|(k, _)| *k).collect();
         anyhow::bail!("{} is required when {} is set", keys[i], set.join(", "));
     }
     Ok(Some(vals.map(Option::unwrap_or_default)))
@@ -404,19 +361,13 @@ mod tests {
     fn secret_key_must_be_32_base64_bytes() {
         let k = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
         assert_eq!(parse_secret_key(k).unwrap()[31], 31);
-        assert_eq!(
-            parse_secret_key("AAECAw==").unwrap_err(),
-            "expected 32 bytes, got 4"
-        );
+        assert_eq!(parse_secret_key("AAECAw==").unwrap_err(), "expected 32 bytes, got 4");
         assert!(parse_secret_key("not base64!").is_err());
     }
 
     #[test]
     fn dev_login_needs_a_key_and_no_https_origin() {
-        let mut c = Config {
-            dev_login: true,
-            ..Default::default()
-        };
+        let mut c = Config { dev_login: true, ..Default::default() };
         assert!(c.validate().is_err());
         c.secret_key = Some([0; 32]);
         assert!(c.validate().is_ok());
@@ -428,10 +379,7 @@ mod tests {
 
     #[test]
     fn providers_need_a_key_and_a_base_url() {
-        let mut c = Config {
-            google: Some(OidcConfig::google("id".into(), "secret".into())),
-            ..Default::default()
-        };
+        let mut c = Config { google: Some(OidcConfig::google("id".into(), "secret".into())), ..Default::default() };
         assert!(c.validate().is_err());
         c.secret_key = Some([0; 32]);
         assert!(c.validate().is_err());
@@ -447,10 +395,7 @@ mod tests {
     fn provider_vars_are_all_or_nothing() {
         let k = ["A", "B"];
         assert!(group(k, [None, None]).unwrap().is_none());
-        assert_eq!(
-            group(k, [Some("a".into()), Some("b".into())]).unwrap(),
-            Some(["a".to_string(), "b".to_string()])
-        );
+        assert_eq!(group(k, [Some("a".into()), Some("b".into())]).unwrap(), Some(["a".to_string(), "b".to_string()]));
         let e = group(k, [Some("a".into()), None]).unwrap_err().to_string();
         assert_eq!(e, "B is required when A is set");
     }
@@ -463,10 +408,8 @@ mod tests {
 
     #[test]
     fn auth_base_url_defaults_to_public_origin() {
-        let mut c = Config {
-            public_origin: Some(PublicOrigin::parse("https://xtt.me").unwrap()),
-            ..Default::default()
-        };
+        let mut c =
+            Config { public_origin: Some(PublicOrigin::parse("https://xtt.me").unwrap()), ..Default::default() };
         assert_eq!(c.auth_base_url().unwrap().origin(), "https://xtt.me");
         c.auth_base_url = Some(PublicOrigin::parse("https://auth.xtt.me").unwrap());
         assert_eq!(c.auth_base_url().unwrap().origin(), "https://auth.xtt.me");

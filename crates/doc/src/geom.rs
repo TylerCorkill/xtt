@@ -112,7 +112,10 @@ pub const LABEL_PADDING: f32 = 8.0;
 impl ElementKind {
     /// Shapes that can hold a text label (stored in the element's `text` field).
     pub fn has_label(self) -> bool {
-        matches!(self, ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Ellipse | ElementKind::Diamond)
+        matches!(
+            self,
+            ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Ellipse | ElementKind::Diamond
+        )
     }
 }
 
@@ -294,12 +297,8 @@ mod tests {
 
     #[test]
     fn polygon() {
-        let sq = [
-            Point { x: 0.0, y: 0.0 },
-            Point { x: 1.0, y: 0.0 },
-            Point { x: 1.0, y: 1.0 },
-            Point { x: 0.0, y: 1.0 },
-        ];
+        let sq =
+            [Point { x: 0.0, y: 0.0 }, Point { x: 1.0, y: 0.0 }, Point { x: 1.0, y: 1.0 }, Point { x: 0.0, y: 1.0 }];
         assert!(point_in_polygon(Point { x: 0.5, y: 0.5 }, &sq));
         assert!(!point_in_polygon(Point { x: 1.5, y: 0.5 }, &sq));
     }

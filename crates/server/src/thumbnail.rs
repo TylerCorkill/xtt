@@ -113,11 +113,7 @@ impl Fit {
             return None;
         }
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-        Some(Fit {
-            s,
-            dx: WIDTH / 2.0 - cx * s,
-            dy: HEIGHT / 2.0 - cy * s,
-        })
+        Some(Fit { s, dx: WIDTH / 2.0 - cx * s, dy: HEIGHT / 2.0 - cy * s })
     }
 
     /// A world length that is `px` thumbnail units long.
@@ -227,7 +223,10 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             write!(
                 out,
                 r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}""#,
-                n(x + w / 2.0), n(y + h / 2.0), n(w / 2.0), n(h / 2.0)
+                n(x + w / 2.0),
+                n(y + h / 2.0),
+                n(w / 2.0),
+                n(h / 2.0)
             )
             .unwrap();
             fill_attr(out, e.fill_color);
@@ -240,7 +239,14 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             write!(
                 out,
                 r#"<path d="M{} {}L{} {}L{} {}L{} {}Z""#,
-                n(cx), n(y), n(x + w), n(cy), n(cx), n(y + h), n(x), n(cy)
+                n(cx),
+                n(y),
+                n(x + w),
+                n(cy),
+                n(cx),
+                n(y + h),
+                n(x),
+                n(cy)
             )
             .unwrap();
             fill_attr(out, e.fill_color);
@@ -263,10 +269,8 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             out.push_str("\"/>");
             if e.kind == ElementKind::Arrow {
                 let sw = e.stroke_width.max(fit.world(MIN_STROKE));
-                let ends = [
-                    (e.arrowheads.start, pts[1], pts[0]),
-                    (e.arrowheads.end, pts[pts.len() - 2], pts[pts.len() - 1]),
-                ];
+                let ends =
+                    [(e.arrowheads.start, pts[1], pts[0]), (e.arrowheads.end, pts[pts.len() - 2], pts[pts.len() - 1])];
                 for (head, from, tip) in ends {
                     if head == Arrowhead::None {
                         continue;
@@ -286,13 +290,21 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
                 out,
                 r#"<g{}><rect x="{}" y="{}" width="{}" height="{}" rx="{}""#,
                 group_attrs(e),
-                n(x), n(y), n(w), n(h),
+                n(x),
+                n(y),
+                n(w),
+                n(h),
                 n(STICKY_RADIUS.min(w.min(h) * 0.25))
             )
             .unwrap();
             fill_attr(out, fill);
             out.push_str("/>");
-            let inner = (x + STICKY_PADDING, y + STICKY_PADDING, (w - 2.0 * STICKY_PADDING).max(0.0), (h - 2.0 * STICKY_PADDING).max(0.0));
+            let inner = (
+                x + STICKY_PADDING,
+                y + STICKY_PADDING,
+                (w - 2.0 * STICKY_PADDING).max(0.0),
+                (h - 2.0 * STICKY_PADDING).max(0.0),
+            );
             text(out, e, fit, inner, Ink::Sticky);
             out.push_str("</g>");
         }
@@ -385,9 +397,7 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
 /// One line, cut to [`MAX_LINE_CHARS`], with characters XML 1.0 can't carry removed.
 fn clean(line: &str) -> String {
     line.chars()
-        .filter(|&c| {
-            matches!(c, '\t' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
-        })
+        .filter(|&c| matches!(c, '\t' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'))
         .take(MAX_LINE_CHARS)
         .collect()
 }
@@ -480,7 +490,17 @@ mod tests {
         let svg = render(&els).unwrap();
         assert!(svg.starts_with("<svg"), "{svg}");
         assert!(svg.ends_with("</svg>"));
-        for needle in ["<rect", "<ellipse", "<path d=\"M", "fill=\"#ff0000\" fill-opacity=\"0.5\"", "fill=\"#ffe066\"", ">note<", ">world<", "class=\"i\"", "class=\"t\""] {
+        for needle in [
+            "<rect",
+            "<ellipse",
+            "<path d=\"M",
+            "fill=\"#ff0000\" fill-opacity=\"0.5\"",
+            "fill=\"#ffe066\"",
+            ">note<",
+            ">world<",
+            "class=\"i\"",
+            "class=\"t\"",
+        ] {
             assert!(svg.contains(needle), "missing {needle}: {svg}");
         }
         // Arrow: the line plus its head.

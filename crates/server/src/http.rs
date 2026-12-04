@@ -25,22 +25,11 @@ use tower_http::trace::TraceLayer;
 
 pub fn router(state: AppState) -> Router {
     let web_dir = state.config().web_dir.clone();
-    let index = ServeFile::new(web_dir.join("index.html"))
-        .precompressed_br()
-        .precompressed_gzip();
+    let index = ServeFile::new(web_dir.join("index.html")).precompressed_br().precompressed_gzip();
     // No index fallback under /_astro: a stale hashed URL must 404, never cache index.html.
-    let assets = ServeDir::new(web_dir.join(ASSETS_DIR))
-        .precompressed_br()
-        .precompressed_gzip();
-    let files = ServeDir::new(&web_dir)
-        .precompressed_br()
-        .precompressed_gzip()
-        .fallback(index.clone());
-    let page = |name: &str| {
-        ServeFile::new(web_dir.join(name))
-            .precompressed_br()
-            .precompressed_gzip()
-    };
+    let assets = ServeDir::new(web_dir.join(ASSETS_DIR)).precompressed_br().precompressed_gzip();
+    let files = ServeDir::new(&web_dir).precompressed_br().precompressed_gzip().fallback(index.clone());
+    let page = |name: &str| ServeFile::new(web_dir.join(name)).precompressed_br().precompressed_gzip();
     let statics = Router::new()
         .route_service("/b/{id}", index)
         // Invite landing page; it redeems the token with a POST (accounts/boards.rs).
@@ -59,10 +48,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/boards/{id}/export", get(export))
         .merge(crate::accounts::routes::router(state.config()))
         .merge(statics)
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            crate::host::enforce,
-        ))
+        .layer(middleware::from_fn_with_state(state.clone(), crate::host::enforce))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -93,10 +79,7 @@ pub const ASSET_HASH_LEN: usize = 8;
 /// base64url segment before the extension, so a file without one (put there by hand)
 /// still revalidates.
 pub fn is_hashed_asset(path: &str) -> bool {
-    let Some(file) = path
-        .strip_prefix(ASSETS_PATH)
-        .and_then(|p| p.strip_prefix('/'))
-    else {
+    let Some(file) = path.strip_prefix(ASSETS_PATH).and_then(|p| p.strip_prefix('/')) else {
         return false;
     };
     let Some((stem, ext)) = file.rsplit_once('.') else {
@@ -109,9 +92,7 @@ pub fn is_hashed_asset(path: &str) -> bool {
         && !name.is_empty()
         && !ext.is_empty()
         && hash.len() >= ASSET_HASH_LEN
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && hash.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// `GET /api/boards/{id}/export` → `{ board_id, seq, elements: [...] }` with live
@@ -119,11 +100,7 @@ pub fn is_hashed_asset(path: &str) -> bool {
 ///
 /// Same access rule as joining (never claims): the running actor's ACL, otherwise the DB's.
 /// Refused with 401/403 `{error: "sign_in_required" | "forbidden"}`.
-async fn export(
-    Path(id): Path<String>,
-    State(state): State<AppState>,
-    MaybeUser(session): MaybeUser,
-) -> Response {
+async fn export(Path(id): Path<String>, State(state): State<AppState>, MaybeUser(session): MaybeUser) -> Response {
     if !valid_board_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid board id").into_response();
     }
@@ -131,18 +108,9 @@ async fn export(
     let res = match from_actor(&state, &id, user).await {
         Some(r) => r,
         None => match board::load(state.store(), &id, 0, 0).await {
-            Ok(m) => acl::decide(
-                m.acl.as_ref(),
-                user,
-                m.seq,
-                true,
-                state.config().allow_unowned_boards,
-            )
+            Ok(m) => acl::decide(m.acl.as_ref(), user, m.seq, true, state.config().allow_unowned_boards)
                 .as_read()
-                .map(|()| ExportData {
-                    seq: m.seq,
-                    elements: m.doc.visible_sorted().into_iter().cloned().collect(),
-                }),
+                .map(|()| ExportData { seq: m.seq, elements: m.doc.visible_sorted().into_iter().cloned().collect() }),
             Err(e) => {
                 tracing::error!(board_id = %id, error = %e, "export load failed");
                 return (StatusCode::INTERNAL_SERVER_ERROR, "load failed").into_response();
@@ -170,8 +138,7 @@ async fn export(
             v
         })
         .collect();
-    Json(serde_json::json!({ "board_id": id, "seq": data.seq, "elements": elements }))
-        .into_response()
+    Json(serde_json::json!({ "board_id": id, "seq": data.seq, "elements": elements })).into_response()
 }
 
 async fn from_actor(state: &AppState, id: &str, user: Option<UserId>) -> Option<Result<ExportData, Denied>> {

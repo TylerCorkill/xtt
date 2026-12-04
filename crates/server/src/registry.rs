@@ -32,12 +32,7 @@ struct Boards {
 impl Registry {
     pub fn new(cfg: Arc<Config>, store: Store) -> Self {
         Self {
-            inner: Arc::new(Inner {
-                boards: Mutex::new(Boards::default()),
-                next_gen: AtomicU64::new(1),
-                cfg,
-                store,
-            }),
+            inner: Arc::new(Inner { boards: Mutex::new(Boards::default()), next_gen: AtomicU64::new(1), cfg, store }),
         }
     }
 
@@ -58,24 +53,14 @@ impl Registry {
         }
         let generation = self.inner.next_gen.fetch_add(1, Ordering::Relaxed);
         let id: Arc<str> = Arc::from(id);
-        let tx = board::spawn(
-            id.clone(),
-            generation,
-            self.inner.cfg.clone(),
-            self.inner.store.clone(),
-            self.clone(),
-        );
+        let tx = board::spawn(id.clone(), generation, self.inner.cfg.clone(), self.inner.store.clone(), self.clone());
         b.map.insert(id, (generation, tx.clone()));
         Some(tx)
     }
 
     /// Running actor for `id`, without spawning.
     pub fn get(&self, id: &str) -> Option<mpsc::Sender<BoardCmd>> {
-        self.lock()
-            .map
-            .get(id)
-            .map(|(_, tx)| tx.clone())
-            .filter(|tx| !tx.is_closed())
+        self.lock().map.get(id).map(|(_, tx)| tx.clone()).filter(|tx| !tx.is_closed())
     }
 
     /// Called by an actor when it exits; ignored if a newer actor already took the slot.

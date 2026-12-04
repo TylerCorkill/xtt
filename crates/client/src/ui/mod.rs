@@ -5,9 +5,9 @@
 //! * `dom`    — web-sys bindings: element lookup, diffed state reflection, text editor,
 //!   presence avatars, context menu, toasts (wasm only).
 
-pub mod format;
 #[cfg(target_arch = "wasm32")]
 pub mod dom;
+pub mod format;
 
 use crate::tools::Style;
 use xtt_doc::Element;

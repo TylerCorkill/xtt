@@ -31,15 +31,25 @@ pub use engine::{Action, EngineConfig, SyncEngine};
 #[derive(Clone, Debug)]
 pub enum NetEvent {
     /// Fired on every successful (re)connect (after the server's Welcome).
-    Connected { client_id: ClientId, color: [u8; 4], peers: Vec<Peer> },
+    Connected {
+        client_id: ClientId,
+        color: [u8; 4],
+        peers: Vec<Peer>,
+    },
     /// Replace local doc with this snapshot. A `RemoteOps` with our still-pending local
     /// ops follows immediately, so just apply events in order.
     Snapshot(Vec<Element>),
     RemoteOps(Vec<Op>),
     PeerJoined(Peer),
     PeerLeft(ClientId),
-    PeerPresence { client_id: ClientId, presence: Presence },
-    PeerRenamed { client_id: ClientId, name: String },
+    PeerPresence {
+        client_id: ClientId,
+        presence: Presence,
+    },
+    PeerRenamed {
+        client_id: ClientId,
+        name: String,
+    },
     /// Lost an established connection (reconnect is automatic). Peers should be cleared.
     Disconnected,
     /// The server refused access to the board (close 4401 / 4403). Terminal: no reconnect.

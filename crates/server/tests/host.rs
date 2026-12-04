@@ -25,9 +25,7 @@ async fn get_as(srv: &TestServer, host: &str, path: &str) -> (u16, Option<String
     s.read_to_end(&mut buf).await.unwrap();
     let text = String::from_utf8_lossy(&buf);
     let status = text.split(' ').nth(1).unwrap().parse().unwrap();
-    let location = text
-        .lines()
-        .find_map(|l| l.strip_prefix("location: ").map(str::to_string));
+    let location = text.lines().find_map(|l| l.strip_prefix("location: ").map(str::to_string));
     (status, location)
 }
 
@@ -49,21 +47,10 @@ async fn fly_dev_pages_redirect_and_app_endpoints_are_refused() {
     let (_d, db) = temp_db();
     let srv = start(&db).await;
 
-    assert_eq!(
-        get_as(&srv, "xtt.fly.dev", "/b/abc?x=1").await,
-        (301, Some("https://xtt.me/b/abc?x=1".into()))
-    );
-    assert_eq!(
-        get_as(&srv, "xtt.fly.dev", "/api/boards/abc/export")
-            .await
-            .0,
-        421
-    );
+    assert_eq!(get_as(&srv, "xtt.fly.dev", "/b/abc?x=1").await, (301, Some("https://xtt.me/b/abc?x=1".into())));
+    assert_eq!(get_as(&srv, "xtt.fly.dev", "/api/boards/abc/export").await.0, 421);
     assert_eq!(get_as(&srv, "xtt.fly.dev", "/healthz").await.0, 200);
-    assert_eq!(
-        ws_status(&srv, "xtt.fly.dev", Some("https://xtt.fly.dev")).await,
-        421
-    );
+    assert_eq!(ws_status(&srv, "xtt.fly.dev", Some("https://xtt.fly.dev")).await, 421);
 
     srv.stop().await;
 }
@@ -73,16 +60,10 @@ async fn canonical_host_works_and_ws_origin_is_checked() {
     let (_d, db) = temp_db();
     let srv = start(&db).await;
 
-    assert_eq!(
-        get_as(&srv, "xtt.me", "/api/boards/abc/export").await.0,
-        200
-    );
+    assert_eq!(get_as(&srv, "xtt.me", "/api/boards/abc/export").await.0, 200);
     assert_eq!(ws_status(&srv, "xtt.me", Some("https://xtt.me")).await, 101);
     assert_eq!(ws_status(&srv, "xtt.me", None).await, 101);
-    assert_eq!(
-        ws_status(&srv, "xtt.me", Some("https://evil.example")).await,
-        403
-    );
+    assert_eq!(ws_status(&srv, "xtt.me", Some("https://evil.example")).await, 403);
 
     srv.stop().await;
 }
@@ -92,16 +73,8 @@ async fn unset_public_origin_allows_any_host() {
     let (_d, db) = temp_db();
     let srv = TestServer::start(&db).await;
 
-    assert_eq!(
-        get_as(&srv, "xtt.fly.dev", "/api/boards/abc/export")
-            .await
-            .0,
-        200
-    );
-    assert_eq!(
-        ws_status(&srv, "xtt.fly.dev", Some("https://evil.example")).await,
-        101
-    );
+    assert_eq!(get_as(&srv, "xtt.fly.dev", "/api/boards/abc/export").await.0, 200);
+    assert_eq!(ws_status(&srv, "xtt.fly.dev", Some("https://evil.example")).await, 101);
 
     srv.stop().await;
 }

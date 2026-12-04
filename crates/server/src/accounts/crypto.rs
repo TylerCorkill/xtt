@@ -35,13 +35,7 @@ impl Sealer {
         getrandom::fill(&mut nonce).expect("OS random source unavailable");
         let ct = self
             .0
-            .encrypt(
-                &Nonce::from(nonce),
-                Payload {
-                    msg: plaintext,
-                    aad,
-                },
-            )
+            .encrypt(&Nonce::from(nonce), Payload { msg: plaintext, aad })
             .expect("AES-GCM encryption cannot fail for small inputs");
         let mut out = nonce.to_vec();
         out.extend_from_slice(&ct);

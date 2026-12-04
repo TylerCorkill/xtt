@@ -29,9 +29,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::Instrument;
 use xtt_doc::ClientId;
-use xtt_protocol::{
-    ClientMsg, ErrorCode, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerMsg, decode, encode_server_msg,
-};
+use xtt_protocol::{ClientMsg, ErrorCode, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerMsg, decode, encode_server_msg};
 
 pub const CLOSE_POLICY: u16 = 1008;
 pub const CLOSE_INTERNAL: u16 = 1011;
@@ -65,20 +63,14 @@ pub async fn upgrade(
     if !valid_board_id(&board_id) {
         return (StatusCode::BAD_REQUEST, "invalid board id").into_response();
     }
-    let account = session.map(|s| Account {
-        id: s.user.id,
-        name: s.user.display_name,
-    });
+    let account = session.map(|s| Account { id: s.user.id, name: s.user.display_name });
     ws.max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| run(socket, board_id, state, account))
 }
 
 async fn send_frame(socket: &mut WebSocket, msg: Message) -> bool {
-    matches!(
-        tokio::time::timeout(SEND_TIMEOUT, socket.send(msg)).await,
-        Ok(Ok(()))
-    )
+    matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(msg)).await, Ok(Ok(())))
 }
 
 async fn send(socket: &mut WebSocket, msg: &ServerMsg) -> bool {
@@ -89,25 +81,11 @@ async fn send(socket: &mut WebSocket, msg: &ServerMsg) -> bool {
 }
 
 async fn send_error(socket: &mut WebSocket, code: ErrorCode, message: impl Into<String>) -> bool {
-    send(
-        socket,
-        &ServerMsg::Error {
-            code,
-            message: message.into(),
-        },
-    )
-    .await
+    send(socket, &ServerMsg::Error { code, message: message.into() }).await
 }
 
 async fn close(socket: &mut WebSocket, code: u16, reason: &str) {
-    send_frame(
-        socket,
-        Message::Close(Some(CloseFrame {
-            code,
-            reason: reason.into(),
-        })),
-    )
-    .await;
+    send_frame(socket, Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
 }
 
 enum HelloErr {
@@ -143,20 +121,8 @@ async fn run(mut socket: WebSocket, board_id: String, state: AppState, account: 
         }
         Ok(Ok(m)) => m,
     };
-    let ClientMsg::Hello {
-        version,
-        board_id: hello_board,
-        client_id,
-        name,
-        last_seq,
-    } = hello
-    else {
-        send_error(
-            &mut socket,
-            ErrorCode::BadMessage,
-            "first frame must be Hello",
-        )
-        .await;
+    let ClientMsg::Hello { version, board_id: hello_board, client_id, name, last_seq } = hello else {
+        send_error(&mut socket, ErrorCode::BadMessage, "first frame must be Hello").await;
         close(&mut socket, CLOSE_POLICY, "expected Hello").await;
         return;
     };
@@ -172,22 +138,12 @@ async fn run(mut socket: WebSocket, board_id: String, state: AppState, account: 
         return;
     }
     if hello_board != board_id {
-        send_error(
-            &mut socket,
-            ErrorCode::BadMessage,
-            "Hello.board_id does not match URL",
-        )
-        .await;
+        send_error(&mut socket, ErrorCode::BadMessage, "Hello.board_id does not match URL").await;
         close(&mut socket, CLOSE_POLICY, "board id mismatch").await;
         return;
     }
     if client_id == 0 {
-        send_error(
-            &mut socket,
-            ErrorCode::BadMessage,
-            "client_id 0 is reserved",
-        )
-        .await;
+        send_error(&mut socket, ErrorCode::BadMessage, "client_id 0 is reserved").await;
         close(&mut socket, CLOSE_POLICY, "reserved client id").await;
         return;
     }
@@ -201,16 +157,8 @@ async fn run(mut socket: WebSocket, board_id: String, state: AppState, account: 
     let conn_id = state.next_conn_id();
     let user = account.map(|a| a.id);
     let span = tracing::info_span!("conn", board_id = %board_id, client_id, conn_id, user);
-    let conn = Conn {
-        state,
-        board_id,
-        client_id,
-        conn_id,
-        user,
-    };
-    conn.serve(socket, name, last_seq)
-        .instrument(span)
-        .await;
+    let conn = Conn { state, board_id, client_id, conn_id, user };
+    conn.serve(socket, name, last_seq).instrument(span).await;
 }
 
 struct Conn {
@@ -234,18 +182,10 @@ enum Flow {
 
 impl Conn {
     /// Join the board actor, retrying if it was mid-eviction.
-    async fn join(
-        &self,
-        name: &str,
-        last_seq: Option<u64>,
-    ) -> Result<(mpsc::Sender<BoardCmd>, PeerRx), JoinErr> {
+    async fn join(&self, name: &str, last_seq: Option<u64>) -> Result<(mpsc::Sender<BoardCmd>, PeerRx), JoinErr> {
         let cfg = self.state.config();
         for _ in 0..3 {
-            let board = self
-                .state
-                .registry()
-                .get_or_spawn(&self.board_id)
-                .ok_or(JoinErr::Unavailable)?;
+            let board = self.state.registry().get_or_spawn(&self.board_id).ok_or(JoinErr::Unavailable)?;
             let (tx, rx) = peer_channel(cfg.peer_queue_frames, cfg.peer_queue_bytes);
             let (reply, done) = oneshot::channel();
             let cmd = BoardCmd::Join {
@@ -299,11 +239,7 @@ impl Conn {
             // and stops.
             () = &mut reader => writer.await,
         }
-        let _ = board
-            .send(BoardCmd::Leave {
-                conn_id: self.conn_id,
-            })
-            .await;
+        let _ = board.send(BoardCmd::Leave { conn_id: self.conn_id }).await;
         tracing::debug!("connection closed");
     }
 
@@ -334,8 +270,7 @@ impl Conn {
             idle.as_mut().reset(Instant::now() + cfg.conn_idle_timeout);
             let flow = match msg {
                 Message::Binary(b) => {
-                    self.frame(&ctrl, board, &b, &mut ops_bucket, &mut presence_bucket, &mut last_notice)
-                        .await
+                    self.frame(&ctrl, board, &b, &mut ops_bucket, &mut presence_bucket, &mut last_notice).await
                 }
                 Message::Text(_) => {
                     reply_error(&ctrl, ErrorCode::BadMessage, "binary frames only").await;
@@ -371,10 +306,7 @@ impl Conn {
         if let ClientMsg::Presence(p) = msg {
             // Presence is lossy: over the limit or malformed → silently dropped.
             if presence_bucket.try_take() && presence_ok(&p) {
-                let _ = board.try_send(BoardCmd::Presence {
-                    conn_id: self.conn_id,
-                    presence: p,
-                });
+                let _ = board.try_send(BoardCmd::Presence { conn_id: self.conn_id, presence: p });
             }
             return Flow::Continue;
         }
@@ -409,29 +341,14 @@ impl Conn {
                     .await;
                     return Flow::Continue;
                 }
-                if board
-                    .send(BoardCmd::Ops {
-                        conn_id: self.conn_id,
-                        batch_id,
-                        ops,
-                    })
-                    .await
-                    .is_err()
-                {
+                if board.send(BoardCmd::Ops { conn_id: self.conn_id, batch_id, ops }).await.is_err() {
                     return Flow::Close(CLOSE_INTERNAL, "board gone");
                 }
                 Flow::Continue
             }
             ClientMsg::Rename(name) => {
                 let name = sanitize_name(&name);
-                if board
-                    .send(BoardCmd::Rename {
-                        conn_id: self.conn_id,
-                        name,
-                    })
-                    .await
-                    .is_err()
-                {
+                if board.send(BoardCmd::Rename { conn_id: self.conn_id, name }).await.is_err() {
                     return Flow::Close(CLOSE_INTERNAL, "board gone");
                 }
                 Flow::Continue
@@ -466,14 +383,7 @@ async fn reply(ctrl: &mpsc::Sender<Ctrl>, msg: &ServerMsg) {
 }
 
 async fn reply_error(ctrl: &mpsc::Sender<Ctrl>, code: ErrorCode, message: impl Into<String>) {
-    reply(
-        ctrl,
-        &ServerMsg::Error {
-            code,
-            message: message.into(),
-        },
-    )
-    .await;
+    reply(ctrl, &ServerMsg::Error { code, message: message.into() }).await;
 }
 
 type Sink = SplitSink<WebSocket, Message>;
@@ -503,10 +413,7 @@ async fn send_batch(sink: &mut Sink, first: Message, more: Option<&mut PeerRx>) 
 }
 
 async fn close_sink(sink: &mut Sink, code: u16, reason: &str) {
-    let frame = Message::Close(Some(CloseFrame {
-        code,
-        reason: reason.into(),
-    }));
+    let frame = Message::Close(Some(CloseFrame { code, reason: reason.into() }));
     send_batch(sink, frame, None).await;
 }
 

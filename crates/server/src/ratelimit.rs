@@ -15,12 +15,7 @@ pub struct TokenBucket {
 
 impl TokenBucket {
     pub fn new(rate_per_sec: f64, burst: f64) -> Self {
-        Self {
-            rate: rate_per_sec,
-            burst,
-            tokens: burst,
-            last: Instant::now(),
-        }
+        Self { rate: rate_per_sec, burst, tokens: burst, last: Instant::now() }
     }
 
     /// Take one token; false if the bucket is empty.
@@ -86,11 +81,7 @@ const PRUNE_ABOVE: usize = 4096;
 
 impl<K: Hash + Eq + Clone> KeyedLimiter<K> {
     pub fn new(rate_per_sec: f64, burst: f64) -> Self {
-        Self {
-            rate: rate_per_sec,
-            burst,
-            buckets: Mutex::new(HashMap::new()),
-        }
+        Self { rate: rate_per_sec, burst, buckets: Mutex::new(HashMap::new()) }
     }
 
     /// Record a failure for `key`; true when that exhausts its allowance. The key is then
@@ -100,9 +91,7 @@ impl<K: Hash + Eq + Clone> KeyedLimiter<K> {
         if map.len() >= PRUNE_ABOVE && !map.contains_key(key) {
             map.retain(|_, b| !b.is_full());
         }
-        let bucket = map
-            .entry(key.clone())
-            .or_insert_with(|| TokenBucket::new(self.rate, self.burst));
+        let bucket = map.entry(key.clone()).or_insert_with(|| TokenBucket::new(self.rate, self.burst));
         let exhausted = !bucket.try_take() || bucket.is_empty();
         if exhausted {
             map.remove(key);
@@ -112,10 +101,7 @@ impl<K: Hash + Eq + Clone> KeyedLimiter<K> {
 
     /// Forget `key`'s failures (after a success).
     pub fn clear(&self, key: &K) {
-        self.buckets
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
+        self.buckets.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
     }
 
     #[cfg(test)]

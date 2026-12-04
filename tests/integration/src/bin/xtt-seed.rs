@@ -2,7 +2,7 @@
 //! Usage: xtt-seed ws://127.0.0.1:8085/ws/<board> <board> [count=5000] [mixed|text]
 //! Layout: see `xtt_integration_tests::seed_board`.
 use xtt_doc::Document;
-use xtt_integration_tests::{seed_board, Client, SeedMix};
+use xtt_integration_tests::{Client, SeedMix, seed_board};
 
 #[tokio::main]
 async fn main() {

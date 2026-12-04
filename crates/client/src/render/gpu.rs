@@ -90,7 +90,12 @@ struct GrowBuffer {
 impl GrowBuffer {
     fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, cap: u64) -> Self {
         let usage = usage | wgpu::BufferUsages::COPY_DST;
-        let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: cap, usage, mapped_at_creation: false });
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: cap,
+            usage,
+            mapped_at_creation: false,
+        });
         Self { buf, cap, usage, label }
     }
     /// Make room for `len` bytes (power-of-two growth). Returns true when the buffer was
@@ -322,7 +327,15 @@ impl Gpu {
 
     /// Build what changed, upload it and encode one frame into `target` (size `w`×`h` physical
     /// px). `Target::Export` renders exactly and doesn't use (or keep) the cached content.
-    pub fn encode(&mut self, scene: &Scene, target: &wgpu::TextureView, w: u32, h: u32, dpr: f32, mode: Target) -> wgpu::CommandBuffer {
+    pub fn encode(
+        &mut self,
+        scene: &Scene,
+        target: &wgpu::TextureView,
+        w: u32,
+        h: u32,
+        dpr: f32,
+        mode: Target,
+    ) -> wgpu::CommandBuffer {
         let t0 = now_ms();
         let cam = scene.camera;
         let export = mode == Target::Export;
@@ -343,7 +356,15 @@ impl Gpu {
             let cull = if export { view } else { frame::overscan(view, OVERSCAN) };
             self.path_cache.begin_frame_with_budget(if export { u32::MAX } else { paths::REFINE_PER_FRAME });
             self.text.layout.begin_frame();
-            frame::build_content(scene, cull, bucket, &mut self.path_cache, &mut self.text.layout, &mut self.scratch, &mut self.content);
+            frame::build_content(
+                scene,
+                cull,
+                bucket,
+                &mut self.path_cache,
+                &mut self.text.layout,
+                &mut self.scratch,
+                &mut self.content,
+            );
             retessellated = self.path_cache.misses;
             self.state = ContentState {
                 key,
@@ -382,7 +403,11 @@ impl Gpu {
         if let Some(g) = &o.grid {
             self.shape_buf.write_at(&self.queue, bytes_of::<ShapeInstance>(grid_at as usize), bytemuck::bytes_of(g));
         }
-        self.shape_buf.write_at(&self.queue, bytes_of::<ShapeInstance>(ov_s0 as usize), bytemuck::cast_slice(&o.shapes));
+        self.shape_buf.write_at(
+            &self.queue,
+            bytes_of::<ShapeInstance>(ov_s0 as usize),
+            bytemuck::cast_slice(&o.shapes),
+        );
         self.vbuf.write_at(&self.queue, bytes_of::<PathVertex>(c_verts), bytemuck::cast_slice(&o.mesh.verts));
         self.overlay_indices.clear();
         self.overlay_indices.extend(o.mesh.indices.iter().map(|i| i + c_verts as u32));
@@ -423,7 +448,8 @@ impl Gpu {
 
         let bg = scene.background.0;
         let a = bg[3] as f64 / 255.0;
-        let clear = wgpu::Color { r: bg[0] as f64 / 255.0 * a, g: bg[1] as f64 / 255.0 * a, b: bg[2] as f64 / 255.0 * a, a };
+        let clear =
+            wgpu::Color { r: bg[0] as f64 / 255.0 * a, g: bg[1] as f64 / 255.0 * a, b: bg[2] as f64 / 255.0 * a, a };
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("xtt frame") });
         let mut draws = 0u32;
         {
@@ -560,8 +586,16 @@ impl Gpu {
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },
+            },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         self.queue.submit([cmd, enc.finish()]);

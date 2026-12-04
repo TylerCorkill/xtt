@@ -121,7 +121,8 @@ async fn reconnect_storm_converges_without_duplicates() {
     let mut all = vec![a, Client::join(&server, &board, 2).await];
     quiesce(&mut all).await;
     assert_converged(&server, &board, &all).await;
-    let ev: Vec<_> = all[0].events.iter().filter(|e| matches!(e, ServerMsg::Error { .. } | ServerMsg::Nack { .. })).collect();
+    let ev: Vec<_> =
+        all[0].events.iter().filter(|e| matches!(e, ServerMsg::Error { .. } | ServerMsg::Nack { .. })).collect();
     assert!(ev.is_empty(), "errors during reconnect storm: {ev:?}");
     for id in ids {
         assert!(all[1].doc.get(id).is_some(), "element lost in reconnect storm");

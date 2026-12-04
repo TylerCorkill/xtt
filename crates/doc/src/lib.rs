@@ -344,18 +344,9 @@ impl Element {
 pub enum Op {
     /// Create an element with initial fields (all stamped with `stamp`).
     /// Re-applying a Create for an existing id merges field-by-field.
-    Create {
-        id: ElementId,
-        kind: ElementKind,
-        stamp: Stamp,
-        fields: Vec<Field>,
-    },
+    Create { id: ElementId, kind: ElementKind, stamp: Stamp, fields: Vec<Field> },
     /// Set one field (LWW).
-    Set {
-        id: ElementId,
-        stamp: Stamp,
-        field: Field,
-    },
+    Set { id: ElementId, stamp: Stamp, field: Field },
 }
 
 impl Op {
@@ -405,7 +396,8 @@ impl Document {
 
     /// Elements plus a saved lamport clock (the clock is at least the highest stamp).
     pub fn from_parts(elements: Vec<Element>, clock: u64) -> Self {
-        let mut doc = Self { elements: ElementMap::with_capacity_and_hasher(elements.len(), Default::default()), clock };
+        let mut doc =
+            Self { elements: ElementMap::with_capacity_and_hasher(elements.len(), Default::default()), clock };
         doc.restore(elements);
         doc
     }
@@ -549,18 +541,12 @@ impl Document {
 
     /// Highest z among live elements, for placing new elements on top.
     pub fn top_z(&self) -> Option<&str> {
-        self.all()
-            .filter(|e| e.is_live())
-            .map(|e| e.z.as_str())
-            .max()
+        self.all().filter(|e| e.is_live()).map(|e| e.z.as_str()).max()
     }
 
     /// Lowest valid z among live elements.
     pub fn bottom_z(&self) -> Option<&str> {
-        self.all()
-            .filter(|e| e.is_live() && zindex::is_valid(&e.z))
-            .map(|e| e.z.as_str())
-            .min()
+        self.all().filter(|e| e.is_live() && zindex::is_valid(&e.z)).map(|e| e.z.as_str()).min()
     }
 
     pub fn len(&self) -> usize {
@@ -700,7 +686,8 @@ mod tests {
     #[test]
     fn arrowheads_are_lww() {
         let id = ElementId::new();
-        let create = Op::Create { id, kind: ElementKind::Arrow, stamp: Stamp { lamport: 1, client: 1 }, fields: vec![] };
+        let create =
+            Op::Create { id, kind: ElementKind::Arrow, stamp: Stamp { lamport: 1, client: 1 }, fields: vec![] };
         let a = Op::Set { id, stamp: Stamp { lamport: 2, client: 1 }, field: Field::Arrowheads(Arrowheads::BOTH) };
         let b = Op::Set { id, stamp: Stamp { lamport: 2, client: 2 }, field: Field::Arrowheads(Arrowheads::NONE) };
         let mut x = Document::new();
@@ -760,9 +747,13 @@ mod tests {
             let pick = |v: &Vec<ElementId>, n: u32| v.get(n as usize % v.len().max(1)).copied();
             let new_ops: Vec<Op> = match act % 9 {
                 0 | 1 => vec![ops::create(d, client, ElementKind::Rectangle, vec![Field::Opacity(a as f32 / 7.0)])],
-                2 => pick(&all, a).map(|id| vec![ops::set(d, client, id, Field::Text(format!("{b}")))]).unwrap_or_default(),
+                2 => pick(&all, a)
+                    .map(|id| vec![ops::set(d, client, id, Field::Text(format!("{b}")))])
+                    .unwrap_or_default(),
                 3 => pick(&all, a)
-                    .map(|id| vec![ops::set(d, client, id, Field::Transform(Transform { x: b as f32, ..Default::default() }))])
+                    .map(|id| {
+                        vec![ops::set(d, client, id, Field::Transform(Transform { x: b as f32, ..Default::default() }))]
+                    })
                     .unwrap_or_default(),
                 4 => pick(&live, a).map(|id| ops::delete(d, client, &[id])).unwrap_or_default(),
                 5 => pick(&all, a).map(|id| ops::restore(d, client, &[id])).unwrap_or_default(),
@@ -774,7 +765,9 @@ mod tests {
                         _ => ops::send_to_back(d, client, &[id]),
                     })
                     .unwrap_or_default(),
-                7 => pick(&live, a).map(|id| ops::duplicate(d, client, &[id], Point { x: 5.0, y: 5.0 }).1).unwrap_or_default(),
+                7 => pick(&live, a)
+                    .map(|id| ops::duplicate(d, client, &[id], Point { x: 5.0, y: 5.0 }).1)
+                    .unwrap_or_default(),
                 _ => {
                     // sync: pull everything emitted so far
                     for op in &log[seen[ci]..] {
@@ -803,7 +796,10 @@ mod tests {
     fn shuffled(ops: &[Op], keys: &[u32], dup_every: usize) -> Vec<Op> {
         let mut v: Vec<(u32, Op)> = Vec::new();
         for (i, op) in ops.iter().enumerate() {
-            v.push((keys.get(i % keys.len().max(1)).copied().unwrap_or(0) ^ (i as u32).wrapping_mul(2654435761), op.clone()));
+            v.push((
+                keys.get(i % keys.len().max(1)).copied().unwrap_or(0) ^ (i as u32).wrapping_mul(2654435761),
+                op.clone(),
+            ));
             if dup_every > 0 && i % dup_every == 0 {
                 v.push((keys.get((i + 1) % keys.len().max(1)).copied().unwrap_or(7), op.clone()));
             }
@@ -923,7 +919,12 @@ mod tests {
         let mut d = Document::new();
         let set = Op::Set { id, stamp: Stamp { lamport: 5, client: 2 }, field: Field::Text("hi".into()) };
         assert_eq!(d.apply(&set), Applied::UnknownElement(id));
-        let c = Op::Create { id, kind: ElementKind::Text, stamp: Stamp { lamport: 1, client: 1 }, fields: vec![Field::Text("x".into())] };
+        let c = Op::Create {
+            id,
+            kind: ElementKind::Text,
+            stamp: Stamp { lamport: 1, client: 1 },
+            fields: vec![Field::Text("x".into())],
+        };
         assert_eq!(d.apply(&c), Applied::Changed(id));
         assert_eq!(d.get(id).unwrap().text, "hi");
     }

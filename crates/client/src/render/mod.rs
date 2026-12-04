@@ -12,23 +12,23 @@
 //!   web.rs    — canvas surface, `create()`, resize/DPR, surface-loss recovery (wasm only)
 //!   demo.rs   — `render_demo()` debug entry point (wasm only)
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod bench;
+#[cfg(target_arch = "wasm32")]
+mod demo;
 pub mod frame;
 pub mod gpu;
 pub mod paths;
 pub mod style;
 pub mod text;
 pub mod tokens;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod bench;
-#[cfg(target_arch = "wasm32")]
-mod demo;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 use crate::camera::Camera;
-pub use style::Theme;
 use std::future::Future;
 use std::pin::Pin;
+pub use style::Theme;
 use xtt_doc::{Color, Element, ElementId, Point};
 use xtt_protocol::Rect;
 
@@ -269,11 +269,10 @@ pub struct Headless {
 impl Headless {
     pub async fn new(w: u32, h: u32) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions::default())
-            .await
-            .map_err(|e| e.to_string())?;
-        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor::default()).await.map_err(|e| e.to_string())?;
+        let adapter =
+            instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.map_err(|e| e.to_string())?;
+        let (device, queue) =
+            adapter.request_device(&wgpu::DeviceDescriptor::default()).await.map_err(|e| e.to_string())?;
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let samples = if adapter.get_texture_format_features(format).flags.sample_count_supported(4) { 4 } else { 1 };
         let gpu = gpu::Gpu::new(device, queue, format, samples);
@@ -320,8 +319,11 @@ mod tests {
     #[test]
     fn shaders_validate() {
         use wgpu::naga;
-        for (name, src) in [("shape.wgsl", include_str!("shaders/shape.wgsl")), ("path.wgsl", include_str!("shaders/path.wgsl"))] {
-            let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        for (name, src) in
+            [("shape.wgsl", include_str!("shaders/shape.wgsl")), ("path.wgsl", include_str!("shaders/path.wgsl"))]
+        {
+            let module =
+                naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -341,13 +343,20 @@ mod tests {
 
     #[test]
     fn stats_json_parses() {
-        let s = RenderStats { build_ms: 1.5, frames: 3, total_retessellated: 7, total_reshaped_text: 2, ..Default::default() };
+        let s = RenderStats {
+            build_ms: 1.5,
+            frames: 3,
+            total_retessellated: 7,
+            total_reshaped_text: 2,
+            ..Default::default()
+        };
         let plain: serde_json::Value = serde_json::from_str(&s.to_json("webgpu", 12.0, "")).unwrap();
         assert_eq!(plain["backend"], "webgpu");
         assert_eq!(plain["frames"], 3);
         assert_eq!(plain["total_retess"], 7);
         let extra: serde_json::Value =
-            serde_json::from_str(&s.to_json("webgl2", 0.0, "\"camera\":{\"x\":1,\"y\":2,\"zoom\":0.5},\"selected\":4")).unwrap();
+            serde_json::from_str(&s.to_json("webgl2", 0.0, "\"camera\":{\"x\":1,\"y\":2,\"zoom\":0.5},\"selected\":4"))
+                .unwrap();
         assert_eq!(extra["camera"]["zoom"], 0.5);
         assert_eq!(extra["selected"], 4);
         assert_eq!(extra["total_reshaped"], 2);

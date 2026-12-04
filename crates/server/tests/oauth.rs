@@ -71,12 +71,7 @@ async fn mock_token(
     State(m): State<Mock>,
     Form(f): Form<HashMap<String, String>>,
 ) -> (axum::http::StatusCode, Json<Value>) {
-    let bad = |e: &str| {
-        (
-            axum::http::StatusCode::BAD_REQUEST,
-            Json(json!({ "error": e })),
-        )
-    };
+    let bad = |e: &str| (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
     let mut m = m.lock().unwrap();
     m.token_calls += 1;
     let client_ok = match f.get("client_id").map(String::as_str) {
@@ -95,10 +90,7 @@ async fn mock_token(
     if URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) != g.challenge {
         return bad("invalid_grant");
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let mut claims = json!({
         "iss": m.issuer, "aud": aud, "sub": g.sub, "nonce": g.nonce,
         "iat": now, "exp": now + 300,
@@ -109,11 +101,7 @@ async fn mock_token(
     if let Some(e) = g.email {
         claims["email"] = json!(e);
         // Apple sends this as a string.
-        claims["email_verified"] = if aud == APPLE_CLIENT_ID {
-            json!("true")
-        } else {
-            json!(true)
-        };
+        claims["email_verified"] = if aud == APPLE_CLIENT_ID { json!("true") } else { json!(true) };
     }
     let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
     header.kid = Some(KID.into());
@@ -138,14 +126,8 @@ async fn mock_jwks() -> Json<Value> {
 async fn start_mock() -> (Mock, SocketAddr) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mock: Mock = Arc::new(Mutex::new(MockState {
-        issuer: format!("http://{addr}"),
-        ..Default::default()
-    }));
-    let app = Router::new()
-        .route("/token", post(mock_token))
-        .route("/jwks", get(mock_jwks))
-        .with_state(mock.clone());
+    let mock: Mock = Arc::new(Mutex::new(MockState { issuer: format!("http://{addr}"), ..Default::default() }));
+    let app = Router::new().route("/token", post(mock_token)).route("/jwks", get(mock_jwks)).with_state(mock.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (mock, addr)
 }
@@ -193,10 +175,7 @@ struct Resp {
 
 impl Resp {
     fn cookie(&self, name: &str) -> Option<&str> {
-        self.cookies
-            .iter()
-            .find(|c| c.starts_with(&format!("{name}=")))
-            .map(String::as_str)
+        self.cookies.iter().find(|c| c.starts_with(&format!("{name}="))).map(String::as_str)
     }
 
     fn session(&self) -> Option<&str> {
@@ -204,18 +183,9 @@ impl Resp {
     }
 }
 
-async fn req(
-    srv: &TestServer,
-    method: &str,
-    path: &str,
-    cookie: Option<&str>,
-    body: Option<(&str, &str)>,
-) -> Resp {
+async fn req(srv: &TestServer, method: &str, path: &str, cookie: Option<&str>, body: Option<(&str, &str)>) -> Resp {
     let mut s = TcpStream::connect(srv.addr).await.unwrap();
-    let mut r = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
-        srv.addr
-    );
+    let mut r = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n", srv.addr);
     if method != "GET" {
         r += &format!("Origin: http://{}\r\n", srv.addr);
     }
@@ -223,10 +193,7 @@ async fn req(
         r += &format!("Cookie: {c}\r\n");
     }
     let (ctype, body) = body.unwrap_or(("text/plain", ""));
-    r += &format!(
-        "Content-Type: {ctype}\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
+    r += &format!("Content-Type: {ctype}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     s.write_all(r.as_bytes()).await.unwrap();
     let mut buf = Vec::new();
     s.read_to_end(&mut buf).await.unwrap();
@@ -234,10 +201,7 @@ async fn req(
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     Resp {
         status: head.split(' ').nth(1).unwrap().parse().unwrap(),
-        location: head
-            .lines()
-            .find_map(|l| l.strip_prefix("location: "))
-            .map(str::to_string),
+        location: head.lines().find_map(|l| l.strip_prefix("location: ")).map(str::to_string),
         cookies: head
             .lines()
             .filter_map(|l| l.strip_prefix("set-cookie: "))
@@ -257,14 +221,7 @@ struct Started {
 
 /// `GET /auth/google/start?<query>`, checked to redirect to the mock's authorize URL.
 async fn begin(srv: &TestServer, session: Option<&str>, query: &str) -> Started {
-    let r = req(
-        srv,
-        "GET",
-        &format!("/auth/google/start?{query}"),
-        session,
-        None,
-    )
-    .await;
+    let r = req(srv, "GET", &format!("/auth/google/start?{query}"), session, None).await;
     assert_eq!(r.status, 303, "{}", r.body);
     let loc = url::Url::parse(r.location.as_deref().unwrap()).unwrap();
     assert_eq!(loc.path(), "/authorize");
@@ -294,14 +251,7 @@ fn grant(mock: &Mock, code: &str, s: &Started, sub: &str, nonce: Option<&str>) {
 }
 
 async fn callback(srv: &TestServer, cookies: &str, code: &str, state: &str) -> Resp {
-    req(
-        srv,
-        "GET",
-        &format!("/auth/google/callback?code={code}&state={state}"),
-        Some(cookies),
-        None,
-    )
-    .await
+    req(srv, "GET", &format!("/auth/google/callback?code={code}&state={state}"), Some(cookies), None).await
 }
 
 async fn me(srv: &TestServer, session: &str) -> Value {
@@ -320,14 +270,7 @@ async fn google_login(srv: &TestServer, mock: &Mock, sub: &str, code: &str) -> S
 }
 
 async fn dev_login(srv: &TestServer, name: &str) -> String {
-    let r = req(
-        srv,
-        "POST",
-        "/auth/dev",
-        None,
-        Some(("application/json", &format!(r#"{{"name":"{name}"}}"#))),
-    )
-    .await;
+    let r = req(srv, "POST", "/auth/dev", None, Some(("application/json", &format!(r#"{{"name":"{name}"}}"#)))).await;
     assert_eq!(r.status, 204);
     r.session().unwrap().to_string()
 }
@@ -340,8 +283,7 @@ async fn good_login_creates_then_reuses_the_user() {
     let (mock, maddr) = start_mock().await;
     let srv = TestServer::start_with(config(&db, maddr)).await;
 
-    let cfg: Value =
-        serde_json::from_str(&req(&srv, "GET", "/api/auth/config", None, None).await.body).unwrap();
+    let cfg: Value = serde_json::from_str(&req(&srv, "GET", "/api/auth/config", None, None).await.body).unwrap();
     assert_eq!(cfg["enabled_providers"], json!(["google", "apple", "dev"]));
 
     let s = begin(&srv, None, "next=/b/abc").await;
@@ -355,17 +297,11 @@ async fn good_login_creates_then_reuses_the_user() {
     let v = me(&srv, &session).await;
     assert_eq!(v["user"]["display_name"], "User g-ann");
     assert_eq!(v["user"]["email"], "g-ann@example.com");
-    assert_eq!(
-        v["providers"],
-        json!([{ "provider": "google", "email": "g-ann@example.com" }])
-    );
+    assert_eq!(v["providers"], json!([{ "provider": "google", "email": "g-ann@example.com" }]));
 
     // Replaying the same callback fails: the code is single-use at the provider.
     let replay = callback(&srv, &s.flow_cookie, "c1", &s.state).await;
-    assert_eq!(
-        replay.location.as_deref(),
-        Some("/login#error=sign_in_failed")
-    );
+    assert_eq!(replay.location.as_deref(), Some("/login#error=sign_in_failed"));
     assert!(replay.session().is_none());
 
     // Signing in again finds the same user; an unsafe `next` falls back to `/`.
@@ -415,31 +351,17 @@ async fn bad_state_is_refused_before_the_code_is_used() {
     // A tampered flow cookie.
     let mut tampered = s.flow_cookie.clone();
     tampered.pop();
-    tampered.push(if s.flow_cookie.ends_with('A') {
-        'B'
-    } else {
-        'A'
-    });
+    tampered.push(if s.flow_cookie.ends_with('A') { 'B' } else { 'A' });
     let r = callback(&srv, &tampered, "c1", &s.state).await;
     assert_eq!(r.location.as_deref(), Some("/login#error=bad_state"));
     // A flow cookie from another provider's slot doesn't apply: GitHub is off, so 404.
-    let r = req(
-        &srv,
-        "GET",
-        "/auth/github/callback?code=c1",
-        Some(&s.flow_cookie),
-        None,
-    )
-    .await;
+    let r = req(&srv, "GET", "/auth/github/callback?code=c1", Some(&s.flow_cookie), None).await;
     assert_eq!(r.status, 404);
     // The provider's error is reported once state checks out.
     let r = req(
         &srv,
         "GET",
-        &format!(
-            "/auth/google/callback?error=access_denied&state={}",
-            s.state
-        ),
+        &format!("/auth/google/callback?error=access_denied&state={}", s.state),
         Some(&s.flow_cookie),
         None,
     )
@@ -464,15 +386,9 @@ async fn link_refuses_an_identity_owned_by_another_user() {
     let s = begin(&srv, Some(&ann), "intent=link").await;
     grant(&mock, "c1", &s, "g-bob", None);
     let r = callback(&srv, &format!("{}; {ann}", s.flow_cookie), "c1", &s.state).await;
-    assert_eq!(
-        r.location.as_deref(),
-        Some("/account#error=identity_in_use")
-    );
+    assert_eq!(r.location.as_deref(), Some("/account#error=identity_in_use"));
     assert!(r.session().is_none());
-    assert_eq!(
-        me(&srv, &ann).await["providers"],
-        json!([{ "provider": "dev", "email": null }])
-    );
+    assert_eq!(me(&srv, &ann).await["providers"], json!([{ "provider": "dev", "email": null }]));
 
     // Her own Google account links fine. The callback doesn't need her session cookie
     // (Apple's cross-site POST wouldn't carry it); the flow remembers which session began.
@@ -483,12 +399,8 @@ async fn link_refuses_an_identity_owned_by_another_user() {
     assert!(r.session().is_none(), "linking doesn't replace the session");
     let v = me(&srv, &ann).await;
     assert_eq!(v["user"]["display_name"], "Ann");
-    let providers: Vec<&str> = v["providers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["provider"].as_str().unwrap())
-        .collect();
+    let providers: Vec<&str> =
+        v["providers"].as_array().unwrap().iter().map(|p| p["provider"].as_str().unwrap()).collect();
     assert_eq!(providers, ["dev", "google"]);
 
     // Now Google signs her in as Ann.
@@ -500,12 +412,7 @@ async fn link_refuses_an_identity_owned_by_another_user() {
     assert_eq!(r.location.as_deref(), Some("/account#error=not_signed_in"));
     // A link flow whose session has since logged out is refused.
     let s = begin(&srv, Some(&ann), "intent=link").await;
-    assert_eq!(
-        req(&srv, "POST", "/auth/logout", Some(&ann), None)
-            .await
-            .status,
-        204
-    );
+    assert_eq!(req(&srv, "POST", "/auth/logout", Some(&ann), None).await.status, 204);
     grant(&mock, "c4", &s, "g-ann-2", None);
     let r = callback(&srv, &s.flow_cookie, "c4", &s.state).await;
     assert_eq!(r.location.as_deref(), Some("/account#error=not_signed_in"));
@@ -536,35 +443,16 @@ async fn totp_users_go_to_the_code_step_keeping_next() {
     let setup = req(&srv, "POST", "/api/me/totp/setup", Some(&session), None).await;
     assert_eq!(setup.status, 200, "{}", setup.body);
     let v: Value = serde_json::from_str(&setup.body).unwrap();
-    let secret = totp_rs::Secret::try_from_base32(v["secret"].as_str().unwrap())
-        .unwrap()
-        .to_vec();
-    let step = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        / 30;
-    let body = format!(
-        r#"{{"code":"{}"}}"#,
-        xtt_server::accounts::totp::code_at(&secret, step)
-    );
-    let enabled = req(
-        &srv,
-        "POST",
-        "/api/me/totp/enable",
-        Some(&session),
-        Some(("application/json", &body)),
-    )
-    .await;
+    let secret = totp_rs::Secret::try_from_base32(v["secret"].as_str().unwrap()).unwrap().to_vec();
+    let step = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 30;
+    let body = format!(r#"{{"code":"{}"}}"#, xtt_server::accounts::totp::code_at(&secret, step));
+    let enabled = req(&srv, "POST", "/api/me/totp/enable", Some(&session), Some(("application/json", &body))).await;
     assert_eq!(enabled.status, 200, "{}", enabled.body);
 
-    for (i, (next, to)) in [
-        ("next=/b/abc", "/login?next=/b/abc#2fa"),
-        ("next=/i/tok", "/login?next=/i/tok#2fa"),
-        ("", "/login#2fa"),
-    ]
-    .into_iter()
-    .enumerate()
+    for (i, (next, to)) in
+        [("next=/b/abc", "/login?next=/b/abc#2fa"), ("next=/i/tok", "/login?next=/i/tok#2fa"), ("", "/login#2fa")]
+            .into_iter()
+            .enumerate()
     {
         let s = begin(&srv, None, next).await;
         let code = format!("c{}", i + 2);
@@ -589,16 +477,7 @@ async fn unlink_keeps_at_least_one_identity() {
 
     let del = |p: &'static str, c: Option<String>| {
         let srv = &srv;
-        async move {
-            req(
-                srv,
-                "DELETE",
-                &format!("/api/me/identities/{p}"),
-                c.as_deref(),
-                None,
-            )
-            .await
-        }
+        async move { req(srv, "DELETE", &format!("/api/me/identities/{p}"), c.as_deref(), None).await }
     };
     assert_eq!(del("google", None).await.status, 401);
     assert_eq!(del("github", Some(ann.clone())).await.status, 404);
@@ -606,10 +485,7 @@ async fn unlink_keeps_at_least_one_identity() {
     let last = del("google", Some(ann.clone())).await;
     assert_eq!(last.status, 409);
     assert!(last.body.contains("last_identity"));
-    assert_eq!(
-        me(&srv, &ann).await["providers"],
-        json!([{ "provider": "google", "email": "g-ann@example.com" }])
-    );
+    assert_eq!(me(&srv, &ann).await["providers"], json!([{ "provider": "google", "email": "g-ann@example.com" }]));
 
     srv.stop().await;
 }
@@ -626,10 +502,7 @@ async fn apple_form_post_callback() {
     let post_callback = |s: &Started, code: &str, user: Option<&str>| {
         let mut form = format!("code={code}&state={}", s.state);
         if let Some(u) = user {
-            form += &format!(
-                "&user={}",
-                url::form_urlencoded::byte_serialize(u.as_bytes()).collect::<String>()
-            );
+            form += &format!("&user={}", url::form_urlencoded::byte_serialize(u.as_bytes()).collect::<String>());
         }
         let (cookie, srv) = (s.flow_cookie.clone(), &srv);
         async move {
@@ -651,14 +524,7 @@ async fn apple_form_post_callback() {
     let start = |next: &'static str| {
         let srv = &srv;
         async move {
-            let r = req(
-                srv,
-                "GET",
-                &format!("/auth/apple/start?next={next}"),
-                None,
-                None,
-            )
-            .await;
+            let r = req(srv, "GET", &format!("/auth/apple/start?next={next}"), None, None).await;
             assert_eq!(r.status, 303);
             let loc = url::Url::parse(r.location.as_deref().unwrap()).unwrap();
             let q: HashMap<_, _> = loc.query_pairs().into_owned().collect();
@@ -684,9 +550,7 @@ async fn apple_form_post_callback() {
     let raw = post_callback(
         &s,
         "a1",
-        Some(
-            r#"{"name":{"firstName":"Ann","lastName":"Lee"},"email":"x@privaterelay.appleid.com"}"#,
-        ),
+        Some(r#"{"name":{"firstName":"Ann","lastName":"Lee"},"email":"x@privaterelay.appleid.com"}"#),
     )
     .await;
     assert!(raw.starts_with("HTTP/1.1 303"), "{raw}");
@@ -712,19 +576,8 @@ async fn apple_form_post_callback() {
 
     // A forged state is still refused on the POST.
     let s = start("/b/apple").await;
-    let raw = post_callback(
-        &Started {
-            state: "forged".into(),
-            ..s
-        },
-        "a3",
-        None,
-    )
-    .await;
-    assert!(
-        raw.contains("\r\nlocation: /login#error=bad_state\r\n"),
-        "{raw}"
-    );
+    let raw = post_callback(&Started { state: "forged".into(), ..s }, "a3", None).await;
+    assert!(raw.contains("\r\nlocation: /login#error=bad_state\r\n"), "{raw}");
 
     srv.stop().await;
 }
@@ -733,28 +586,14 @@ async fn apple_form_post_callback() {
 async fn disabled_or_unknown_providers_are_404() {
     let (_d, db) = temp_db();
     let (_mock, maddr) = start_mock().await;
-    let srv = TestServer::start_with(Config {
-        apple: None,
-        ..config(&db, maddr)
-    })
-    .await;
+    let srv = TestServer::start_with(Config { apple: None, ..config(&db, maddr) }).await;
     for p in ["github", "apple", "nope"] {
-        assert_eq!(
-            req(&srv, "GET", &format!("/auth/{p}/start"), None, None)
-                .await
-                .status,
-            404
-        );
+        assert_eq!(req(&srv, "GET", &format!("/auth/{p}/start"), None, None).await.status, 404);
     }
     // Google's callback is a GET; only Apple's is a POST.
-    let r = req(
-        &srv,
-        "POST",
-        "/auth/google/callback",
-        None,
-        Some(("application/x-www-form-urlencoded", "code=x&state=y")),
-    )
-    .await;
+    let r =
+        req(&srv, "POST", "/auth/google/callback", None, Some(("application/x-www-form-urlencoded", "code=x&state=y")))
+            .await;
     assert_eq!(r.status, 405);
     srv.stop().await;
 }

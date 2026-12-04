@@ -72,7 +72,16 @@ pub fn showcase() -> Vec<Element> {
 }
 
 pub fn stress(n: usize) -> Vec<Element> {
-    let kinds = [ElementKind::Rectangle, ElementKind::Ellipse, ElementKind::Diamond, ElementKind::Arrow, ElementKind::Freehand, ElementKind::Text, ElementKind::Sticky, ElementKind::Line];
+    let kinds = [
+        ElementKind::Rectangle,
+        ElementKind::Ellipse,
+        ElementKind::Diamond,
+        ElementKind::Arrow,
+        ElementKind::Freehand,
+        ElementKind::Text,
+        ElementKind::Sticky,
+        ElementKind::Line,
+    ];
     let cols = (n as f32).sqrt().ceil() as usize;
     (0..n)
         .map(|i| {
@@ -82,9 +91,13 @@ pub fn stress(n: usize) -> Vec<Element> {
             e.fill_color = if i % 3 == 0 { Color([255, 220, 180, 255]) } else { Color::TRANSPARENT };
             e.transform.rotation = (i % 7) as f32 * 0.05;
             match k {
-                ElementKind::Arrow | ElementKind::Line => e.points = vec![Point { x: 0.0, y: 60.0 }, Point { x: 70.0, y: 0.0 }],
+                ElementKind::Arrow | ElementKind::Line => {
+                    e.points = vec![Point { x: 0.0, y: 60.0 }, Point { x: 70.0, y: 0.0 }]
+                }
                 ElementKind::Freehand => {
-                    e.points = (0..40).map(|j| Point { x: j as f32 * 1.75, y: 30.0 + (j as f32 * 0.4 + i as f32).sin() * 25.0 }).collect()
+                    e.points = (0..40)
+                        .map(|j| Point { x: j as f32 * 1.75, y: 30.0 + (j as f32 * 0.4 + i as f32).sin() * 25.0 })
+                        .collect()
                 }
                 ElementKind::Text => e.text = format!("item {i}"),
                 ElementKind::Sticky => e.text = format!("note {i}"),
@@ -132,11 +145,24 @@ pub async fn render_demo(canvas_id: String, count: u32) -> Result<String, JsValu
         });
         overlay.hover = Some(elements[2].id);
         overlay.erasing.push(elements[0].id);
-        overlay.selection.push(SelectionBox { id: None, rect: Rect { x: 30.0, y: 190.0, w: 520.0, h: 220.0 }, rotation: 0.0, show_handles: false });
+        overlay.selection.push(SelectionBox {
+            id: None,
+            rect: Rect { x: 30.0, y: 190.0, w: 520.0, h: 220.0 },
+            rotation: 0.0,
+            show_handles: false,
+        });
         overlay.remote_selections.push((elements[3].id, Color([230, 100, 30, 255])));
         overlay.marquee = Some(Rect { x: 600.0, y: 420.0, w: 220.0, h: 140.0 });
-        overlay.remote_cursors.push(RemoteCursor { world: Point { x: 660.0, y: 200.0 }, color: Color([156, 39, 176, 255]), name: "Alice".into() });
-        overlay.remote_cursors.push(RemoteCursor { world: Point { x: 300.0, y: 520.0 }, color: Color([0, 150, 136, 255]), name: "Bob the Builder".into() });
+        overlay.remote_cursors.push(RemoteCursor {
+            world: Point { x: 660.0, y: 200.0 },
+            color: Color([156, 39, 176, 255]),
+            name: "Alice".into(),
+        });
+        overlay.remote_cursors.push(RemoteCursor {
+            world: Point { x: 300.0, y: 520.0 },
+            color: Color([0, 150, 136, 255]),
+            name: "Bob the Builder".into(),
+        });
     }
     let camera = Camera { x: 0.0, y: 0.0, zoom: 1.0, width: cw, height: ch, dpr };
     let state = Rc::new(RefCell::new(DemoState { renderer, elements, camera, overlay, t: 0.0, animate: count > 0 }));
@@ -177,7 +203,8 @@ pub async fn render_demo(canvas_id: String, count: u32) -> Result<String, JsValu
         }
         let refs: Vec<&Element> = s.elements.iter().collect();
         let source = super::SliceSource { elements: &refs, version: Some(0) };
-        let scene = Scene { camera: &s.camera, source: &source, overlay: &s.overlay, background: s.overlay.theme.background() };
+        let scene =
+            Scene { camera: &s.camera, source: &source, overlay: &s.overlay, background: s.overlay.theme.background() };
         s.renderer.render(&scene);
         let st = s.renderer.stats();
         let json = st.to_json(s.renderer.backend_name(), ts, "");

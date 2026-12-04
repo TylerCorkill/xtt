@@ -11,7 +11,8 @@
 //! * format 3 / protocol 4: current, 14 fields with [`FIELD_COUNT`]-bit masks.
 
 use crate::{
-    Arrowheads, Bindings, Color, Document, Element, ElementId, ElementKind, FieldTag, Point, Stamp, StrokeStyle, Transform,
+    Arrowheads, Bindings, Color, Document, Element, ElementId, ElementKind, FieldTag, Point, Stamp, StrokeStyle,
+    Transform,
 };
 use serde::de::{self, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
@@ -174,14 +175,19 @@ impl<'de, const W: u32> Deserialize<'de> for Unpacked<W> {
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Unpacked<W>, A::Error> {
                 let mut next = |what: &'static str| -> Result<u64, A::Error> {
-                    seq.next_element::<u64>()?.ok_or_else(|| de::Error::custom(format_args!("packed stamps: missing {what}")))
+                    seq.next_element::<u64>()?
+                        .ok_or_else(|| de::Error::custom(format_args!("packed stamps: missing {what}")))
                 };
                 let header = next("header")?;
                 let all = (1u64 << W) - 1;
                 let present = (header & all) as u16;
                 let same = (header >> W & all) as u16;
                 let same_client = (header >> (2 * W) & all) as u16;
-                if header >> (3 * W) != 0 || same & !present != 0 || same_client & !present != 0 || same & same_client != 0 {
+                if header >> (3 * W) != 0
+                    || same & !present != 0
+                    || same_client & !present != 0
+                    || same & same_client != 0
+                {
                     return Err(de::Error::custom("packed stamps: inconsistent header"));
                 }
                 let mut stamps = Stamps { present, ..Stamps::default() };
@@ -310,7 +316,8 @@ impl Serialize for Element {
         if s.is_human_readable() {
             ElementRef::new(self, &self.stamps, self.arrowheads).serialize(s)
         } else {
-            ElementRef::new(self, Packed::<WIDTH> { stamps: &self.stamps, kind: self.kind_stamp }, self.arrowheads).serialize(s)
+            ElementRef::new(self, Packed::<WIDTH> { stamps: &self.stamps, kind: self.kind_stamp }, self.arrowheads)
+                .serialize(s)
         }
     }
 }
@@ -406,13 +413,18 @@ mod tests {
     fn create_then_own_edit_packs_small() {
         let client = 0x19_79B9_7F4A_7C15; // a full-width 53-bit browser id
         let mut d = Document::new();
-        let op = ops::create(&mut d, client, ElementKind::Rectangle, vec![
-            Field::Transform(Transform { x: 1.0, y: 2.0, w: 3.0, h: 4.0, rotation: 0.0 }),
-            Field::StrokeColor(Color::BLACK),
-            Field::FillColor(Color::TRANSPARENT),
-            Field::StrokeWidth(2.0),
-            Field::Opacity(1.0),
-        ]);
+        let op = ops::create(
+            &mut d,
+            client,
+            ElementKind::Rectangle,
+            vec![
+                Field::Transform(Transform { x: 1.0, y: 2.0, w: 3.0, h: 4.0, rotation: 0.0 }),
+                Field::StrokeColor(Color::BLACK),
+                Field::FillColor(Color::TRANSPARENT),
+                Field::StrokeWidth(2.0),
+                Field::Opacity(1.0),
+            ],
+        );
         d.apply(&op);
         let id = op.id();
         let packed = |d: &Document| {
@@ -455,7 +467,8 @@ mod tests {
     /// Format 2 (13 fields, 13-bit masks) still decodes: arrows read as an end head only.
     #[test]
     fn format_2_documents_decode() {
-        let decode_v2 = |vals: &[u64]| postcard::from_bytes::<Unpacked<WIDTH_V2>>(&postcard::to_allocvec(vals).unwrap());
+        let decode_v2 =
+            |vals: &[u64]| postcard::from_bytes::<Unpacked<WIDTH_V2>>(&postcard::to_allocvec(vals).unwrap());
         assert!(decode_v2(&[1 | 1 << 13 | 1 << 26]).is_err(), "13-bit overlap");
         assert!(decode_v2(&[1 << 39]).is_err());
         assert!(decode_v2(&[1 << 12 | 1 << 25]).is_ok_and(|u| u.stamps.contains(FieldTag::Deleted)));
@@ -477,7 +490,8 @@ mod tests {
         // Heads written since are dropped by the old encoding (a fixture-only path).
         let both = ops::set(&mut d, 3, arrow.id(), Field::Arrowheads(Arrowheads::BOTH));
         d.apply(&both);
-        let back = postcard::from_bytes::<DocumentV2>(&postcard::to_allocvec(&DocumentV2(d.clone())).unwrap()).unwrap().0;
+        let back =
+            postcard::from_bytes::<DocumentV2>(&postcard::to_allocvec(&DocumentV2(d.clone())).unwrap()).unwrap().0;
         let a = back.get(arrow.id()).unwrap();
         assert_eq!(a.arrowheads, Arrowheads::END);
         assert!(!a.stamps.contains(FieldTag::Arrowheads));
@@ -507,7 +521,12 @@ mod tests {
     fn json_keeps_the_stamp_map() {
         let id = ElementId(uuid::Uuid::from_u128(1));
         let mut d = Document::new();
-        d.apply(&Op::Create { id, kind: ElementKind::Text, stamp: stamp(3, 4), fields: vec![Field::Text("hi".into())] });
+        d.apply(&Op::Create {
+            id,
+            kind: ElementKind::Text,
+            stamp: stamp(3, 4),
+            fields: vec![Field::Text("hi".into())],
+        });
         let e = d.get(id).unwrap();
         let v = serde_json::to_value(e).unwrap();
         assert_eq!(v["stamps"], serde_json::json!({ "Text": { "lamport": 3, "client": 4 } }));

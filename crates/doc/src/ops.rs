@@ -94,8 +94,7 @@ pub fn send_to_back(doc: &mut Document, client: ClientId, ids: &[ElementId]) -> 
 /// key when it is valid and strictly above the previous kept key; everything else is
 /// re-keyed with evenly spread keys between its kept neighbours.
 fn reorder(doc: &mut Document, client: ClientId, target: &[ElementId], sel: &HashSet<ElementId>) -> Vec<Op> {
-    let keys: Vec<String> =
-        target.iter().map(|id| doc.get(*id).map(|e| e.z.clone()).unwrap_or_default()).collect();
+    let keys: Vec<String> = target.iter().map(|id| doc.get(*id).map(|e| e.z.clone()).unwrap_or_default()).collect();
     let mut keep = vec![false; target.len()];
     let mut prev: Option<&str> = None;
     for (i, id) in target.iter().enumerate() {
@@ -139,12 +138,7 @@ fn reorder(doc: &mut Document, client: ClientId, target: &[ElementId], sel: &Has
 /// Duplicate live elements (new ids, translated by `offset`, placed on top keeping
 /// their relative order). Arrow bindings are remapped when both ends are duplicated,
 /// otherwise cleared. Returns the new ids (in the order of `ids`) and the Create ops.
-pub fn duplicate(
-    doc: &mut Document,
-    client: ClientId,
-    ids: &[ElementId],
-    offset: Point,
-) -> (Vec<ElementId>, Vec<Op>) {
+pub fn duplicate(doc: &mut Document, client: ClientId, ids: &[ElementId], offset: Point) -> (Vec<ElementId>, Vec<Op>) {
     let wanted: HashSet<ElementId> = ids.iter().copied().collect();
     let srcs: Vec<_> = doc.visible_sorted().into_iter().filter(|e| wanted.contains(&e.id)).cloned().collect();
     let map: HashMap<ElementId, ElementId> = srcs.iter().map(|e| (e.id, ElementId::new())).collect();
@@ -264,7 +258,12 @@ mod tests {
     #[test]
     fn duplicate_offsets_and_remaps() {
         let mut d = Document::new();
-        let r = create(&mut d, 1, ElementKind::Rectangle, vec![Field::Transform(Transform { x: 1.0, ..Default::default() })]);
+        let r = create(
+            &mut d,
+            1,
+            ElementKind::Rectangle,
+            vec![Field::Transform(Transform { x: 1.0, ..Default::default() })],
+        );
         let rid = r.id();
         d.apply(&r);
         let other = create(&mut d, 1, ElementKind::Rectangle, vec![]);

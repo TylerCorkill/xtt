@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use xtt_doc::*;
 use xtt_integration_tests::*;
-use xtt_protocol::{ClientMsg, ErrorCode, ServerMsg, MAX_FRAME_BYTES, PROTOCOL_VERSION};
+use xtt_protocol::{ClientMsg, ErrorCode, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerMsg};
 
 /// Open a raw socket that completed the handshake on `board`.
 async fn raw_joined(server: &TestServer, board: &str, id: ClientId) -> Ws {
@@ -60,7 +60,11 @@ async fn malformed_frames_are_rejected_without_killing_the_board() {
         ("empty binary", Message::Binary(Vec::<u8>::new().into())),
         ("text frame", Message::Text("{\"hello\":1}".into())),
         ("truncated Ops", {
-            let mut v = xtt_protocol::encode(&ClientMsg::Ops { batch_id: 1, ops: vec![a.create(ElementKind::Rectangle, 0.0, 0.0).1] }).unwrap();
+            let mut v = xtt_protocol::encode(&ClientMsg::Ops {
+                batch_id: 1,
+                ops: vec![a.create(ElementKind::Rectangle, 0.0, 0.0).1],
+            })
+            .unwrap();
             v.truncate(v.len() / 2);
             Message::Binary(v.into())
         }),
@@ -108,7 +112,12 @@ async fn oversized_frame_is_rejected() {
     // A *valid* Ops message whose encoding exceeds MAX_FRAME_BYTES.
     let id = ElementId::new();
     let pts: Vec<Point> = (0..(MAX_FRAME_BYTES / 8 + 1000)).map(|i| Point { x: i as f32, y: 1.0 }).collect();
-    let op = Op::Create { id, kind: ElementKind::Freehand, stamp: Stamp { lamport: 1, client: 3 }, fields: vec![Field::Points(pts)] };
+    let op = Op::Create {
+        id,
+        kind: ElementKind::Freehand,
+        stamp: Stamp { lamport: 1, client: 3 },
+        fields: vec![Field::Points(pts)],
+    };
     let frame = xtt_protocol::encode(&ClientMsg::Ops { batch_id: 1, ops: vec![op] }).unwrap();
     assert!(frame.len() > MAX_FRAME_BYTES);
     ws.send(Message::Binary(frame.into())).await.ok();
@@ -136,7 +145,9 @@ async fn huge_but_legal_batch_is_accepted_or_cleanly_rejected() {
     let t = Instant::now();
     a.send_ops(vec![op]);
     a.pump_until("ack or error", Duration::from_secs(10), |c| {
-        c.pending.is_empty() || c.events.iter().any(|e| matches!(e, ServerMsg::Error { .. } | ServerMsg::Nack { .. })) || c.closed
+        c.pending.is_empty()
+            || c.events.iter().any(|e| matches!(e, ServerMsg::Error { .. } | ServerMsg::Nack { .. }))
+            || c.closed
     })
     .await;
     eprintln!("huge batch handled in {:?}, acked={}", t.elapsed(), a.pending.is_empty());
@@ -156,7 +167,10 @@ async fn set_for_unknown_element_and_non_finite_values_do_not_corrupt_board() {
     a.send_ops(vec![ghost]);
     let (id, op) = a.create(ElementKind::Rectangle, 0.0, 0.0);
     a.send_ops(vec![op]);
-    let nan = a.set(id, Field::Transform(Transform { x: f32::NAN, y: f32::INFINITY, w: -1.0, h: 0.0, rotation: f32::NEG_INFINITY }));
+    let nan = a.set(
+        id,
+        Field::Transform(Transform { x: f32::NAN, y: f32::INFINITY, w: -1.0, h: 0.0, rotation: f32::NEG_INFINITY }),
+    );
     a.send_ops(vec![nan]);
     // Rejection (Error) or acceptance (Ack) are both allowed for the ghost Set; give it time.
     a.pump_for(Duration::from_millis(1000)).await;
@@ -216,7 +230,8 @@ async fn slow_client_does_not_stall_others() {
         worst_ack = worst_ack.max(w);
         lasts.push(id);
     }
-    b.pump_until("all senders' ops", Duration::from_secs(10), |c| lasts.iter().all(|id| c.doc.get(*id).is_some())).await;
+    b.pump_until("all senders' ops", Duration::from_secs(10), |c| lasts.iter().all(|id| c.doc.get(*id).is_some()))
+        .await;
     eprintln!("600 batches in {:?}, worst ack {worst_ack:?}", t0.elapsed());
     assert!(worst_ack < Duration::from_secs(1), "slow peer stalled the board: worst ack {worst_ack:?}");
     assert_eq!(b.doc.len(), 600);

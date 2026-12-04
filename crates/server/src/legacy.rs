@@ -83,10 +83,7 @@ pub fn decode_snapshot(format: i64, bytes: &[u8]) -> anyhow::Result<Document> {
     match format {
         1 => {
             let d: DocumentV1 = postcard::from_bytes(bytes)?;
-            Ok(Document::from_parts(
-                d.elements.into_values().map(Element::from).collect(),
-                d.clock,
-            ))
+            Ok(Document::from_parts(d.elements.into_values().map(Element::from).collect(), d.clock))
         }
         2 => Ok(postcard::from_bytes::<xtt_doc::DocumentV2>(bytes)?.0),
         SNAPSHOT_FORMAT => Ok(postcard::from_bytes(bytes)?),
@@ -132,10 +129,15 @@ pub fn encode_v1(doc: &Document) -> Vec<u8> {
 pub fn sample_doc() -> Document {
     use xtt_doc::{Field, ops};
     let mut d = Document::new();
-    let a = ops::create(&mut d, 0x19_79B9_7F4A_7C15, ElementKind::Freehand, vec![
-        Field::Points(vec![Point { x: 1.0, y: 2.0 }, Point { x: 3.0, y: 4.0 }]),
-        Field::Transform(Transform { x: 5.0, y: 6.0, w: 2.0, h: 2.0, rotation: 0.5 }),
-    ]);
+    let a = ops::create(
+        &mut d,
+        0x19_79B9_7F4A_7C15,
+        ElementKind::Freehand,
+        vec![
+            Field::Points(vec![Point { x: 1.0, y: 2.0 }, Point { x: 3.0, y: 4.0 }]),
+            Field::Transform(Transform { x: 5.0, y: 6.0, w: 2.0, h: 2.0, rotation: 0.5 }),
+        ],
+    );
     d.apply(&a);
     let b = ops::create(&mut d, 3, ElementKind::Text, vec![Field::Text("hi".into())]);
     d.apply(&b);

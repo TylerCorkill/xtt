@@ -55,11 +55,7 @@ pub struct Acl {
 impl Acl {
     /// A freshly claimed board: private, no members besides the owner.
     pub fn claimed(owner: UserId) -> Self {
-        Self {
-            owner,
-            visibility: Visibility::Private,
-            members: HashSet::new(),
-        }
+        Self { owner, visibility: Visibility::Private, members: HashSet::new() }
     }
 
     pub fn is_member(&self, user: UserId) -> bool {
@@ -129,13 +125,7 @@ impl Decision {
 /// Access for `user` (None: anonymous) to a board whose ACL is `acl` (None: unowned),
 /// currently at `seq`, with `peers_empty` when nobody else is connected or joining.
 /// `allow_unowned` is `Config::allow_unowned_boards`.
-pub fn decide(
-    acl: Option<&Acl>,
-    user: Option<UserId>,
-    seq: u64,
-    peers_empty: bool,
-    allow_unowned: bool,
-) -> Decision {
+pub fn decide(acl: Option<&Acl>, user: Option<UserId>, seq: u64, peers_empty: bool, allow_unowned: bool) -> Decision {
     match (acl, user) {
         (None, Some(_)) if seq == 0 && peers_empty => Decision::Claim,
         (None, _) if allow_unowned => Decision::Allow,
@@ -158,11 +148,7 @@ mod tests {
     const STRANGER: UserId = 3;
 
     fn acl(visibility: Visibility) -> Acl {
-        Acl {
-            owner: OWNER,
-            visibility,
-            members: HashSet::from([MEMBER]),
-        }
+        Acl { owner: OWNER, visibility, members: HashSet::from([MEMBER]) }
     }
 
     /// Every combination of ACL, user, seq and peers.
@@ -175,12 +161,12 @@ mod tests {
             for peers_empty in [true, false] {
                 for user in users {
                     // Unowned: claimed only by a signed-in user on an empty, unoccupied board.
-                    let want = if user.is_some() && seq == 0 && peers_empty {
-                        Claim
-                    } else {
-                        Allow
-                    };
-                    assert_eq!(decide(None, user, seq, peers_empty, true), want, "unowned {user:?} {seq} {peers_empty}");
+                    let want = if user.is_some() && seq == 0 && peers_empty { Claim } else { Allow };
+                    assert_eq!(
+                        decide(None, user, seq, peers_empty, true),
+                        want,
+                        "unowned {user:?} {seq} {peers_empty}"
+                    );
 
                     // Unowned boards off: a signed-in user still claims an empty one;
                     // otherwise anonymous → sign in, signed in → forbidden.
@@ -189,11 +175,19 @@ mod tests {
                         None => NeedSignIn,
                         Some(_) => Forbidden,
                     };
-                    assert_eq!(decide(None, user, seq, peers_empty, false), want, "unowned off {user:?} {seq} {peers_empty}");
+                    assert_eq!(
+                        decide(None, user, seq, peers_empty, false),
+                        want,
+                        "unowned off {user:?} {seq} {peers_empty}"
+                    );
 
                     for allow_unowned in [true, false] {
                         // Public owned: open to everyone, never re-claimed.
-                        assert_eq!(decide(Some(&public), user, seq, peers_empty, allow_unowned), Allow, "public {user:?}");
+                        assert_eq!(
+                            decide(Some(&public), user, seq, peers_empty, allow_unowned),
+                            Allow,
+                            "public {user:?}"
+                        );
 
                         // Private owned: owner and members only.
                         let want = match user {
@@ -201,7 +195,11 @@ mod tests {
                             Some(OWNER | MEMBER) => Allow,
                             Some(_) => Forbidden,
                         };
-                        assert_eq!(decide(Some(&private), user, seq, peers_empty, allow_unowned), want, "private {user:?}");
+                        assert_eq!(
+                            decide(Some(&private), user, seq, peers_empty, allow_unowned),
+                            want,
+                            "private {user:?}"
+                        );
                     }
                 }
             }

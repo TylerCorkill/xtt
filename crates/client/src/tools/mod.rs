@@ -79,8 +79,19 @@ impl ToolGroup {
 
 impl Tool {
     pub const ALL: [Tool; 13] = [
-        Tool::Select, Tool::Hand, Tool::Rectangle, Tool::RoundedRectangle, Tool::Ellipse, Tool::Diamond,
-        Tool::Line, Tool::Arrow, Tool::DoubleArrow, Tool::Pen, Tool::Text, Tool::Sticky, Tool::Eraser,
+        Tool::Select,
+        Tool::Hand,
+        Tool::Rectangle,
+        Tool::RoundedRectangle,
+        Tool::Ellipse,
+        Tool::Diamond,
+        Tool::Line,
+        Tool::Arrow,
+        Tool::DoubleArrow,
+        Tool::Pen,
+        Tool::Text,
+        Tool::Sticky,
+        Tool::Eraser,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -203,9 +214,23 @@ pub enum InputEvent {
     PointerLeave,
     /// Deltas in CSS px (app converts line/page delta modes). `mods.ctrl` is set by
     /// browsers for trackpad pinch.
-    Wheel { screen: Point, dx: f32, dy: f32, mods: Modifiers },
-    KeyDown { key: String, code: String, mods: Modifiers, repeat: bool },
-    KeyUp { key: String, code: String, mods: Modifiers },
+    Wheel {
+        screen: Point,
+        dx: f32,
+        dy: f32,
+        mods: Modifiers,
+    },
+    KeyDown {
+        key: String,
+        code: String,
+        mods: Modifiers,
+        repeat: bool,
+    },
+    KeyUp {
+        key: String,
+        code: String,
+        mods: Modifiers,
+    },
     /// Window lost focus: release held keys / abort drags.
     Blur,
 }
@@ -230,7 +255,10 @@ pub fn merge_input(a: &InputEvent, b: &InputEvent, moves_coalesce: bool) -> Opti
         ) if m1 == m2 => {
             let (dx, dy) = (dx1 + dx2, dy1 + dy2);
             let ok = if m1.cmd() {
-                s1 == s2 && dy.abs() <= WHEEL_ZOOM_CLAMP && dy1.abs() <= WHEEL_ZOOM_CLAMP && dy2.abs() <= WHEEL_ZOOM_CLAMP
+                s1 == s2
+                    && dy.abs() <= WHEEL_ZOOM_CLAMP
+                    && dy1.abs() <= WHEEL_ZOOM_CLAMP
+                    && dy2.abs() <= WHEEL_ZOOM_CLAMP
             } else if m1.shift {
                 // shift + vertical wheel pans horizontally: only merge like with like.
                 (*dx1 == 0.0) == (*dx2 == 0.0)
@@ -340,7 +368,8 @@ impl Style {
     /// Initial style fields for a new element of `kind`. The default fill is for box shapes
     /// only: lines, arrows, freehand and text start without one.
     pub fn fields(&self, kind: ElementKind) -> Vec<Field> {
-        let boxy = matches!(kind, ElementKind::Rectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky);
+        let boxy =
+            matches!(kind, ElementKind::Rectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky);
         let fill = if self.fill_color == DEFAULT_FILL && !boxy { Color::TRANSPARENT } else { self.fill_color };
         vec![
             Field::StrokeColor(self.stroke_color),
@@ -468,18 +497,53 @@ impl Frame {
 pub(crate) enum State {
     Idle,
     /// Primary button down in Select, not yet past the drag threshold.
-    Pressing { start: Point, start_screen: Point, hit: Option<ElementId>, select_on_up: Option<ElementId> },
-    Moving { start: Point, origins: Vec<(ElementId, Transform)> },
-    Marquee { start: Point, base: Vec<ElementId>, touching: bool },
-    Resizing { handle: Handle, frame: Frame, origins: Vec<Element>, keep_aspect: bool },
-    Rotating { frame: Frame, start_angle: f32, origins: Vec<Element> },
+    Pressing {
+        start: Point,
+        start_screen: Point,
+        hit: Option<ElementId>,
+        select_on_up: Option<ElementId>,
+    },
+    Moving {
+        start: Point,
+        origins: Vec<(ElementId, Transform)>,
+    },
+    Marquee {
+        start: Point,
+        base: Vec<ElementId>,
+        touching: bool,
+    },
+    Resizing {
+        handle: Handle,
+        frame: Frame,
+        origins: Vec<Element>,
+        keep_aspect: bool,
+    },
+    Rotating {
+        frame: Frame,
+        start_angle: f32,
+        origins: Vec<Element>,
+    },
     /// Shape tool down; element is created once the drag threshold is passed.
-    DrawShape { kind: ElementKind, start: Point, start_screen: Point, id: Option<ElementId> },
+    DrawShape {
+        kind: ElementKind,
+        start: Point,
+        start_screen: Point,
+        id: Option<ElementId>,
+    },
     /// Line/arrow/pen drag. For the pen, `abs` is the whole stroke in world space and lives
     /// only here (drawn through `Overlay::preview`); the store element gets a throttled,
     /// simplified copy for peers (`live`) and the final points on pointer-up.
-    DrawPath { kind: ElementKind, id: ElementId, abs: Vec<Point>, start_binding: Option<ElementId>, live: draw::LiveSync },
-    Erasing { last: Point, hits: Vec<ElementId> },
+    DrawPath {
+        kind: ElementKind,
+        id: ElementId,
+        abs: Vec<Point>,
+        start_binding: Option<ElementId>,
+        live: draw::LiveSync,
+    },
+    Erasing {
+        last: Point,
+        hits: Vec<ElementId>,
+    },
     Pinch,
 }
 
@@ -837,7 +901,9 @@ impl Tools {
 
     fn pointer_move(&mut self, p: PointerInfo, ctx: &mut Ctx) {
         let prev = self.last_pointer.replace(p);
-        if p.is_touch && let Some(t) = self.touches.iter_mut().find(|(id, _)| *id == p.pointer_id) {
+        if p.is_touch
+            && let Some(t) = self.touches.iter_mut().find(|(id, _)| *id == p.pointer_id)
+        {
             t.1 = p.screen;
         }
         if matches!(self.state, State::Pinch) {
@@ -869,9 +935,11 @@ impl Tools {
                     self.touch();
                 }
             }
-            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } => {
-                self.select_drag(p, ctx)
-            }
+            State::Pressing { .. }
+            | State::Moving { .. }
+            | State::Marquee { .. }
+            | State::Resizing { .. }
+            | State::Rotating { .. } => self.select_drag(p, ctx),
             State::DrawShape { .. } | State::DrawPath { .. } => self.draw_drag(p, ctx),
             State::Erasing { .. } => self.erase_drag(p, ctx),
             State::Pinch => {}
@@ -898,9 +966,11 @@ impl Tools {
             return;
         }
         match self.state {
-            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } => {
-                self.select_up(p, ctx)
-            }
+            State::Pressing { .. }
+            | State::Moving { .. }
+            | State::Marquee { .. }
+            | State::Resizing { .. }
+            | State::Rotating { .. } => self.select_up(p, ctx),
             State::DrawShape { .. } | State::DrawPath { .. } => self.draw_up(p, ctx),
             State::Erasing { .. } => self.erase_up(ctx),
             _ => {}
@@ -1121,7 +1191,8 @@ impl Tools {
         {
             // The live stroke, in world space (identity transform) so the renderer can
             // extend its cached tessellation instead of redoing the whole stroke.
-            let mut pv = prev_preview.filter(|p| p.id == *id).unwrap_or_else(|| Element::new(*id, ElementKind::Freehand));
+            let mut pv =
+                prev_preview.filter(|p| p.id == *id).unwrap_or_else(|| Element::new(*id, ElementKind::Freehand));
             pv.transform = Transform::default();
             pv.stroke_color = src.stroke_color;
             pv.fill_color = src.fill_color;
@@ -1192,10 +1263,9 @@ impl Tools {
 
     /// Whether [`Tools::edit_element`] would open an editor for `id`.
     pub fn is_editable_text(store: &Store, id: ElementId) -> bool {
-        store
-            .doc
-            .get_live(id)
-            .is_some_and(|e| !e.locked && (matches!(e.kind, ElementKind::Text | ElementKind::Sticky) || e.kind.has_label()))
+        store.doc.get_live(id).is_some_and(|e| {
+            !e.locked && (matches!(e.kind, ElementKind::Text | ElementKind::Sticky) || e.kind.has_label())
+        })
     }
 
     /// Start editing an existing text/sticky element, or a shape's label.
@@ -1250,7 +1320,13 @@ impl Tools {
                     let z = xtt_doc::zindex::between(ctx.store.doc.top_z(), None);
                     let mut fields = self.style.fields(ElementKind::Text);
                     fields.push(Field::FontSize(edit.font_size));
-                    fields.push(Field::Transform(Transform { x: edit.origin.x, y: edit.origin.y, w: size.x, h: size.y, rotation: 0.0 }));
+                    fields.push(Field::Transform(Transform {
+                        x: edit.origin.x,
+                        y: edit.origin.y,
+                        w: size.x,
+                        h: size.y,
+                        rotation: 0.0,
+                    }));
                     fields.push(Field::Text(text.to_string()));
                     fields.push(Field::Z(z));
                     self.editor.create(ctx.store, edit.id, ElementKind::Text, fields);

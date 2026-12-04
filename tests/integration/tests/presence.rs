@@ -128,7 +128,11 @@ async fn presence_fanout() {
     for (r, (_, seen)) in finals.iter().enumerate() {
         for (s, t) in last_tick.iter().enumerate() {
             if r != s {
-                assert_eq!(seen.get(&(100 + s as u64)).copied(), Some(*t as f32), "client {r} missed client {s}'s last cursor");
+                assert_eq!(
+                    seen.get(&(100 + s as u64)).copied(),
+                    Some(*t as f32),
+                    "client {r} missed client {s}'s last cursor"
+                );
             }
         }
     }

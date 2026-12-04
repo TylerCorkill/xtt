@@ -83,17 +83,11 @@ fn totp(secret: &[u8], account: &str) -> Totp {
 fn account_label(user: &db::User) -> String {
     let label = user.email.as_deref().unwrap_or(&user.display_name);
     let label: String = label.chars().filter(|&c| c != ':').collect();
-    if label.trim().is_empty() {
-        format!("user {}", user.id)
-    } else {
-        label
-    }
+    if label.trim().is_empty() { format!("user {}", user.id) } else { label }
 }
 
 pub fn otpauth_uri(secret: &[u8], account: &str) -> String {
-    totp(secret, account)
-        .to_url()
-        .expect("account label has no ':' and isn't empty")
+    totp(secret, account).to_url().expect("account label has no ':' and isn't empty")
 }
 
 pub fn qr_svg(data: &str) -> String {
@@ -150,8 +144,7 @@ fn normalize_recovery(input: &str) -> Option<String> {
             c => c,
         })
         .collect();
-    (out.len() == RECOVERY_LEN && out.bytes().all(|b| RECOVERY_ALPHABET.contains(&b)))
-        .then_some(out)
+    (out.len() == RECOVERY_LEN && out.bytes().all(|b| RECOVERY_ALPHABET.contains(&b))).then_some(out)
 }
 
 pub fn hash_recovery(normalized: &str) -> [u8; 32] {
@@ -165,23 +158,14 @@ pub fn generate_recovery_codes() -> Vec<String> {
             let mut b = [0u8; RECOVERY_LEN];
             getrandom::fill(&mut b).expect("OS random source unavailable");
             // 256 is a multiple of 32, so masking is unbiased.
-            let chars: Vec<char> = b
-                .iter()
-                .map(|x| RECOVERY_ALPHABET[(x & 31) as usize] as char)
-                .collect();
-            chars
-                .chunks(4)
-                .map(|c| c.iter().collect::<String>())
-                .collect::<Vec<_>>()
-                .join("-")
+            let chars: Vec<char> = b.iter().map(|x| RECOVERY_ALPHABET[(x & 31) as usize] as char).collect();
+            chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-")
         })
         .collect()
 }
 
 fn sealer(cfg: &Config) -> Option<Sealer> {
-    cfg.secret_key
-        .as_ref()
-        .map(|k| Sealer::new(k, "totp-secret"))
+    cfg.secret_key.as_ref().map(|k| Sealer::new(k, "totp-secret"))
 }
 
 /// Binds a sealed secret to its user, so rows can't be swapped between users.
@@ -226,12 +210,7 @@ fn open_secret(state: &AppState, user_id: i64, row: &db::TotpRow) -> Result<Vec<
     };
     sealer
         .open_raw(&aad(user_id), &row.secret_enc)
-        .ok_or_else(|| {
-            failed(
-                "totp",
-                "stored secret doesn't open (XTT_SECRET_KEY changed?)",
-            )
-        })
+        .ok_or_else(|| failed("totp", "stored secret doesn't open (XTT_SECRET_KEY changed?)"))
 }
 
 enum Verdict {
@@ -242,12 +221,7 @@ enum Verdict {
 
 /// Check a TOTP code (and, when `recovery`, a recovery code) against the user's enabled
 /// TOTP, consuming the step or the recovery code on success.
-async fn check(
-    state: &AppState,
-    user_id: i64,
-    input: &str,
-    recovery: bool,
-) -> Result<Verdict, Failed> {
+async fn check(state: &AppState, user_id: i64, input: &str, recovery: bool) -> Result<Verdict, Failed> {
     let pool = state.store().pool();
     let row = match db::totp(pool, user_id).await {
         Ok(Some(r)) if r.enabled => r,
@@ -258,24 +232,16 @@ async fn check(
         Some(Code::Totp(code)) => {
             let secret = open_secret(state, user_id, &row)?;
             match verify(&secret, &code, session::now_secs() as u64, row.last_step) {
-                Some(step) => db::claim_totp_step(pool, user_id, step as i64)
-                    .await
-                    .map_err(|e| failed("totp", e))?,
+                Some(step) => db::claim_totp_step(pool, user_id, step as i64).await.map_err(|e| failed("totp", e))?,
                 None => false,
             }
         }
         Some(Code::Recovery(hash)) if recovery => {
-            db::use_recovery_code(pool, user_id, &hash, session::now_secs())
-                .await
-                .map_err(|e| failed("totp", e))?
+            db::use_recovery_code(pool, user_id, &hash, session::now_secs()).await.map_err(|e| failed("totp", e))?
         }
         _ => false,
     };
-    Ok(if ok {
-        Verdict::Accepted
-    } else {
-        Verdict::Rejected
-    })
+    Ok(if ok { Verdict::Accepted } else { Verdict::Rejected })
 }
 
 /// A wrong code on `s`: 403 `invalid_code`, or, once the session has used up its attempts,
@@ -284,18 +250,12 @@ async fn wrong_code(state: &AppState, s: &SessionUser) -> Response {
     if !state.mfa_failures().fail(&s.token_hash) {
         return error(StatusCode::FORBIDDEN, "invalid_code");
     }
-    tracing::warn!(
-        user_id = s.user.id,
-        "too many wrong TOTP codes; session revoked"
-    );
+    tracing::warn!(user_id = s.user.id, "too many wrong TOTP codes; session revoked");
     if let Err(e) = db::delete_session(state.store().pool(), &s.token_hash).await {
         return internal("totp lockout", e);
     }
     let mut r = error(StatusCode::UNAUTHORIZED, "locked_out");
-    r.headers_mut().append(
-        header::SET_COOKIE,
-        session::clear_cookie(state.config().secure_cookies()),
-    );
+    r.headers_mut().append(header::SET_COOKIE, session::clear_cookie(state.config().secure_cookies()));
     r
 }
 
@@ -324,11 +284,7 @@ async fn setup(State(state): State<AppState>, RequireUser(s): RequireUser) -> Re
 
 /// `POST /api/me/totp/enable {code}` → `{recovery_codes}`. 409 `setup_required` without a
 /// setup, `totp_enabled` if already on; 403 `invalid_code`.
-async fn enable(
-    State(state): State<AppState>,
-    RequireUser(s): RequireUser,
-    Json(body): Json<CodeBody>,
-) -> Response {
+async fn enable(State(state): State<AppState>, RequireUser(s): RequireUser, Json(body): Json<CodeBody>) -> Response {
     let pool = state.store().pool();
     let row = match db::totp(pool, s.user.id).await {
         Ok(Some(r)) if !r.enabled => r,
@@ -347,10 +303,8 @@ async fn enable(
         return error(StatusCode::FORBIDDEN, "invalid_code");
     };
     let codes = generate_recovery_codes();
-    let hashes: Vec<[u8; 32]> = codes
-        .iter()
-        .map(|c| hash_recovery(&normalize_recovery(c).expect("generated codes are valid")))
-        .collect();
+    let hashes: Vec<[u8; 32]> =
+        codes.iter().map(|c| hash_recovery(&normalize_recovery(c).expect("generated codes are valid"))).collect();
     match db::enable_totp(pool, s.user.id, step as i64, &hashes).await {
         Ok(true) => Json(json!({ "recovery_codes": codes })).into_response(),
         // A concurrent enable (or setup) got there first.
@@ -361,11 +315,7 @@ async fn enable(
 
 /// `POST /api/me/totp/disable {code}` (TOTP or recovery code) → 204. 409
 /// `totp_not_enabled`; 403 `invalid_code`; 401 `locked_out` after too many wrong codes.
-async fn disable(
-    State(state): State<AppState>,
-    RequireUser(s): RequireUser,
-    Json(body): Json<CodeBody>,
-) -> Response {
+async fn disable(State(state): State<AppState>, RequireUser(s): RequireUser, Json(body): Json<CodeBody>) -> Response {
     match check(&state, s.user.id, &body.code, true).await {
         Ok(Verdict::Accepted) => {}
         Ok(Verdict::Rejected) => return wrong_code(&state, &s).await,
@@ -382,11 +332,7 @@ async fn disable(
 /// `POST /auth/2fa {code}` (TOTP or unused recovery code) → 204 with a new, full session
 /// cookie. 401 `not_signed_in` without a pending session; 409 `not_pending` if already
 /// fully signed in; 403 `invalid_code`; 401 `locked_out` after too many wrong codes.
-async fn second_factor(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<CodeBody>,
-) -> Response {
+async fn second_factor(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<CodeBody>) -> Response {
     let s = match session::current(&state, &headers).await {
         Ok(Some(s)) if s.mfa_pending => s,
         Ok(Some(_)) => return error(StatusCode::CONFLICT, "not_pending"),
@@ -430,26 +376,13 @@ mod tests {
     fn code_window_is_plus_minus_one_step() {
         let now = 1_000_000_000u64;
         let cur = now / 30;
-        for (step, ok) in [
-            (cur - 2, false),
-            (cur - 1, true),
-            (cur, true),
-            (cur + 1, true),
-            (cur + 2, false),
-        ] {
+        for (step, ok) in [(cur - 2, false), (cur - 1, true), (cur, true), (cur + 1, true), (cur + 2, false)] {
             let code = code_at(SECRET, step);
-            assert_eq!(
-                verify(SECRET, &code, now, 0) == Some(step),
-                ok,
-                "step {step}"
-            );
+            assert_eq!(verify(SECRET, &code, now, 0) == Some(step), ok, "step {step}");
         }
         assert_eq!(verify(SECRET, "12345", now, 0), None);
         assert_eq!(verify(SECRET, "abcdef", now, 0), None);
-        assert_eq!(
-            verify(b"another secret 12345", &code_at(SECRET, cur), now, 0),
-            None
-        );
+        assert_eq!(verify(b"another secret 12345", &code_at(SECRET, cur), now, 0), None);
     }
 
     #[test]
@@ -462,15 +395,9 @@ mod tests {
         assert_eq!(verify(SECRET, &code, now, step as i64), None);
         assert_eq!(verify(SECRET, &code, now + 15, step as i64), None);
         // An older code from the window, after a newer one was used.
-        assert_eq!(
-            verify(SECRET, &code_at(SECRET, cur - 1), now, step as i64),
-            None
-        );
+        assert_eq!(verify(SECRET, &code_at(SECRET, cur - 1), now, step as i64), None);
         // The next step is still fine.
-        assert_eq!(
-            verify(SECRET, &code_at(SECRET, cur + 1), now, step as i64),
-            Some(cur + 1)
-        );
+        assert_eq!(verify(SECRET, &code_at(SECRET, cur + 1), now, step as i64), Some(cur + 1));
     }
 
     #[test]
@@ -486,10 +413,7 @@ mod tests {
         assert_eq!(parse_code(&c.to_uppercase()), Some(Code::Recovery(h)));
         assert_eq!(parse_code(&c.replace('-', " ")), Some(Code::Recovery(h)));
         // Look-alikes read as digits.
-        assert_eq!(
-            parse_code("oil0-0000-0000-0000"),
-            Some(Code::Recovery(hash_recovery("0110000000000000")))
-        );
+        assert_eq!(parse_code("oil0-0000-0000-0000"), Some(Code::Recovery(hash_recovery("0110000000000000"))));
         assert_eq!(parse_code("short"), None);
         assert_eq!(parse_code("uuuu-uuuu-uuuu-uuuu"), None);
         assert_eq!(parse_code(""), None);
@@ -499,39 +423,23 @@ mod tests {
 
     #[test]
     fn uri_and_qr() {
-        let user = db::User {
-            id: 3,
-            display_name: "Ann: the first".into(),
-            email: None,
-        };
+        let user = db::User { id: 3, display_name: "Ann: the first".into(), email: None };
         let uri = otpauth_uri(SECRET, &account_label(&user));
-        assert!(
-            uri.starts_with("otpauth://totp/xtt:Ann%20the%20first?"),
-            "{uri}"
-        );
+        assert!(uri.starts_with("otpauth://totp/xtt:Ann%20the%20first?"), "{uri}");
         assert!(uri.contains("secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"));
         assert!(uri.contains("issuer=xtt"));
         let svg = qr_svg(&uri);
         assert!(svg.contains("<svg"));
-        let anon = db::User {
-            id: 4,
-            display_name: ":".into(),
-            email: None,
-        };
+        let anon = db::User { id: 4, display_name: ":".into(), email: None };
         assert_eq!(account_label(&anon), "user 4");
     }
 
     #[tokio::test]
     async fn recovery_codes_are_single_use_and_steps_are_claimed_once() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::store::Store::open(&dir.path().join("t.db"))
-            .await
-            .unwrap();
+        let store = crate::store::Store::open(&dir.path().join("t.db")).await.unwrap();
         let pool = store.pool();
-        let db::SignIn::Created(uid) =
-            db::sign_in_identity(pool, "dev", "ann", "Ann", None, true, 0)
-                .await
-                .unwrap()
+        let db::SignIn::Created(uid) = db::sign_in_identity(pool, "dev", "ann", "Ann", None, true, 0).await.unwrap()
         else {
             panic!()
         };
@@ -542,10 +450,7 @@ mod tests {
         assert!(!db::totp_enabled(pool, uid).await.unwrap());
 
         let codes = generate_recovery_codes();
-        let hashes: Vec<_> = codes
-            .iter()
-            .map(|c| hash_recovery(&normalize_recovery(c).unwrap()))
-            .collect();
+        let hashes: Vec<_> = codes.iter().map(|c| hash_recovery(&normalize_recovery(c).unwrap())).collect();
         assert!(db::enable_totp(pool, uid, 10, &hashes).await.unwrap());
         assert!(db::totp_enabled(pool, uid).await.unwrap());
         // Enabled: setup can't replace the secret, enabling again is refused.
@@ -556,34 +461,14 @@ mod tests {
         assert!(db::claim_totp_step(pool, uid, 11).await.unwrap());
         assert!(!db::claim_totp_step(pool, uid, 11).await.unwrap());
 
-        assert!(
-            db::use_recovery_code(pool, uid, &hashes[0], 1)
-                .await
-                .unwrap()
-        );
-        assert!(
-            !db::use_recovery_code(pool, uid, &hashes[0], 2)
-                .await
-                .unwrap()
-        );
-        assert!(
-            db::use_recovery_code(pool, uid, &hashes[1], 3)
-                .await
-                .unwrap()
-        );
-        assert!(
-            !db::use_recovery_code(pool, uid + 1, &hashes[2], 3)
-                .await
-                .unwrap()
-        );
+        assert!(db::use_recovery_code(pool, uid, &hashes[0], 1).await.unwrap());
+        assert!(!db::use_recovery_code(pool, uid, &hashes[0], 2).await.unwrap());
+        assert!(db::use_recovery_code(pool, uid, &hashes[1], 3).await.unwrap());
+        assert!(!db::use_recovery_code(pool, uid + 1, &hashes[2], 3).await.unwrap());
 
         db::disable_totp(pool, uid).await.unwrap();
         assert!(db::totp(pool, uid).await.unwrap().is_none());
-        assert!(
-            !db::use_recovery_code(pool, uid, &hashes[2], 4)
-                .await
-                .unwrap()
-        );
+        assert!(!db::use_recovery_code(pool, uid, &hashes[2], 4).await.unwrap());
         store.close().await;
     }
 }

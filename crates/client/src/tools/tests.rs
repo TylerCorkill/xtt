@@ -344,7 +344,9 @@ fn double_arrow_tool_binds_both_ends_and_heads_are_editable() {
     assert_eq!(h.tools.tool, Tool::DoubleArrow);
     h.drag((50.0, 50.0), (350.0, 50.0), NONE);
     let ops = h.tools.take_ops();
-    let Some(Op::Create { kind, fields, .. }) = ops.iter().find(|o| matches!(o, Op::Create { .. })) else { panic!("create op") };
+    let Some(Op::Create { kind, fields, .. }) = ops.iter().find(|o| matches!(o, Op::Create { .. })) else {
+        panic!("create op")
+    };
     assert_eq!(*kind, ElementKind::Arrow);
     assert!(fields.contains(&Field::Arrowheads(Arrowheads::BOTH)), "{fields:?}");
     let arrow = h.tools.selection[0];
@@ -435,7 +437,9 @@ fn rounded_rect_tool_draws_styles_resizes_and_rotates() {
     assert_eq!(h.tools.tool, Tool::RoundedRectangle);
     h.drag((100.0, 100.0), (300.0, 200.0), NONE);
     let ops = h.tools.take_ops();
-    let Some(Op::Create { kind, id, .. }) = ops.iter().find(|o| matches!(o, Op::Create { .. })) else { panic!("create op") };
+    let Some(Op::Create { kind, id, .. }) = ops.iter().find(|o| matches!(o, Op::Create { .. })) else {
+        panic!("create op")
+    };
     assert_eq!(*kind, ElementKind::RoundedRectangle);
     let id = *id;
     assert_eq!(h.tools.tool, Tool::Select);
@@ -530,7 +534,8 @@ fn arrow_binds_to_rounded_rect_outline() {
     assert_eq!((e.bindings.start, e.bindings.end), (Some(a), None));
     let s = geom::abs_points(&e)[0];
     let half = pt(50.0, 50.0);
-    let d = xtt_doc::geom::sd_round_box(pt(s.x - 50.0, s.y - 50.0), half, xtt_doc::geom::round_rect_radius(100.0, 100.0));
+    let d =
+        xtt_doc::geom::sd_round_box(pt(s.x - 50.0, s.y - 50.0), half, xtt_doc::geom::round_rect_radius(100.0, 100.0));
     assert!((d - arrows::BIND_GAP).abs() < 1e-2, "start {s:?} is {d} off the outline");
     assert!(s.x < 100.0 + arrows::BIND_GAP, "inside the sharp corner: {s:?}");
 }
@@ -849,9 +854,29 @@ fn keymap_basics() {
     assert_eq!(command_for_key("]", "BracketRight", cmd), Some(Command::BringToFront));
     assert_eq!(command_for_key("c", "KeyC", cmd), None, "copy handled by DOM copy event");
     // DOM contract action names (DESIGN.md §Actions).
-    for a in ["undo", "redo", "zoom-in", "zoom-out", "zoom-reset", "zoom-fit", "toggle-grid", "toggle-tool-lock",
-        "delete", "duplicate", "copy", "cut", "paste", "select-all", "bring-forward", "send-backward",
-        "bring-to-front", "send-to-back", "toggle-lock", "zoom-selection", "export-png"] {
+    for a in [
+        "undo",
+        "redo",
+        "zoom-in",
+        "zoom-out",
+        "zoom-reset",
+        "zoom-fit",
+        "toggle-grid",
+        "toggle-tool-lock",
+        "delete",
+        "duplicate",
+        "copy",
+        "cut",
+        "paste",
+        "select-all",
+        "bring-forward",
+        "send-backward",
+        "bring-to-front",
+        "send-to-back",
+        "toggle-lock",
+        "zoom-selection",
+        "export-png",
+    ] {
         assert!(Command::from_action(a).is_some(), "{a}");
     }
     assert_eq!(Command::from_action("toggle-tool-lock"), Some(Command::ToggleToolLock));
@@ -1014,13 +1039,27 @@ fn merge_input_rules() {
     assert_eq!(merge_input(&mv(1, 1, 0.0), &mv(2, 1, 5.0), true), None, "different pointers");
     assert_eq!(merge_input(&mv(1, 0, 0.0), &mv(1, 1, 5.0), true), None, "buttons changed");
     let wheel = |x: f32, dx: f32, dy: f32, mods: Modifiers| InputEvent::Wheel { screen: pt(x, 0.0), dx, dy, mods };
-    assert_eq!(merge_input(&wheel(0.0, 1.0, 2.0, NONE), &wheel(9.0, 3.0, 4.0, NONE), true), Some(wheel(9.0, 4.0, 6.0, NONE)));
+    assert_eq!(
+        merge_input(&wheel(0.0, 1.0, 2.0, NONE), &wheel(9.0, 3.0, 4.0, NONE), true),
+        Some(wheel(9.0, 4.0, 6.0, NONE))
+    );
     assert_eq!(merge_input(&wheel(0.0, 0.0, 2.0, NONE), &wheel(0.0, 0.0, 2.0, SHIFT), true), None, "different mods");
     assert_eq!(merge_input(&wheel(0.0, 0.0, 2.0, SHIFT), &wheel(0.0, 1.0, 2.0, SHIFT), true), None);
     let ctrl = Modifiers { ctrl: true, ..NONE };
-    assert_eq!(merge_input(&wheel(5.0, 0.0, 10.0, ctrl), &wheel(5.0, 0.0, 20.0, ctrl), true), Some(wheel(5.0, 0.0, 30.0, ctrl)));
-    assert_eq!(merge_input(&wheel(5.0, 0.0, 10.0, ctrl), &wheel(6.0, 0.0, 20.0, ctrl), true), None, "zoom anchor moved");
-    assert_eq!(merge_input(&wheel(5.0, 0.0, 40.0, ctrl), &wheel(5.0, 0.0, 40.0, ctrl), true), None, "past the zoom clamp");
+    assert_eq!(
+        merge_input(&wheel(5.0, 0.0, 10.0, ctrl), &wheel(5.0, 0.0, 20.0, ctrl), true),
+        Some(wheel(5.0, 0.0, 30.0, ctrl))
+    );
+    assert_eq!(
+        merge_input(&wheel(5.0, 0.0, 10.0, ctrl), &wheel(6.0, 0.0, 20.0, ctrl), true),
+        None,
+        "zoom anchor moved"
+    );
+    assert_eq!(
+        merge_input(&wheel(5.0, 0.0, 40.0, ctrl), &wheel(5.0, 0.0, 40.0, ctrl), true),
+        None,
+        "past the zoom clamp"
+    );
     assert_eq!(merge_input(&mv(1, 1, 0.0), &wheel(0.0, 0.0, 1.0, NONE), true), None);
 }
 

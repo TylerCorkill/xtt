@@ -16,8 +16,8 @@
 
 pub mod hit;
 
-use std::cell::RefCell;
 use crate::idmap::{IdMap, IdSet};
+use std::cell::RefCell;
 
 use crate::render::Visible;
 use crate::render::frame::element_aabb as render_box;
@@ -162,12 +162,8 @@ impl Store {
 
     /// Rebuild the spatial index from scratch (bulk load).
     pub fn rebuild_index(&mut self) {
-        let entries: Vec<Entry> = self
-            .doc
-            .all()
-            .filter(|e| e.is_live())
-            .map(|e| Entry { id: e.id, aabb: element_aabb(e) })
-            .collect();
+        let entries: Vec<Entry> =
+            self.doc.all().filter(|e| e.is_live()).map(|e| Entry { id: e.id, aabb: element_aabb(e) }).collect();
         self.boxes = entries.iter().map(|e| (e.id, e.aabb)).collect();
         self.tree = RTree::bulk_load(entries);
         self.ranks.get_mut().stale = true;
@@ -247,7 +243,8 @@ impl Store {
         if ranks.stale {
             ranks.rebuild(&self.doc);
         }
-        let mut keyed: Vec<(u64, T)> = v.drain(..).map(|t| (ranks.rank.get(&el(&t).id).copied().unwrap_or(u64::MAX), t)).collect();
+        let mut keyed: Vec<(u64, T)> =
+            v.drain(..).map(|t| (ranks.rank.get(&el(&t).id).copied().unwrap_or(u64::MAX), t)).collect();
         keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| paint_cmp(el(&a.1), el(&b.1))));
         v.extend(keyed.into_iter().map(|(_, t)| t));
     }
@@ -320,7 +317,11 @@ impl Store {
             .filter_map(|en| {
                 let el = self.doc.get_live(en.id)?;
                 let ([x0, y0], [x1, y1]) = (en.aabb.lower(), en.aabb.upper());
-                Some(Visible { el, aabb: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, version: self.element_version(en.id) })
+                Some(Visible {
+                    el,
+                    aabb: Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 },
+                    version: self.element_version(en.id),
+                })
             })
             .collect();
         self.sort_paint(&mut v, |v| v.el);
@@ -335,10 +336,9 @@ impl Store {
             let (a, b) = e.bounds();
             acc = Some(match acc {
                 None => (a, b),
-                Some((lo, hi)) => (
-                    Point { x: lo.x.min(a.x), y: lo.y.min(a.y) },
-                    Point { x: hi.x.max(b.x), y: hi.y.max(b.y) },
-                ),
+                Some((lo, hi)) => {
+                    (Point { x: lo.x.min(a.x), y: lo.y.min(a.y) }, Point { x: hi.x.max(b.x), y: hi.y.max(b.y) })
+                }
             });
         }
         acc.map(|(a, b)| Rect { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y })
@@ -399,7 +399,12 @@ mod tests {
         let a = rect(&mut s, 0.0, 0.0, 10.0, 10.0);
         let b = rect(&mut s, 100.0, 100.0, 10.0, 10.0);
         assert_eq!(s.query(r(-5.0, -5.0, 20.0, 20.0)).len(), 1);
-        let mv = ops::set(&mut s.doc, 1, a, Field::Transform(Transform { x: 200.0, y: 0.0, w: 10.0, h: 10.0, rotation: 0.0 }));
+        let mv = ops::set(
+            &mut s.doc,
+            1,
+            a,
+            Field::Transform(Transform { x: 200.0, y: 0.0, w: 10.0, h: 10.0, rotation: 0.0 }),
+        );
         s.apply(&mv);
         assert!(s.query(r(-5.0, -5.0, 20.0, 20.0)).is_empty());
         assert_eq!(s.hit_test(Point { x: 205.0, y: 5.0 }, 0.0), Some(a));
@@ -451,7 +456,12 @@ mod tests {
         let mut s = Store::new();
         let a = rect(&mut s, 0.0, 0.0, 10.0, 10.0);
         let b = rect(&mut s, 50.0, 0.0, 10.0, 10.0);
-        let op = ops::create(&mut s.doc, 1, ElementKind::Arrow, vec![Field::Bindings(Bindings { start: Some(a), end: Some(b) })]);
+        let op = ops::create(
+            &mut s.doc,
+            1,
+            ElementKind::Arrow,
+            vec![Field::Bindings(Bindings { start: Some(a), end: Some(b) })],
+        );
         s.apply(&op);
         let arrow = op.id();
         let bound = |s: &Store, t| s.arrows_bound_to(t).collect::<Vec<_>>();

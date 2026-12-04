@@ -86,15 +86,7 @@ pub fn peer_channel(max_frames: usize, max_bytes: usize) -> (PeerTx, PeerRx) {
     let (tx, rx) = mpsc::channel(max_frames.max(1));
     let queued = Arc::new(AtomicUsize::new(0));
     let revoked = Arc::new(OnceLock::new());
-    (
-        PeerTx {
-            tx,
-            queued: queued.clone(),
-            max_bytes,
-            revoked: revoked.clone(),
-        },
-        PeerRx { rx, queued, revoked },
-    )
+    (PeerTx { tx, queued: queued.clone(), max_bytes, revoked: revoked.clone() }, PeerRx { rx, queued, revoked })
 }
 
 impl PeerTx {
@@ -246,12 +238,7 @@ struct PeerState {
 
 impl PeerState {
     fn to_peer(&self) -> Peer {
-        Peer {
-            client_id: self.client_id,
-            name: self.name.clone(),
-            color: self.color,
-            presence: self.presence.clone(),
-        }
+        Peer { client_id: self.client_id, name: self.name.clone(), color: self.color, presence: self.presence.clone() }
     }
 }
 
@@ -353,18 +340,15 @@ pub fn materialize(mut loaded: Loaded, retain_batches: u64, retain_bytes: usize)
     let stale_snapshot = loaded.snapshot.is_some() && format != SNAPSHOT_FORMAT;
     let (snapshot_seq, snapshot_bytes, mut doc) = match &loaded.snapshot {
         Some((s, b)) => {
-            let doc = decode_snapshot(format, b)
-                .with_context(|| format!("decode snapshot seq {s} (format {format})"))?;
+            let doc =
+                decode_snapshot(format, b).with_context(|| format!("decode snapshot seq {s} (format {format})"))?;
             (*s, b.len(), doc)
         }
         None => (0, 0, Document::new()),
     };
     let mut seq = snapshot_seq;
     let mut replayed_bytes = 0;
-    let mut log = OpLog {
-        base: snapshot_seq,
-        ..Default::default()
-    };
+    let mut log = OpLog { base: snapshot_seq, ..Default::default() };
     for (s, bytes) in loaded.ops {
         if s > snapshot_seq {
             // Snapshots/op batches can exceed the wire frame limit: decode without it.
@@ -381,16 +365,7 @@ pub fn materialize(mut loaded: Loaded, retain_batches: u64, retain_bytes: usize)
         log.reset(seq);
     }
     log.trim(retain_batches, retain_bytes);
-    Ok(Materialized {
-        doc,
-        seq,
-        snapshot_seq,
-        snapshot_bytes,
-        replayed_bytes,
-        log,
-        stale_snapshot,
-        acl,
-    })
+    Ok(Materialized { doc, seq, snapshot_seq, snapshot_bytes, replayed_bytes, log, stale_snapshot, acl })
 }
 
 /// Read a board from the store and materialize it on a blocking thread.
@@ -480,9 +455,7 @@ pub fn spawn(
                 snap: SnapshotState {
                     seq: m.snapshot_seq,
                     // Eligible right away if the replay was already long.
-                    at: Instant::now()
-                        .checked_sub(cfg.snapshot_min_interval)
-                        .unwrap_or_else(Instant::now),
+                    at: Instant::now().checked_sub(cfg.snapshot_min_interval).unwrap_or_else(Instant::now),
                     last_bytes: Arc::new(AtomicUsize::new(m.snapshot_bytes)),
                     logged_bytes: m.replayed_bytes,
                     task: None,
@@ -520,8 +493,7 @@ fn encode(msg: &ServerMsg) -> Outbound {
 
 impl BoardActor {
     async fn run(mut self, mut rx: mpsc::Receiver<BoardCmd>) {
-        let tick_every = (self.cfg.board_idle_evict / 4)
-            .clamp(Duration::from_millis(50), Duration::from_secs(5));
+        let tick_every = (self.cfg.board_idle_evict / 4).clamp(Duration::from_millis(50), Duration::from_secs(5));
         let mut tick = tokio::time::interval(tick_every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -602,32 +574,12 @@ impl BoardActor {
 
     async fn handle(&mut self, cmd: BoardCmd) {
         match cmd {
-            BoardCmd::Join {
-                conn_id,
-                client_id,
-                name,
-                last_seq,
-                user,
-                tx,
-                reply,
-            } => {
-                let j = JoinReq {
-                    conn_id,
-                    client_id,
-                    name,
-                    last_seq,
-                    user,
-                    tx,
-                    reply,
-                };
+            BoardCmd::Join { conn_id, client_id, name, last_seq, user, tx, reply } => {
+                let j = JoinReq { conn_id, client_id, name, last_seq, user, tx, reply };
                 self.join(j).await
             }
             BoardCmd::Leave { conn_id } => self.drop_peers(vec![conn_id], "left"),
-            BoardCmd::Ops {
-                conn_id,
-                batch_id,
-                ops,
-            } => self.ops(conn_id, batch_id, ops).await,
+            BoardCmd::Ops { conn_id, batch_id, ops } => self.ops(conn_id, batch_id, ops).await,
             BoardCmd::Presence { conn_id, presence } => {
                 let Some(p) = self.peers.get_mut(&conn_id) else {
                     return;
@@ -645,10 +597,7 @@ impl BoardActor {
                     return;
                 };
                 p.name = name.clone();
-                let msg = encode(&ServerMsg::PeerRenamed {
-                    client_id: p.client_id,
-                    name,
-                });
+                let msg = encode(&ServerMsg::PeerRenamed { client_id: p.client_id, name });
                 self.broadcast(&msg, Some(conn_id));
             }
             BoardCmd::Export { user, reply } => {
@@ -663,10 +612,7 @@ impl BoardActor {
                     if have == Some(self.seq) {
                         ThumbnailSource::Current
                     } else {
-                        ThumbnailSource::Doc {
-                            seq: self.seq,
-                            doc: self.doc.clone(),
-                        }
+                        ThumbnailSource::Doc { seq: self.seq, doc: self.doc.clone() }
                     }
                 });
                 let _ = reply.send(res);
@@ -698,13 +644,7 @@ impl BoardActor {
             .iter()
             // Never `Claim` here: the board has peers.
             .filter_map(|(c, p)| {
-                acl::decide(
-                    self.acl.as_ref(),
-                    p.user,
-                    self.seq,
-                    false,
-                    self.cfg.allow_unowned_boards,
-                )
+                acl::decide(self.acl.as_ref(), p.user, self.seq, false, self.cfg.allow_unowned_boards)
                     .as_read()
                     .err()
                     .map(|d| (*c, d))
@@ -721,10 +661,7 @@ impl BoardActor {
         let mut ids = Vec::with_capacity(conns.len());
         for (conn, d) in conns {
             if let Some(p) = self.peers.get(&conn) {
-                let _ = p.tx.try_send(encode(&ServerMsg::Error {
-                    code: d.error_code(),
-                    message: d.message().into(),
-                }));
+                let _ = p.tx.try_send(encode(&ServerMsg::Error { code: d.error_code(), message: d.message().into() }));
                 p.tx.revoke(d);
                 ids.push(conn);
             }
@@ -808,13 +745,7 @@ impl BoardActor {
     /// Access for `user` now. Joiners waiting on a claim count as peers.
     fn decide(&self, user: Option<UserId>) -> Decision {
         let peers_empty = self.peers.is_empty() && self.claim.is_none();
-        acl::decide(
-            self.acl.as_ref(),
-            user,
-            self.seq,
-            peers_empty,
-            self.cfg.allow_unowned_boards,
-        )
+        acl::decide(self.acl.as_ref(), user, self.seq, peers_empty, self.cfg.allow_unowned_boards)
     }
 
     async fn join(&mut self, j: JoinReq) {
@@ -831,14 +762,8 @@ impl BoardActor {
                 let owner = user.expect("only a signed-in user claims");
                 tracing::info!(owner, client_id = j.client_id, "claiming board");
                 self.acl = Some(Acl::claimed(owner));
-                let done = self
-                    .store
-                    .claim_board(self.id.clone(), owner, crate::accounts::session::now_secs())
-                    .await;
-                self.claim = Some(PendingClaim {
-                    done,
-                    joins: vec![j],
-                });
+                let done = self.store.claim_board(self.id.clone(), owner, crate::accounts::session::now_secs()).await;
+                self.claim = Some(PendingClaim { done, joins: vec![j] });
                 self.idle_since = None;
                 return;
             }
@@ -870,23 +795,10 @@ impl BoardActor {
     }
 
     fn admit(&mut self, j: JoinReq) {
-        let JoinReq {
-            conn_id,
-            client_id,
-            name,
-            last_seq,
-            user,
-            tx,
-            reply,
-        } = j;
+        let JoinReq { conn_id, client_id, name, last_seq, user, tx, reply } = j;
         // Same client id already connected (e.g. reconnect before the old socket timed
         // out): the new connection wins.
-        let dups: Vec<u64> = self
-            .peers
-            .iter()
-            .filter(|(_, p)| p.client_id == client_id)
-            .map(|(c, _)| *c)
-            .collect();
+        let dups: Vec<u64> = self.peers.iter().filter(|(_, p)| p.client_id == client_id).map(|(c, _)| *c).collect();
         if !dups.is_empty() {
             self.drop_peers(dups, "replaced by new connection");
         }
@@ -898,9 +810,8 @@ impl BoardActor {
             None => self.snapshot_section(),
         };
         let peers: Vec<Peer> = self.peers.values().map(PeerState::to_peer).collect();
-        let welcome = Bytes::from(xtt_protocol::compress_server_frame(frame::welcome(
-            client_id, color, self.seq, &sync, &peers,
-        )));
+        let welcome =
+            Bytes::from(xtt_protocol::compress_server_frame(frame::welcome(client_id, color, self.seq, &sync, &peers)));
         if !tx.try_send(welcome) {
             return;
         }
@@ -915,15 +826,7 @@ impl BoardActor {
             tx,
             joined_seq: self.seq,
         };
-        tracing::info!(
-            client_id,
-            conn_id,
-            ?last_seq,
-            seq = self.seq,
-            sync = kind,
-            bytes = sync.len(),
-            "peer joined"
-        );
+        tracing::info!(client_id, conn_id, ?last_seq, seq = self.seq, sync = kind, bytes = sync.len(), "peer joined");
         let msg = encode(&ServerMsg::PeerJoined(peer.to_peer()));
         self.broadcast(&msg, None);
         self.peers.insert(conn_id, peer);
@@ -936,12 +839,7 @@ impl BoardActor {
         };
         let from = peer.client_id;
         if ops.is_empty() {
-            self.pending.push_back(Pending {
-                seq: self.seq,
-                from_conn: conn_id,
-                batch_id,
-                remote: None,
-            });
+            self.pending.push_back(Pending { seq: self.seq, from_conn: conn_id, batch_id, remote: None });
             self.release();
             return;
         }
@@ -950,31 +848,20 @@ impl BoardActor {
         let n = ops.len();
         for op in ops {
             if let Applied::UnknownElement(id) = self.doc.apply_owned(op) {
-                tracing::debug!(
-                    client_id = from,
-                    ?id,
-                    "Set for unknown element (kept in log)"
-                );
+                tracing::debug!(client_id = from, ?id, "Set for unknown element (kept in log)");
             }
         }
         self.seq += 1;
         let seq = self.seq;
         self.welcome_snapshot = None;
         // Waits only when the store's queue is over budget (backpressure).
-        self.store
-            .append(self.id.clone(), seq, body.clone(), self.durable_tx.clone())
-            .await;
+        self.store.append(self.id.clone(), seq, body.clone(), self.durable_tx.clone()).await;
         let remote = Bytes::from(xtt_protocol::compress_server_frame(frame::remote_ops(from, seq, &body)));
         tracing::debug!(client_id = from, seq, batch_id, n, "ops accepted");
         self.snap.logged_bytes += body.len();
         self.log.push(seq, body);
         self.log.trim(self.cfg.retain_ops, self.cfg.retain_bytes);
-        self.pending.push_back(Pending {
-            seq,
-            from_conn: conn_id,
-            batch_id,
-            remote: Some(remote),
-        });
+        self.pending.push_back(Pending { seq, from_conn: conn_id, batch_id, remote: Some(remote) });
         self.maybe_snapshot();
     }
 
@@ -1030,27 +917,17 @@ impl BoardActor {
     /// Deliver Acks/RemoteOps for every batch that is now durable.
     fn release(&mut self) {
         let mut dead = Vec::new();
-        while self
-            .pending
-            .front()
-            .is_some_and(|p| p.seq <= self.durable_seq)
-        {
+        while self.pending.front().is_some_and(|p| p.seq <= self.durable_seq) {
             let p = self.pending.pop_front().unwrap();
             if let Some(peer) = self.peers.get(&p.from_conn) {
-                let ack = encode(&ServerMsg::Ack {
-                    batch_id: p.batch_id,
-                    seq: p.seq,
-                });
+                let ack = encode(&ServerMsg::Ack { batch_id: p.batch_id, seq: p.seq });
                 if !peer.tx.try_send(ack) {
                     dead.push(p.from_conn);
                 }
             }
             if let Some(remote) = &p.remote {
                 for (cid, peer) in &self.peers {
-                    if *cid != p.from_conn
-                        && peer.joined_seq < p.seq
-                        && !peer.tx.try_send(remote.clone())
-                    {
+                    if *cid != p.from_conn && peer.joined_seq < p.seq && !peer.tx.try_send(remote.clone()) {
                         dead.push(*cid);
                     }
                 }
@@ -1105,12 +982,7 @@ impl BoardActor {
             let Some(p) = self.peers.remove(&conn) else {
                 continue;
             };
-            tracing::info!(
-                client_id = p.client_id,
-                conn_id = conn,
-                reason,
-                "peer removed"
-            );
+            tracing::info!(client_id = p.client_id, conn_id = conn, reason, "peer removed");
             let still_here = self.peers.values().any(|o| o.client_id == p.client_id);
             if !still_here {
                 let msg = encode(&ServerMsg::PeerLeft(p.client_id));
@@ -1136,10 +1008,7 @@ mod tests {
         Op::Create {
             id: ElementId::new(),
             kind: ElementKind::Rectangle,
-            stamp: Stamp {
-                lamport: l,
-                client: 1,
-            },
+            stamp: Stamp { lamport: l, client: 1 },
             fields: vec![],
         }
     }
@@ -1179,11 +1048,7 @@ mod tests {
             Loaded {
                 snapshot_format: SNAPSHOT_FORMAT,
                 snapshot: None,
-                ops: vec![
-                    (1, enc(vec![create(1)])),
-                    (2, enc(vec![create(2)])),
-                    (3, enc(vec![create(3)])),
-                ],
+                ops: vec![(1, enc(vec![create(1)])), (2, enc(vec![create(2)])), (3, enc(vec![create(3)]))],
                 acl: None,
             },
             2,

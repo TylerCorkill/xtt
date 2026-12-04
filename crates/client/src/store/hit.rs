@@ -1,6 +1,8 @@
 //! Precise per-kind hit-testing in element-local space (rotation removed).
 
-use xtt_doc::geom::{arrowhead_pad, dist_to_ellipse, dist_to_polyline, label_box, point_in_polygon, round_rect_radius, sd_round_box};
+use xtt_doc::geom::{
+    arrowhead_pad, dist_to_ellipse, dist_to_polyline, label_box, point_in_polygon, round_rect_radius, sd_round_box,
+};
 use xtt_doc::{Arrowhead, Element, ElementKind, Point};
 
 fn span(a: f32, len: f32) -> (f32, f32) {
@@ -54,9 +56,7 @@ fn hit_with_fill(e: &Element, p: Point, tolerance: f32, filled: bool) -> bool {
     let reach = tolerance.max(0.0) + e.stroke_width.max(0.0) / 2.0;
     let in_box = |pad: f32| l.x >= x0 - pad && l.x <= x1 + pad && l.y >= y0 - pad && l.y <= y1 + pad;
     match e.kind {
-        ElementKind::Rectangle => {
-            (filled && in_box(0.0)) || dist_to_box_outline(l, x0, x1, y0, y1) <= reach
-        }
+        ElementKind::Rectangle => (filled && in_box(0.0)) || dist_to_box_outline(l, x0, x1, y0, y1) <= reach,
         ElementKind::RoundedRectangle => {
             let half = Point { x: (x1 - x0) / 2.0, y: (y1 - y0) / 2.0 };
             let q = Point { x: l.x - (x0 + half.x), y: l.y - (y0 + half.y) };

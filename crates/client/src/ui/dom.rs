@@ -2,8 +2,8 @@
 //! diffed against the value last written, which is kept on the Rust side, so `sync` doesn't
 //! read the DOM back (each read crosses the JS boundary).
 
-use super::format::*;
 use super::Mixed;
+use super::format::*;
 use crate::camera::Camera;
 use crate::net::Denied;
 use crate::tools::{Style, TextEdit, Tool, ToolGroup};
@@ -216,7 +216,8 @@ impl Ui {
         let mut group_buttons = Vec::new();
         let mut group_items = Vec::new();
         for g in ToolGroup::ALL {
-            if let Some(b) = query_all(&doc, &format!("#toolbar [data-tool-group=\"{}\"]", g.name())).into_iter().next() {
+            if let Some(b) = query_all(&doc, &format!("#toolbar [data-tool-group=\"{}\"]", g.name())).into_iter().next()
+            {
                 group_buttons.push((b, g));
             }
             for e in query_all(&doc, &format!("#{}-menu [data-tool]", g.name())) {
@@ -243,10 +244,28 @@ impl Ui {
             .collect();
         let mut el = HashMap::new();
         for id in [
-            "style-panel", "zoom-level", "btn-undo", "btn-redo", "btn-grid", "tool-lock", "conn-status",
-            "conn-pending", "presence", "peer-count", "empty-state", "context-menu", "sr-status",
-            "notice-fallback", "fatal", "fatal-detail", "self-avatar", "tpl-avatar", "access-gate",
-            "access-gate-title", "access-gate-msg", "access-gate-signin",
+            "style-panel",
+            "zoom-level",
+            "btn-undo",
+            "btn-redo",
+            "btn-grid",
+            "tool-lock",
+            "conn-status",
+            "conn-pending",
+            "presence",
+            "peer-count",
+            "empty-state",
+            "context-menu",
+            "sr-status",
+            "notice-fallback",
+            "fatal",
+            "fatal-detail",
+            "self-avatar",
+            "tpl-avatar",
+            "access-gate",
+            "access-gate-title",
+            "access-gate-msg",
+            "access-gate-signin",
         ] {
             if let Some(e) = doc.get_element_by_id(id) {
                 el.insert(id, e);
@@ -321,7 +340,10 @@ impl Ui {
             set_text(&t, "A new version of xtt is available");
         }
         if let Some(m) = self.doc.get_element_by_id("fatal-msg") {
-            set_text(&m, "This tab is running an older client than the server. Reload to keep drawing — your synced work is safe.");
+            set_text(
+                &m,
+                "This tab is running an older client than the server. Reload to keep drawing — your synced work is safe.",
+            );
         }
         if let Some(d) = self.get("fatal-detail") {
             set_text(d, "protocol version mismatch (close 4001)");

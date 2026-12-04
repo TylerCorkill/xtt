@@ -35,8 +35,13 @@ pub fn arb_zkey() -> impl Strategy<Value = String> {
 }
 
 pub fn arb_transform() -> impl Strategy<Value = Transform> {
-    (arb_f32(), arb_f32(), arb_f32(), arb_f32(), -6.3f32..6.3)
-        .prop_map(|(x, y, w, h, rotation)| Transform { x, y, w, h, rotation })
+    (arb_f32(), arb_f32(), arb_f32(), arb_f32(), -6.3f32..6.3).prop_map(|(x, y, w, h, rotation)| Transform {
+        x,
+        y,
+        w,
+        h,
+        rotation,
+    })
 }
 
 pub fn arb_id_from(pool: Vec<ElementId>) -> impl Strategy<Value = ElementId> {
@@ -86,14 +91,14 @@ pub fn arb_op() -> impl Strategy<Value = Op> {
 
 /// An element built by applying random fields with random stamps.
 pub fn arb_element() -> impl Strategy<Value = Element> {
-    (arb_element_id(), arb_kind(), arb_stamp(), proptest::collection::vec((arb_stamp(), arb_field()), 0..6))
-        .prop_map(|(id, kind, ks, fields)| {
+    (arb_element_id(), arb_kind(), arb_stamp(), proptest::collection::vec((arb_stamp(), arb_field()), 0..6)).prop_map(
+        |(id, kind, ks, fields)| {
             let mut d = Document::new();
             d.apply(&Op::Create { id, kind, stamp: ks, fields: vec![] });
             for (stamp, field) in fields {
                 d.apply(&Op::Set { id, stamp, field });
             }
             d.get(id).cloned().unwrap_or_else(|| Element::new(id, kind))
-        })
+        },
+    )
 }
-

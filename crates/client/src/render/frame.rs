@@ -198,7 +198,10 @@ pub fn element_aabb(el: &Element) -> Rect {
             // Points may lie outside the transform box; `bounds()` covers them + arrowheads.
             let (a, b) = el.bounds();
             let extra = 1.0 + if el.kind == ElementKind::Freehand { sw * 0.5 + 1.0 } else { 0.0 };
-            r = rect_union(r, Rect { x: a.x - extra, y: a.y - extra, w: b.x - a.x + 2.0 * extra, h: b.y - a.y + 2.0 * extra });
+            r = rect_union(
+                r,
+                Rect { x: a.x - extra, y: a.y - extra, w: b.x - a.x + 2.0 * extra, h: b.y - a.y + 2.0 * extra },
+            );
         }
         _ => {}
     }
@@ -227,7 +230,10 @@ pub fn intersects(a: &Rect, b: &Rect) -> bool {
 
 /// Is `inner` fully inside `outer`?
 pub fn contains(outer: &Rect, inner: &Rect) -> bool {
-    inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h
+    inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.x + inner.w <= outer.x + outer.w
+        && inner.y + inner.h <= outer.y + outer.h
 }
 
 /// `r` grown by `frac` of its size on each side.
@@ -398,9 +404,14 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
     let t = &el.transform;
     let key = el.id.0.as_u128();
     let (x, y, wrap, align, vcenter, color) = match el.kind {
-        ElementKind::Text => {
-            (t.x, t.y, (t.w > 1.0).then_some(t.w), Align::Left, None, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
-        }
+        ElementKind::Text => (
+            t.x,
+            t.y,
+            (t.w > 1.0).then_some(t.w),
+            Align::Left,
+            None,
+            paths::with_opacity(theme.color(el.stroke_color), el.opacity),
+        ),
         ElementKind::Sticky => (
             t.x + STICKY_PADDING,
             t.y + STICKY_PADDING,
@@ -411,7 +422,14 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
         ),
         _ => {
             let (o, s) = label_box(el)?;
-            (o.x, o.y, Some(s.x), Align::Center, Some(s.y), paths::with_opacity(theme.color(el.stroke_color), el.opacity))
+            (
+                o.x,
+                o.y,
+                Some(s.x),
+                Align::Center,
+                Some(s.y),
+                paths::with_opacity(theme.color(el.stroke_color), el.opacity),
+            )
         }
     };
     let sig = text_sig(&el.text, version, el.font_size, wrap, align);
@@ -462,7 +480,12 @@ pub fn build_content(
         let (rect, v) = (v.aabb, v.version);
         let text_rect = if e.kind == ElementKind::Sticky {
             let t = &e.transform;
-            Some(Rect { x: t.x + STICKY_PADDING, y: t.y + STICKY_PADDING, w: (t.w - 2.0 * STICKY_PADDING).max(0.0), h: (t.h - 2.0 * STICKY_PADDING).max(0.0) })
+            Some(Rect {
+                x: t.x + STICKY_PADDING,
+                y: t.y + STICKY_PADDING,
+                w: (t.w - 2.0 * STICKY_PADDING).max(0.0),
+                h: (t.h - 2.0 * STICKY_PADDING).max(0.0),
+            })
         } else if e.text.is_empty() {
             None
         } else {
@@ -513,7 +536,11 @@ pub fn build_content(
                 out.texts.push(t);
             }
         }
-        out.layers.push(Layer { shapes: s0..out.shapes.len() as u32, indices: i0..out.mesh.indices.len() as u32, texts: t0..out.texts.len() });
+        out.layers.push(Layer {
+            shapes: s0..out.shapes.len() as u32,
+            indices: i0..out.mesh.indices.len() as u32,
+            texts: t0..out.texts.len(),
+        });
     }
 }
 
@@ -571,7 +598,15 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
     for sel in &ov.selection {
         let r = sel.rect;
         let c = [r.x + r.w * 0.5, r.y + r.h * 0.5];
-        let mut bx = outline_rect(c, [r.w.abs() * 0.5, r.h.abs() * 0.5], sel.rotation, KIND_RECT, 0.0, SELECTION_STROKE_PX / zoom, accent);
+        let mut bx = outline_rect(
+            c,
+            [r.w.abs() * 0.5, r.h.abs() * 0.5],
+            sel.rotation,
+            KIND_RECT,
+            0.0,
+            SELECTION_STROKE_PX / zoom,
+            accent,
+        );
         if sel.id.is_none() {
             bx.kind |= dash_bits(StrokeStyle::Dashed); // multi-selection group box
         }
@@ -681,7 +716,15 @@ pub fn grid_instance(view: Rect, zoom: f32, dot: Color) -> ShapeInstance {
     }
 }
 
-fn outline_rect(center: [f32; 2], half: [f32; 2], rotation: f32, kind: u32, radius: f32, sw: f32, color: Color) -> ShapeInstance {
+fn outline_rect(
+    center: [f32; 2],
+    half: [f32; 2],
+    rotation: f32,
+    kind: u32,
+    radius: f32,
+    sw: f32,
+    color: Color,
+) -> ShapeInstance {
     ShapeInstance { center, half, params: [rotation, sw, radius, 1.0], kind, fill: [0; 4], stroke: color.0, _pad: 0 }
 }
 
@@ -904,7 +947,11 @@ mod tests {
     #[test]
     fn editing_text_is_skipped_and_preview_drawn() {
         let els = vec![el(ElementKind::Text, 0.0, 0.0), el(ElementKind::Sticky, 300.0, 0.0)];
-        let ov = Overlay { editing_text: Some(els[1].id), preview: Some(el(ElementKind::Rectangle, 600.0, 0.0)), ..Default::default() };
+        let ov = Overlay {
+            editing_text: Some(els[1].id),
+            preview: Some(el(ElementKind::Rectangle, 600.0, 0.0)),
+            ..Default::default()
+        };
         let f = build(&els, &ov);
         assert_eq!(f.content.texts.len(), 1);
         assert_eq!(f.content.shapes.len(), 1, "sticky body");
@@ -929,7 +976,12 @@ mod tests {
 
     #[test]
     fn handles_are_constant_screen_size() {
-        let sel = SelectionBox { id: None, rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 }, rotation: 0.0, show_handles: true };
+        let sel = SelectionBox {
+            id: None,
+            rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 },
+            rotation: 0.0,
+            show_handles: true,
+        };
         let ov = Overlay { selection: vec![sel.clone()], ..Default::default() };
         let f = build(&[], &ov);
         // outline + stem + 8 handles + rotate handle
@@ -954,7 +1006,11 @@ mod tests {
     #[test]
     fn remote_cursor_overlay() {
         let ov = Overlay {
-            remote_cursors: vec![RemoteCursor { world: Point { x: 5.0, y: 5.0 }, color: Color([200, 0, 0, 255]), name: "Ann".into() }],
+            remote_cursors: vec![RemoteCursor {
+                world: Point { x: 5.0, y: 5.0 },
+                color: Color([200, 0, 0, 255]),
+                name: "Ann".into(),
+            }],
             show_grid: true,
             ..Default::default()
         };
@@ -986,7 +1042,8 @@ mod tests {
     #[test]
     fn stress_grid_has_few_layers_and_culls() {
         // 5,000 mixed, non-overlapping elements (like a dense real board) → O(1) layers.
-        let kinds = [ElementKind::Rectangle, ElementKind::Arrow, ElementKind::Text, ElementKind::Sticky, ElementKind::Freehand];
+        let kinds =
+            [ElementKind::Rectangle, ElementKind::Arrow, ElementKind::Text, ElementKind::Sticky, ElementKind::Freehand];
         let els: Vec<Element> = (0..5000)
             .map(|i| {
                 let k = kinds[i % kinds.len()];
@@ -994,7 +1051,8 @@ mod tests {
                 e.transform.w = 70.0;
                 e.transform.h = 60.0;
                 if k == ElementKind::Freehand {
-                    e.points = (0..40).map(|j| Point { x: j as f32 * 1.7, y: 30.0 + (j as f32 * 0.4).sin() * 25.0 }).collect();
+                    e.points =
+                        (0..40).map(|j| Point { x: j as f32 * 1.7, y: 30.0 + (j as f32 * 0.4).sin() * 25.0 }).collect();
                 }
                 e
             })
@@ -1044,8 +1102,16 @@ mod tests {
             theme: Theme::Dark,
             erasing: vec![red.id],
             remote_cursors: vec![
-                RemoteCursor { world: Point { x: 5.0, y: 500.0 }, color: Color([250, 176, 5, 255]), name: "Amber".into() },
-                RemoteCursor { world: Point { x: 300.0, y: 500.0 }, color: Color([224, 49, 49, 255]), name: "Red".into() },
+                RemoteCursor {
+                    world: Point { x: 5.0, y: 500.0 },
+                    color: Color([250, 176, 5, 255]),
+                    name: "Amber".into(),
+                },
+                RemoteCursor {
+                    world: Point { x: 300.0, y: 500.0 },
+                    color: Color([224, 49, 49, 255]),
+                    name: "Red".into(),
+                },
             ],
             ..Default::default()
         };
@@ -1082,7 +1148,20 @@ mod tests {
 
     #[test]
     fn peer_palette_ink_matches_spec() {
-        let pal = [[224, 49, 49], [11, 114, 133], [250, 176, 5], [112, 72, 232], [130, 201, 30], [214, 51, 108], [25, 113, 194], [253, 126, 20], [43, 122, 57], [174, 62, 201], [77, 171, 247], [141, 90, 43]];
+        let pal = [
+            [224, 49, 49],
+            [11, 114, 133],
+            [250, 176, 5],
+            [112, 72, 232],
+            [130, 201, 30],
+            [214, 51, 108],
+            [25, 113, 194],
+            [253, 126, 20],
+            [43, 122, 57],
+            [174, 62, 201],
+            [77, 171, 247],
+            [141, 90, 43],
+        ];
         for (i, c) in pal.iter().enumerate() {
             let dark = ink_for(Color([c[0], c[1], c[2], 255])) == LIGHT_INK;
             assert_eq!(dark, [2, 4, 7, 10].contains(&i), "palette index {i}");

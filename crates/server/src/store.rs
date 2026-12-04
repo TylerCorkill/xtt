@@ -214,22 +214,15 @@ impl Store {
             .await
             .with_context(|| format!("open sqlite db {}", path.display()))?;
         for stmt in SCHEMA {
-            sqlx::query(*stmt)
-                .execute(&pool)
-                .await
-                .context("create schema")?;
+            sqlx::query(*stmt).execute(&pool).await.context("create schema")?;
         }
-        let has_format: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pragma_table_info('snapshots') WHERE name = 'format'",
-        )
-        .fetch_one(&pool)
-        .await
-        .context("inspect schema")?;
-        if has_format == 0 {
-            sqlx::query(ADD_FORMAT)
-                .execute(&pool)
+        let has_format: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('snapshots') WHERE name = 'format'")
+                .fetch_one(&pool)
                 .await
-                .context("add snapshots.format")?;
+                .context("inspect schema")?;
+        if has_format == 0 {
+            sqlx::query(ADD_FORMAT).execute(&pool).await.context("add snapshots.format")?;
         }
         for (col, alter) in BOARDS_COLUMNS {
             let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('boards') WHERE name = ?")
@@ -238,10 +231,7 @@ impl Store {
                 .await
                 .context("inspect schema")?;
             if has == 0 {
-                sqlx::query(*alter)
-                    .execute(&pool)
-                    .await
-                    .with_context(|| format!("add boards.{col}"))?;
+                sqlx::query(*alter).execute(&pool).await.with_context(|| format!("add boards.{col}"))?;
             }
         }
         for stmt in BOARDS_INDEXES {
@@ -274,13 +264,7 @@ impl Store {
         let Ok(permit) = self.op_bytes.clone().acquire_many_owned(n).await else {
             return;
         };
-        let cmd = OpCmd::Append {
-            board,
-            seq,
-            bytes,
-            durable,
-            _permit: permit,
-        };
+        let cmd = OpCmd::Append { board, seq, bytes, durable, _permit: permit };
         if self.ops_tx.send(cmd).await.is_err() {
             tracing::error!("store writer gone; write dropped");
         }
@@ -296,13 +280,7 @@ impl Store {
         prune_through: Option<u64>,
         thumbnail: Option<Option<String>>,
     ) {
-        let cmd = SnapCmd::Write {
-            board,
-            seq,
-            bytes,
-            prune_through,
-            thumbnail,
-        };
+        let cmd = SnapCmd::Write { board, seq, bytes, prune_through, thumbnail };
         if self.snap_tx.blocking_send(cmd).is_err() {
             tracing::error!("snapshot writer gone; snapshot dropped");
         }
@@ -325,12 +303,7 @@ impl Store {
     /// the board already had an owner).
     pub async fn claim_board(&self, board: Arc<str>, owner: UserId, created_at: i64) -> oneshot::Receiver<bool> {
         let (done, rx) = oneshot::channel();
-        let cmd = OpCmd::ClaimBoard {
-            board,
-            owner,
-            created_at,
-            done,
-        };
+        let cmd = OpCmd::ClaimBoard { board, owner, created_at, done };
         if self.ops_tx.send(cmd).await.is_err() {
             tracing::error!("store writer gone; claim dropped");
         }
@@ -398,12 +371,10 @@ impl Store {
     /// Read a board's ACL, latest snapshot and retained ops (undecoded).
     pub async fn load(&self, board: &str) -> anyhow::Result<Loaded> {
         let acl = self.board_acl(board).await?;
-        let snap = sqlx::query(
-            "SELECT seq, bytes, format FROM snapshots WHERE board_id = ? ORDER BY seq DESC LIMIT 1",
-        )
-        .bind(board)
-        .fetch_optional(&self.pool)
-        .await?;
+        let snap = sqlx::query("SELECT seq, bytes, format FROM snapshots WHERE board_id = ? ORDER BY seq DESC LIMIT 1")
+            .bind(board)
+            .fetch_optional(&self.pool)
+            .await?;
         let mut snapshot_format = SNAPSHOT_FORMAT;
         let snapshot = match snap {
             Some(row) => {
@@ -424,12 +395,7 @@ impl Store {
             let bytes: Vec<u8> = row.try_get("bytes")?;
             ops.push((seq as u64, Bytes::from(bytes)));
         }
-        Ok(Loaded {
-            snapshot,
-            ops,
-            snapshot_format,
-            acl,
-        })
+        Ok(Loaded { snapshot, ops, snapshot_format, acl })
     }
 
     /// Flush and stop the background tasks, checkpoint, then close the pool.
@@ -439,10 +405,7 @@ impl Store {
             h.abort();
             let _ = h.await;
         }
-        if let Err(e) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&self.pool)
-            .await
-        {
+        if let Err(e) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&self.pool).await {
             tracing::warn!(error = %e, "final WAL checkpoint failed");
         }
         self.pool.close().await;
@@ -477,19 +440,10 @@ async fn op_writer(pool: SqlitePool, mut rx: mpsc::Receiver<OpCmd>) {
         for cmd in buf.drain(..) {
             match cmd {
                 OpCmd::Flush(tx) => flushes.push(tx),
-                OpCmd::ClaimBoard {
-                    board,
-                    owner,
-                    created_at,
-                    done,
-                } => claims.push((board, owner, created_at, done)),
-                OpCmd::Append {
-                    board,
-                    seq,
-                    bytes,
-                    durable,
-                    _permit,
-                } => writes.push((board, seq, bytes, durable, _permit)),
+                OpCmd::ClaimBoard { board, owner, created_at, done } => claims.push((board, owner, created_at, done)),
+                OpCmd::Append { board, seq, bytes, durable, _permit } => {
+                    writes.push((board, seq, bytes, durable, _permit))
+                }
             }
         }
         if !writes.is_empty() {
@@ -602,13 +556,7 @@ async fn snapshot_writer(pool: SqlitePool, mut rx: mpsc::Receiver<SnapCmd>) {
             SnapCmd::Flush(tx) => {
                 let _ = tx.send(());
             }
-            SnapCmd::Write {
-                board,
-                seq,
-                bytes,
-                prune_through,
-                thumbnail,
-            } => {
+            SnapCmd::Write { board, seq, bytes, prune_through, thumbnail } => {
                 if let Some(svg) = &thumbnail {
                     with_retry("sqlite thumbnail write", || async {
                         put_thumbnail(&pool, &board, seq, svg.as_deref()).await
@@ -617,15 +565,13 @@ async fn snapshot_writer(pool: SqlitePool, mut rx: mpsc::Receiver<SnapCmd>) {
                 }
                 let wrote = with_retry("sqlite snapshot write", || async {
                     let mut tx = pool.begin().await?;
-                    sqlx::query(
-                        "INSERT OR REPLACE INTO snapshots (board_id, seq, bytes, format) VALUES (?, ?, ?, ?)",
-                    )
-                    .bind(&*board)
-                    .bind(seq as i64)
-                    .bind(bytes.as_slice())
-                    .bind(SNAPSHOT_FORMAT)
-                    .execute(&mut *tx)
-                    .await?;
+                    sqlx::query("INSERT OR REPLACE INTO snapshots (board_id, seq, bytes, format) VALUES (?, ?, ?, ?)")
+                        .bind(&*board)
+                        .bind(seq as i64)
+                        .bind(bytes.as_slice())
+                        .bind(SNAPSHOT_FORMAT)
+                        .execute(&mut *tx)
+                        .await?;
                     sqlx::query("DELETE FROM snapshots WHERE board_id = ? AND seq < ?")
                         .bind(&*board)
                         .bind(seq as i64)
@@ -657,10 +603,7 @@ async fn checkpointer(pool: SqlitePool) {
     loop {
         tick.tick().await;
         // PASSIVE never blocks writers or readers; it copies what it can.
-        if let Err(e) = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
-            .execute(&pool)
-            .await
-        {
+        if let Err(e) = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)").execute(&pool).await {
             tracing::warn!(error = %e, "WAL checkpoint failed");
         }
     }
@@ -705,9 +648,7 @@ mod tests {
         // board actor does).
         let s2 = store.clone();
         let bytes = postcard::to_allocvec(&got).unwrap();
-        tokio::task::spawn_blocking(move || s2.snapshot_blocking("b".into(), 5, bytes, None, None))
-            .await
-            .unwrap();
+        tokio::task::spawn_blocking(move || s2.snapshot_blocking("b".into(), 5, bytes, None, None)).await.unwrap();
         store.flush().await;
         let loaded = store.load("b").await.unwrap();
         assert_eq!(loaded.snapshot_format, SNAPSHOT_FORMAT);

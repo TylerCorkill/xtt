@@ -65,7 +65,7 @@ impl Command {
             "zoom-out" => Command::ZoomOut,
             "zoom-reset" => Command::ZoomReset,
             "zoom-fit" | "zoom-to-fit" => Command::ZoomToFit,
-        "zoom-selection" => Command::ZoomToSelection,
+            "zoom-selection" => Command::ZoomToSelection,
             "grid" | "toggle-grid" => Command::ToggleGrid,
             "export" | "export-png" => Command::ExportPng,
             "toggle-tool-lock" | "tool-lock" => Command::ToggleToolLock,
@@ -155,10 +155,8 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
             let touched =
                 if cmd == Command::Undo { tools.editor.undo(ctx.store) } else { tools.editor.redo(ctx.store) };
             if !touched.is_empty() {
-                let live: Vec<ElementId> = touched
-                    .into_iter()
-                    .filter(|id| ctx.store.doc.get_live(*id).is_some())
-                    .collect();
+                let live: Vec<ElementId> =
+                    touched.into_iter().filter(|id| ctx.store.doc.get_live(*id).is_some()).collect();
                 tools.selection = live;
             }
             tools.touch();

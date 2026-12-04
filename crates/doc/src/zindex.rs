@@ -27,10 +27,7 @@ fn digits_of(s: &str) -> Option<Vec<usize>> {
 
 /// Whether `key` is a well-formed z key (see module docs).
 pub fn is_valid(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= MAX_KEY_LEN
-        && !key.ends_with('0')
-        && key.bytes().all(|c| val(c).is_some())
+    !key.is_empty() && key.len() <= MAX_KEY_LEN && !key.ends_with('0') && key.bytes().all(|c| val(c).is_some())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

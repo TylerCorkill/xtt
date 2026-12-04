@@ -20,7 +20,10 @@ pub enum ValidationError {
     BadZ(String),
     BadStamp,
     /// Stamp's client doesn't match the sending connection.
-    WrongClient { expected: ClientId, got: ClientId },
+    WrongClient {
+        expected: ClientId,
+        got: ClientId,
+    },
 }
 
 impl std::fmt::Display for ValidationError {

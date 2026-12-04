@@ -52,7 +52,13 @@ struct Stroke {
 }
 
 /// Next freehand batch: start a stroke, or extend the current one and send all its points.
-fn freehand_batch(c: &mut Client, rng: &mut Rng, stroke: &mut Option<Stroke>, pts_per_tick: usize, stroke_pts: usize) -> Vec<Op> {
+fn freehand_batch(
+    c: &mut Client,
+    rng: &mut Rng,
+    stroke: &mut Option<Stroke>,
+    pts_per_tick: usize,
+    stroke_pts: usize,
+) -> Vec<Op> {
     if stroke.as_ref().is_some_and(|s| s.points.len() >= stroke_pts) {
         *stroke = None;
     }
@@ -110,8 +116,10 @@ async fn run(mode: Mode, clients_n: u64, secs: u64, hz: u64) {
                 c.pump_for((t + period).saturating_duration_since(Instant::now())).await;
             }
             c.wait_acked().await;
-            let ack_lat: Vec<Duration> =
-                batch_sent.iter().filter_map(|(b, t)| c.acked_at.get(b).map(|a| a.saturating_duration_since(*t))).collect();
+            let ack_lat: Vec<Duration> = batch_sent
+                .iter()
+                .filter_map(|(b, t)| c.acked_at.get(b).map(|a| a.saturating_duration_since(*t)))
+                .collect();
             (c, sent, ack_lat, bytes, max_bytes)
         }));
     }

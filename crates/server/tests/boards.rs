@@ -9,11 +9,7 @@ use xtt_protocol::{ClientMsg, ErrorCode, PROTOCOL_VERSION, ServerMsg, Sync};
 use xtt_server::Config;
 
 fn config(db: &std::path::Path) -> Config {
-    Config {
-        dev_login: true,
-        secret_key: Some([7; 32]),
-        ..test_config(db)
-    }
+    Config { dev_login: true, secret_key: Some([7; 32]), ..test_config(db) }
 }
 
 const SIGN_IN: (ErrorCode, Option<u16>) = (ErrorCode::SignInRequired, Some(4401));
@@ -63,11 +59,7 @@ async fn kicked(c: &mut Client) -> (ErrorCode, Option<u16>) {
 
 /// Send one rectangle and wait for its Ack (skipping other traffic).
 async fn draw(c: &mut Client, client_id: u64, batch_id: u64) {
-    c.send(&ClientMsg::Ops {
-        batch_id,
-        ops: vec![rect(client_id, batch_id, 0.0)],
-    })
-    .await;
+    c.send(&ClientMsg::Ops { batch_id, ops: vec![rect(client_id, batch_id, 0.0)] }).await;
     loop {
         if let ServerMsg::Ack { batch_id: b, .. } = c.recv().await
             && b == batch_id
@@ -112,11 +104,7 @@ async fn user_id(srv: &TestServer, name: &str) -> i64 {
 /// Rows for `board` in `table` (a fixed name from this file).
 async fn count(srv: &TestServer, table: &'static str, board: &str) -> i64 {
     let sql = format!("SELECT COUNT(*) FROM {table} WHERE board_id = ?");
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind(board)
-        .fetch_one(srv.state.store().pool())
-        .await
-        .unwrap()
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(board).fetch_one(srv.state.store().pool()).await.unwrap()
 }
 
 #[tokio::test]

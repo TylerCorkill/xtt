@@ -31,10 +31,7 @@ pub const TOUCH_EVERY: i64 = 60;
 const COOKIE_MAX_AGE: i64 = 400 * 24 * 3600;
 
 pub fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -81,10 +78,8 @@ pub fn token_from_headers(headers: &HeaderMap) -> Option<Token> {
 
 fn cookie(value: &str, max_age: i64, secure: bool) -> HeaderValue {
     let secure = if secure { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!(
-        "{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}"
-    ))
-    .expect("cookie header is ASCII")
+    HeaderValue::from_str(&format!("{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}"))
+        .expect("cookie header is ASCII")
 }
 
 pub fn set_cookie(token: &Token, secure: bool) -> HeaderValue {
@@ -106,13 +101,7 @@ pub enum Liveness {
 }
 
 pub fn liveness(expires_at: i64, last_seen: i64, now: i64) -> Liveness {
-    if now >= expires_at {
-        Liveness::Expired
-    } else {
-        Liveness::Live {
-            touch: now - last_seen >= TOUCH_EVERY,
-        }
-    }
+    if now >= expires_at { Liveness::Expired } else { Liveness::Live { touch: now - last_seen >= TOUCH_EVERY } }
 }
 
 /// A signed-in user, as found from the request's session cookie.
@@ -168,16 +157,10 @@ pub async fn current(state: &AppState, headers: &HeaderMap) -> sqlx::Result<Opti
             db::delete_session(pool, &hash).await?;
             return Ok(None);
         }
-        Liveness::Live { touch: true } if !row.mfa_pending => {
-            db::touch_session(pool, &hash, now, now + TTL).await?
-        }
+        Liveness::Live { touch: true } if !row.mfa_pending => db::touch_session(pool, &hash, now, now + TTL).await?,
         Liveness::Live { .. } => {}
     }
-    Ok(Some(SessionUser {
-        user: row.user,
-        mfa_pending: row.mfa_pending,
-        token_hash: hash,
-    }))
+    Ok(Some(SessionUser { user: row.user, mfa_pending: row.mfa_pending, token_hash: hash }))
 }
 
 fn db_error(e: sqlx::Error) -> Response {
@@ -192,10 +175,7 @@ impl FromRequestParts<AppState> for MaybeUser {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
-        current(state, &parts.headers)
-            .await
-            .map(|s| MaybeUser(s.filter(|s| !s.mfa_pending)))
-            .map_err(db_error)
+        current(state, &parts.headers).await.map(|s| MaybeUser(s.filter(|s| !s.mfa_pending))).map_err(db_error)
     }
 }
 
@@ -242,28 +222,13 @@ mod tests {
         let t = Token::generate();
         let v = t.encode();
         assert_eq!(token_from_headers(&headers(&[])), None);
-        assert_eq!(
-            token_from_headers(&headers(&[&format!("a=1; {COOKIE}={v}; b=2")])),
-            Some(t.clone())
-        );
-        assert_eq!(
-            token_from_headers(&headers(&["a=1", &format!("{COOKIE}={v}")])),
-            Some(t.clone())
-        );
-        assert_eq!(
-            token_from_headers(&headers(&[&format!("{COOKIE}=\"{v}\"")])),
-            Some(t.clone())
-        );
+        assert_eq!(token_from_headers(&headers(&[&format!("a=1; {COOKIE}={v}; b=2")])), Some(t.clone()));
+        assert_eq!(token_from_headers(&headers(&["a=1", &format!("{COOKIE}={v}")])), Some(t.clone()));
+        assert_eq!(token_from_headers(&headers(&[&format!("{COOKIE}=\"{v}\"")])), Some(t.clone()));
         // A malformed duplicate doesn't hide a good one.
-        assert_eq!(
-            token_from_headers(&headers(&[&format!("{COOKIE}=junk; {COOKIE}={v}")])),
-            Some(t.clone())
-        );
+        assert_eq!(token_from_headers(&headers(&[&format!("{COOKIE}=junk; {COOKIE}={v}")])), Some(t.clone()));
         // Name must match exactly.
-        assert_eq!(
-            token_from_headers(&headers(&[&format!("x{COOKIE}={v}; {COOKIE}x={v}")])),
-            None
-        );
+        assert_eq!(token_from_headers(&headers(&[&format!("x{COOKIE}={v}; {COOKIE}x={v}")])), None);
         assert_eq!(token_from_headers(&headers(&[&format!("{COOKIE}=")])), None);
     }
 
@@ -286,22 +251,10 @@ mod tests {
     fn expiry_and_sliding() {
         let created = 1_000_000;
         let exp = created + TTL;
-        assert_eq!(
-            liveness(exp, created, created),
-            Liveness::Live { touch: false }
-        );
-        assert_eq!(
-            liveness(exp, created, created + TOUCH_EVERY - 1),
-            Liveness::Live { touch: false }
-        );
-        assert_eq!(
-            liveness(exp, created, created + TOUCH_EVERY),
-            Liveness::Live { touch: true }
-        );
-        assert_eq!(
-            liveness(exp, created, exp - 1),
-            Liveness::Live { touch: true }
-        );
+        assert_eq!(liveness(exp, created, created), Liveness::Live { touch: false });
+        assert_eq!(liveness(exp, created, created + TOUCH_EVERY - 1), Liveness::Live { touch: false });
+        assert_eq!(liveness(exp, created, created + TOUCH_EVERY), Liveness::Live { touch: true });
+        assert_eq!(liveness(exp, created, exp - 1), Liveness::Live { touch: true });
         assert_eq!(liveness(exp, created, exp), Liveness::Expired);
         assert_eq!(liveness(exp, created, exp + 1), Liveness::Expired);
     }
@@ -309,17 +262,10 @@ mod tests {
     #[tokio::test]
     async fn current_slides_and_expires() {
         let dir = tempfile::tempdir().unwrap();
-        let (_router, state) = crate::build_app(crate::Config {
-            db_path: dir.path().join("t.db"),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+        let (_router, state) =
+            crate::build_app(crate::Config { db_path: dir.path().join("t.db"), ..Default::default() }).await.unwrap();
         let pool = state.store().pool().clone();
-        let db::SignIn::Created(uid) =
-            db::sign_in_identity(&pool, "dev", "ann", "Ann", None, true, 0)
-                .await
-                .unwrap()
+        let db::SignIn::Created(uid) = db::sign_in_identity(&pool, "dev", "ann", "Ann", None, true, 0).await.unwrap()
         else {
             panic!()
         };
@@ -329,9 +275,7 @@ mod tests {
         let now = now_secs();
 
         // Seen 2 minutes ago, 1 hour left: live, and both times move forward.
-        db::insert_session(&pool, &hash, uid, false, now - 120, now + 3600)
-            .await
-            .unwrap();
+        db::insert_session(&pool, &hash, uid, false, now - 120, now + 3600).await.unwrap();
         let s = current(&state, &h).await.unwrap().unwrap();
         assert_eq!(s.user.display_name, "Ann");
         let row = db::session(&pool, &hash).await.unwrap().unwrap();
@@ -339,9 +283,7 @@ mod tests {
         assert!(row.expires_at >= now + TTL);
 
         // Expired: not returned, and the row is gone.
-        db::touch_session(&pool, &hash, now - 10, now - 1)
-            .await
-            .unwrap();
+        db::touch_session(&pool, &hash, now - 10, now - 1).await.unwrap();
         assert!(current(&state, &h).await.unwrap().is_none());
         assert!(db::session(&pool, &hash).await.unwrap().is_none());
         state.shutdown().await;

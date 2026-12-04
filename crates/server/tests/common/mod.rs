@@ -18,11 +18,7 @@ use xtt_server::{AppState, Config};
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn test_config(db: &Path) -> Config {
-    Config {
-        db_path: db.to_path_buf(),
-        web_dir: "/nonexistent".into(),
-        ..Default::default()
-    }
+    Config { db_path: db.to_path_buf(), web_dir: "/nonexistent".into(), ..Default::default() }
 }
 
 pub struct TestServer {
@@ -45,22 +41,13 @@ impl TestServer {
         let join = tokio::spawn(xtt_server::serve(listener, router, state.clone(), async {
             let _ = rx.await;
         }));
-        Self {
-            addr,
-            state,
-            stop: Some(stop),
-            join,
-        }
+        Self { addr, state, stop: Some(stop), join }
     }
 
     /// Graceful shutdown (snapshots all boards, closes DB).
     pub async fn stop(mut self) {
         let _ = self.stop.take().unwrap().send(());
-        tokio::time::timeout(TIMEOUT, self.join)
-            .await
-            .expect("shutdown timed out")
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(TIMEOUT, self.join).await.expect("shutdown timed out").unwrap().unwrap();
     }
 
     pub fn ws_url(&self, board: &str) -> String {
@@ -80,10 +67,7 @@ impl TestServer {
         s.read_to_end(&mut buf).await.unwrap();
         let text = String::from_utf8_lossy(&buf).to_string();
         let status: u16 = text.split(' ').nth(1).unwrap().parse().unwrap();
-        let body = text
-            .split_once("\r\n\r\n")
-            .map(|(_, b)| b.to_string())
-            .unwrap_or_default();
+        let body = text.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
         (status, body)
     }
 }
@@ -98,10 +82,8 @@ pub async fn http(
     json: Option<&str>,
 ) -> (u16, Option<String>, String) {
     let mut s = TcpStream::connect(srv.addr).await.unwrap();
-    let mut r = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nConnection: close\r\n",
-        srv.addr
-    );
+    let mut r =
+        format!("{method} {path} HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nConnection: close\r\n", srv.addr);
     if let Some(c) = cookie {
         r += &format!("Cookie: {c}\r\n");
     }
@@ -115,29 +97,15 @@ pub async fn http(
     s.read_to_end(&mut buf).await.unwrap();
     let text = String::from_utf8_lossy(&buf).to_string();
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-    let set_cookie = head.lines().find_map(|l| {
-        l.strip_prefix("set-cookie: ")
-            .and_then(|v| v.split(';').next())
-            .map(str::to_string)
-    });
-    (
-        head.split(' ').nth(1).unwrap().parse().unwrap(),
-        set_cookie,
-        body.to_string(),
-    )
+    let set_cookie =
+        head.lines().find_map(|l| l.strip_prefix("set-cookie: ").and_then(|v| v.split(';').next()).map(str::to_string));
+    (head.split(' ').nth(1).unwrap().parse().unwrap(), set_cookie, body.to_string())
 }
 
 /// Sign in as `name` with dev login (needs `Config::dev_login`); returns the session
 /// cookie (`xtt_session=...`).
 pub async fn login(srv: &TestServer, name: &str) -> String {
-    let (status, cookie, body) = http(
-        srv,
-        "POST",
-        "/auth/dev",
-        None,
-        Some(&format!(r#"{{"name":"{name}"}}"#)),
-    )
-    .await;
+    let (status, cookie, body) = http(srv, "POST", "/auth/dev", None, Some(&format!(r#"{{"name":"{name}"}}"#))).await;
     assert_eq!(status, 204, "dev login: {body}");
     cookie.expect("session cookie")
 }
@@ -148,9 +116,7 @@ pub struct Client {
 
 impl Client {
     pub async fn connect(url: &str) -> Self {
-        let (ws, _) = tokio_tungstenite::connect_async(url)
-            .await
-            .expect("ws connect");
+        let (ws, _) = tokio_tungstenite::connect_async(url).await.expect("ws connect");
         Self { ws }
     }
 
@@ -158,11 +124,8 @@ impl Client {
     pub async fn connect_with_cookie(url: &str, cookie: &str) -> Self {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let mut req = url.into_client_request().unwrap();
-        req.headers_mut()
-            .insert("Cookie", cookie.parse().unwrap());
-        let (ws, _) = tokio_tungstenite::connect_async(req)
-            .await
-            .expect("ws connect");
+        req.headers_mut().insert("Cookie", cookie.parse().unwrap());
+        let (ws, _) = tokio_tungstenite::connect_async(req).await.expect("ws connect");
         Self { ws }
     }
 
@@ -178,9 +141,7 @@ impl Client {
     /// Next ServerMsg, or None if the socket closed. Panics on timeout.
     pub async fn try_recv(&mut self) -> Option<ServerMsg> {
         loop {
-            let next = tokio::time::timeout(TIMEOUT, self.ws.next())
-                .await
-                .expect("recv timed out");
+            let next = tokio::time::timeout(TIMEOUT, self.ws.next()).await.expect("recv timed out");
             match next {
                 Some(Ok(Message::Binary(b))) => return Some(xtt_protocol::decode_server_msg(&b).unwrap()),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
@@ -201,10 +162,7 @@ impl Client {
                 Err(_) => return,
                 Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
                 Ok(Some(Ok(Message::Binary(b)))) => {
-                    panic!(
-                        "expected silence, got {:?}",
-                        xtt_protocol::decode_server_msg(&b)
-                    )
+                    panic!("expected silence, got {:?}", xtt_protocol::decode_server_msg(&b))
                 }
                 Ok(other) => panic!("expected silence, got {other:?}"),
             }
@@ -214,10 +172,7 @@ impl Client {
     /// Wait for the server to close the socket; returns the close code if any.
     pub async fn expect_close(&mut self) -> Option<u16> {
         loop {
-            match tokio::time::timeout(TIMEOUT, self.ws.next())
-                .await
-                .expect("close timed out")
-            {
+            match tokio::time::timeout(TIMEOUT, self.ws.next()).await.expect("close timed out") {
                 Some(Ok(Message::Close(f))) => return f.map(|f| f.code.into()),
                 None | Some(Err(_)) => return None,
                 Some(Ok(_)) => continue,
@@ -225,13 +180,7 @@ impl Client {
         }
     }
 
-    pub async fn hello(
-        &mut self,
-        board: &str,
-        client_id: ClientId,
-        name: &str,
-        last_seq: Option<u64>,
-    ) -> ServerMsg {
+    pub async fn hello(&mut self, board: &str, client_id: ClientId, name: &str, last_seq: Option<u64>) -> ServerMsg {
         self.send(&ClientMsg::Hello {
             version: PROTOCOL_VERSION,
             board_id: board.into(),
@@ -241,10 +190,7 @@ impl Client {
         })
         .await;
         let m = self.recv().await;
-        assert!(
-            matches!(m, ServerMsg::Welcome { .. }),
-            "expected Welcome, got {m:?}"
-        );
+        assert!(matches!(m, ServerMsg::Welcome { .. }), "expected Welcome, got {m:?}");
         m
     }
 
@@ -253,12 +199,7 @@ impl Client {
     }
 }
 
-pub async fn join(
-    srv: &TestServer,
-    board: &str,
-    client_id: ClientId,
-    name: &str,
-) -> (Client, ServerMsg) {
+pub async fn join(srv: &TestServer, board: &str, client_id: ClientId, name: &str) -> (Client, ServerMsg) {
     let mut c = srv.connect(board).await;
     let w = c.hello(board, client_id, name, None).await;
     (c, w)
@@ -270,16 +211,7 @@ pub fn rect(client: ClientId, lamport: u64, x: f32) -> Op {
         id: ElementId::new(),
         kind: ElementKind::Rectangle,
         stamp: Stamp { lamport, client },
-        fields: vec![
-            Field::Transform(Transform {
-                x,
-                y: 0.0,
-                w: 10.0,
-                h: 10.0,
-                rotation: 0.0,
-            }),
-            Field::Z("a1".into()),
-        ],
+        fields: vec![Field::Transform(Transform { x, y: 0.0, w: 10.0, h: 10.0, rotation: 0.0 }), Field::Z("a1".into())],
     }
 }
 

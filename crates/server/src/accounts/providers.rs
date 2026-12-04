@@ -15,8 +15,8 @@ use oauth2::basic::BasicClient;
 use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreJsonWebKeySet};
 use openidconnect::reqwest;
 use openidconnect::{
-    AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl,
-    JsonWebKeySetUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenUrl,
+    AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, JsonWebKeySetUrl, Nonce,
+    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenUrl,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -105,38 +105,26 @@ fn http() -> &'static reqwest::Client {
 }
 
 fn redirect_url(cfg: &Config, p: Provider) -> anyhow::Result<RedirectUrl> {
-    let base = cfg
-        .auth_base_url()
-        .context("no XTT_AUTH_BASE_URL")?
-        .origin();
-    Ok(RedirectUrl::new(format!(
-        "{base}/auth/{}/callback",
-        p.name()
-    ))?)
+    let base = cfg.auth_base_url().context("no XTT_AUTH_BASE_URL")?.origin();
+    Ok(RedirectUrl::new(format!("{base}/auth/{}/callback", p.name()))?)
 }
 
 /// A `CoreClient` with auth and token endpoints set (a macro: the client's full type, with
 /// its endpoint-state parameters, is unwieldy to name).
 macro_rules! oidc_client {
     ($o:expr, $jwks:expr) => {
-        CoreClient::new(
-            ClientId::new($o.client_id.clone()),
-            IssuerUrl::new($o.issuer.clone())?,
-            $jwks,
-        )
-        .set_auth_uri(AuthUrl::new($o.auth_url.clone())?)
-        .set_token_uri(TokenUrl::new($o.token_url.clone())?)
-        // Both Google and Apple accept the secret in the form body.
-        .set_auth_type(AuthType::RequestBody)
+        CoreClient::new(ClientId::new($o.client_id.clone()), IssuerUrl::new($o.issuer.clone())?, $jwks)
+            .set_auth_uri(AuthUrl::new($o.auth_url.clone())?)
+            .set_token_uri(TokenUrl::new($o.token_url.clone())?)
+            // Both Google and Apple accept the secret in the form body.
+            .set_auth_type(AuthType::RequestBody)
     };
 }
 
 /// The provider URL to send the browser to.
 pub fn authorize_url(cfg: &Config, p: Provider, s: &FlowSecrets) -> anyhow::Result<String> {
     let redirect = redirect_url(cfg, p)?;
-    let challenge = PkceCodeChallenge::from_code_verifier_sha256(&PkceCodeVerifier::new(
-        s.pkce_verifier.clone(),
-    ));
+    let challenge = PkceCodeChallenge::from_code_verifier_sha256(&PkceCodeVerifier::new(s.pkce_verifier.clone()));
     let state = s.state.clone();
     let url = match p {
         Provider::Github => {
@@ -153,18 +141,11 @@ pub fn authorize_url(cfg: &Config, p: Provider, s: &FlowSecrets) -> anyhow::Resu
         }
         Provider::Google | Provider::Apple => {
             let (o, scopes): (&OidcConfig, &[&str]) = match p {
-                Provider::Google => (
-                    cfg.google.as_ref().context("google off")?,
-                    &["email", "profile"],
-                ),
-                _ => (
-                    &cfg.apple.as_ref().context("apple off")?.oidc,
-                    &["name", "email"],
-                ),
+                Provider::Google => (cfg.google.as_ref().context("google off")?, &["email", "profile"]),
+                _ => (&cfg.apple.as_ref().context("apple off")?.oidc, &["name", "email"]),
             };
             let nonce = s.nonce.clone();
-            let client =
-                oidc_client!(o, CoreJsonWebKeySet::new(Vec::new())).set_redirect_uri(redirect);
+            let client = oidc_client!(o, CoreJsonWebKeySet::new(Vec::new())).set_redirect_uri(redirect);
             let mut req = client
                 .authorize_url(
                     CoreAuthenticationFlow::AuthorizationCode,
@@ -201,15 +182,7 @@ pub async fn exchange(
         }
         Provider::Google => {
             let o = cfg.google.as_ref().context("google off")?;
-            oidc(
-                o,
-                o.client_secret.0.clone(),
-                redirect,
-                code,
-                pkce_verifier,
-                nonce,
-            )
-            .await
+            oidc(o, o.client_secret.0.clone(), redirect, code, pkce_verifier, nonce).await
         }
         Provider::Apple => {
             let a = cfg.apple.as_ref().context("apple off")?;
@@ -230,9 +203,7 @@ async fn oidc(
     let jwks = CoreJsonWebKeySet::fetch_async(&JsonWebKeySetUrl::new(o.jwks_url.clone())?, http())
         .await
         .map_err(|e| anyhow!("JWKS fetch failed: {e}"))?;
-    let client = oidc_client!(o, jwks)
-        .set_client_secret(ClientSecret::new(client_secret))
-        .set_redirect_uri(redirect);
+    let client = oidc_client!(o, jwks).set_client_secret(ClientSecret::new(client_secret)).set_redirect_uri(redirect);
     let token = client
         .exchange_code(AuthorizationCode::new(code))
         .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
@@ -251,10 +222,7 @@ async fn oidc(
     Ok(ProviderIdentity {
         subject: claims.subject().as_str().to_string(),
         email,
-        name: claims
-            .name()
-            .and_then(|n| n.get(None))
-            .map(|n| n.as_str().to_string()),
+        name: claims.name().and_then(|n| n.get(None)).map(|n| n.as_str().to_string()),
     })
 }
 
@@ -305,10 +273,7 @@ async fn github(
     let user: GithubUser = github_get(&format!("{api}/user"), access).await?;
     // Needs the `user:email` scope; a user can decline it, so this is best-effort.
     let email = match github_get::<Vec<GithubEmail>>(&format!("{api}/user/emails"), access).await {
-        Ok(list) => list
-            .into_iter()
-            .find(|e| e.primary && e.verified)
-            .map(|e| e.email),
+        Ok(list) => list.into_iter().find(|e| e.primary && e.verified).map(|e| e.email),
         Err(e) => {
             tracing::debug!(error = %e, "github /user/emails failed");
             None
@@ -317,21 +282,12 @@ async fn github(
     Ok(ProviderIdentity {
         subject: user.id.to_string(),
         email,
-        name: Some(
-            user.name
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or(user.login),
-        ),
+        name: Some(user.name.filter(|n| !n.trim().is_empty()).unwrap_or(user.login)),
     })
 }
 
 async fn github_get<T: serde::de::DeserializeOwned>(url: &str, token: &str) -> anyhow::Result<T> {
-    let r = http()
-        .get(url)
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await?;
+    let r = http().get(url).bearer_auth(token).header("Accept", "application/vnd.github+json").send().await?;
     if !r.status().is_success() {
         bail!("GET {url}: {}", r.status());
     }
@@ -339,9 +295,7 @@ async fn github_get<T: serde::de::DeserializeOwned>(url: &str, token: &str) -> a
 }
 
 /// The `.p8` key as a signing key (checked at startup by `Config::validate`).
-pub fn apple_signing_key(
-    a: &AppleConfig,
-) -> jsonwebtoken::errors::Result<jsonwebtoken::EncodingKey> {
+pub fn apple_signing_key(a: &AppleConfig) -> jsonwebtoken::errors::Result<jsonwebtoken::EncodingKey> {
     jsonwebtoken::EncodingKey::from_ec_pem(a.key_pem.0.as_bytes())
 }
 
@@ -366,11 +320,7 @@ pub fn apple_client_secret(a: &AppleConfig, now: i64) -> anyhow::Result<String> 
         aud: "https://appleid.apple.com".into(),
         sub: a.oidc.client_id.clone(),
     };
-    Ok(jsonwebtoken::encode(
-        &header,
-        &claims,
-        &apple_signing_key(a)?,
-    )?)
+    Ok(jsonwebtoken::encode(&header, &claims, &apple_signing_key(a)?)?)
 }
 
 /// Apple posts `user={"name":{"firstName":..,"lastName":..},"email":..}` on the first
@@ -443,9 +393,7 @@ AG/dGt1ocOOvaccyN/ZIFdE31DuqjctHu4+9lRxegd/r7rS9lqK0SD7Low==
         v.set_audience(&["https://appleid.apple.com"]);
         v.set_issuer(&["TEAM123"]);
         let key = jsonwebtoken::DecodingKey::from_ec_pem(TEST_PUB.as_bytes()).unwrap();
-        let c = jsonwebtoken::decode::<AppleSecretClaims>(&jwt, &key, &v)
-            .unwrap()
-            .claims;
+        let c = jsonwebtoken::decode::<AppleSecretClaims>(&jwt, &key, &v).unwrap().claims;
         assert_eq!(c.sub, "me.xtt.web");
         assert_eq!(c.iat, now);
         assert!(c.exp > now);
@@ -465,10 +413,7 @@ AG/dGt1ocOOvaccyN/ZIFdE31DuqjctHu4+9lRxegd/r7rS9lqK0SD7Low==
                 .as_deref(),
             Some("Ann Lee")
         );
-        assert_eq!(
-            apple_user_name(r#"{"name":{"firstName":" Ann "}}"#).as_deref(),
-            Some("Ann")
-        );
+        assert_eq!(apple_user_name(r#"{"name":{"firstName":" Ann "}}"#).as_deref(), Some("Ann"));
         assert_eq!(apple_user_name(r#"{"email":"x@y"}"#), None);
         assert_eq!(apple_user_name("garbage"), None);
     }
@@ -490,25 +435,15 @@ AG/dGt1ocOOvaccyN/ZIFdE31DuqjctHu4+9lRxegd/r7rS9lqK0SD7Low==
             apple: Some(apple()),
             ..Default::default()
         };
-        let s = FlowSecrets {
-            state: "st".into(),
-            nonce: "no".into(),
-            pkce_verifier: "v".repeat(43),
-        };
+        let s = FlowSecrets { state: "st".into(), nonce: "no".into(), pkce_verifier: "v".repeat(43) };
         for p in [Provider::Github, Provider::Google, Provider::Apple] {
             let u = url::Url::parse(&authorize_url(&cfg, p, &s).unwrap()).unwrap();
             let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
             assert_eq!(q["state"], "st");
             assert_eq!(q["code_challenge_method"], "S256");
-            assert_eq!(
-                q["redirect_uri"],
-                format!("https://xtt.me/auth/{}/callback", p.name())
-            );
+            assert_eq!(q["redirect_uri"], format!("https://xtt.me/auth/{}/callback", p.name()));
             assert_eq!(q.contains_key("nonce"), p != Provider::Github);
-            assert_eq!(
-                q.get("response_mode").map(String::as_str),
-                (p == Provider::Apple).then_some("form_post")
-            );
+            assert_eq!(q.get("response_mode").map(String::as_str), (p == Provider::Apple).then_some("form_post"));
         }
     }
 }

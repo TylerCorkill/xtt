@@ -5,15 +5,15 @@
 //! changes. Crossing a zoom bucket is spread over several frames (see [`PathCache::get`]).
 
 use super::style::{self, Theme};
+use crate::idmap::IdMap;
 use bytemuck::{Pod, Zeroable};
 use lyon::math::point;
 use lyon::path::Path;
 use lyon::tessellation::{
-    BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, LineCap, LineJoin,
-    StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers,
+    BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions,
+    StrokeTessellator, StrokeVertex, VertexBuffers,
 };
 use std::cell::RefCell;
-use crate::idmap::IdMap;
 use xtt_doc::{Arrowhead, Color, Element, ElementId, ElementKind, Point, StrokeStyle};
 
 #[repr(C)]
@@ -65,7 +65,15 @@ thread_local! {
 }
 
 /// Stroke an open/closed polyline with constant width.
-pub fn stroke_polyline(mesh: &mut Mesh, pts: &[Point], closed: bool, width: f32, cap: LineCap, color: [u8; 4], tol: f32) {
+pub fn stroke_polyline(
+    mesh: &mut Mesh,
+    pts: &[Point],
+    closed: bool,
+    width: f32,
+    cap: LineCap,
+    color: [u8; 4],
+    tol: f32,
+) {
     if pts.is_empty() || color[3] == 0 {
         return;
     }
@@ -615,7 +623,11 @@ impl PathCache {
     pub fn get_live(&mut self, el: &Element, tol_bucket: i32, theme: Theme) -> &Mesh {
         let t = &el.transform;
         let identity = t.x == 0.0 && t.y == 0.0 && t.rotation == 0.0;
-        if el.kind != ElementKind::Freehand || el.stroke_style != StrokeStyle::Solid || !identity || el.points.is_empty() {
+        if el.kind != ElementKind::Freehand
+            || el.stroke_style != StrokeStyle::Solid
+            || !identity
+            || el.points.is_empty()
+        {
             return self.get(el, 0, tol_bucket, theme);
         }
         let tol = tol_of_bucket(tol_bucket);
@@ -683,10 +695,12 @@ impl PathCache {
     pub fn get(&mut self, el: &Element, version: u64, tol_bucket: i32, theme: Theme) -> &Mesh {
         let key = mesh_key(el, version, theme);
         let frame = self.frame;
-        let e = self
-            .entries
-            .entry(el.id)
-            .or_insert_with(|| CacheEntry { key: !key, bucket: tol_bucket, mesh: Mesh::default(), last_used: 0 });
+        let e = self.entries.entry(el.id).or_insert_with(|| CacheEntry {
+            key: !key,
+            bucket: tol_bucket,
+            mesh: Mesh::default(),
+            last_used: 0,
+        });
         let finer = e.bucket - tol_bucket;
         let retess = if e.key != key {
             true
@@ -817,7 +831,9 @@ mod tests {
         assert_eq!(n(Arrowheads::START), n(Arrowheads::END));
         assert_eq!(n(Arrowheads::BOTH) - n(Arrowheads::NONE), 2 * (n(Arrowheads::END) - n(Arrowheads::NONE)));
         // Each head's wings spread back from its own tip: the line runs x 10..110 (offset 10, 20).
-        let spread = |m: &Mesh, x0: f32, x1: f32| m.verts.iter().any(|v| v.pos[0] > x0 && v.pos[0] < x1 && (v.pos[1] - 20.0).abs() > 4.0);
+        let spread = |m: &Mesh, x0: f32, x1: f32| {
+            m.verts.iter().any(|v| v.pos[0] > x0 && v.pos[0] < x1 && (v.pos[1] - 20.0).abs() > 4.0)
+        };
         let start = mesh(Arrowheads::START);
         assert!(spread(&start, 10.0, 40.0) && !spread(&start, 80.0, 110.0), "start head at the first point");
         let end = mesh(Arrowheads::END);

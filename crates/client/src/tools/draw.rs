@@ -276,7 +276,14 @@ impl Tools {
         }
     }
 
-    pub(crate) fn erase_hits(&self, store: &Store, camera: &Camera, a: Point, b: Point, already: &[ElementId]) -> Vec<ElementId> {
+    pub(crate) fn erase_hits(
+        &self,
+        store: &Store,
+        camera: &Camera,
+        a: Point,
+        b: Point,
+        already: &[ElementId],
+    ) -> Vec<ElementId> {
         let tol = HIT_TOLERANCE_PX / camera.zoom;
         let r = rect_union(rect_from_points(a, b), Rect { x: a.x, y: a.y, w: 0.0, h: 0.0 });
         let r = Rect { x: r.x - tol, y: r.y - tol, w: r.w + 2.0 * tol, h: r.h + 2.0 * tol };

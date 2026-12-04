@@ -17,11 +17,11 @@ use super::frame::{Align, Layer, TextItem, TextSink};
 use super::paths::Fx;
 use super::style::LINE_HEIGHT;
 use crate::camera::Camera;
+use crate::idmap::IdMap;
 use glyphon::{
     Attrs, Buffer, Cache, Color as GColor, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
-use crate::idmap::IdMap;
 use std::collections::HashMap;
 
 pub static FONT_BYTES: &[u8] = include_bytes!("../../assets/Inter-Regular.ttf");
@@ -95,7 +95,13 @@ impl Default for TextLayout {
 
 impl TextLayout {
     pub fn new() -> Self {
-        Self { font_system: new_font_system(), entries: IdMap::default(), measure_cache: HashMap::new(), frame: 0, reshaped: 0 }
+        Self {
+            font_system: new_font_system(),
+            entries: IdMap::default(),
+            measure_cache: HashMap::new(),
+            frame: 0,
+            reshaped: 0,
+        }
     }
 
     /// Start a content build: entries not shaped for 120 builds become evictable.
@@ -301,7 +307,18 @@ impl TextGpu {
                 }
                 let items = &content[layer.texts.clone()];
                 let l = &mut self.layout;
-                let ok = prepare_one(&mut self.renderers[li], &l.entries, &mut l.font_system, &mut self.atlas, &self.viewport, &mut self.swash, device, queue, items, view);
+                let ok = prepare_one(
+                    &mut self.renderers[li],
+                    &l.entries,
+                    &mut l.font_system,
+                    &mut self.atlas,
+                    &self.viewport,
+                    &mut self.swash,
+                    device,
+                    queue,
+                    items,
+                    view,
+                );
                 self.active[li] = ok;
                 self.prepared += 1;
                 if !ok {
@@ -313,7 +330,18 @@ impl TextGpu {
         }
         let l = &mut self.layout;
         self.overlay_active = !overlay.is_empty()
-            && prepare_one(&mut self.overlay, &l.entries, &mut l.font_system, &mut self.atlas, &self.viewport, &mut self.swash, device, queue, overlay, view);
+            && prepare_one(
+                &mut self.overlay,
+                &l.entries,
+                &mut l.font_system,
+                &mut self.atlas,
+                &self.viewport,
+                &mut self.swash,
+                device,
+                queue,
+                overlay,
+                view,
+            );
         self.overlay_sig = (overlay.is_empty() || self.overlay_active).then_some(o.0);
         self.prepared += !overlay.is_empty() as u32;
     }
@@ -360,7 +388,15 @@ fn prepare_one(
             return None;
         }
         let [r, g, b, a] = t.color;
-        Some(TextArea { buffer: &e.buffer, left, top, scale: raster, bounds, default_color: GColor::rgba(r, g, b, a), custom_glyphs: &[] })
+        Some(TextArea {
+            buffer: &e.buffer,
+            left,
+            top,
+            scale: raster,
+            bounds,
+            default_color: GColor::rgba(r, g, b, a),
+            custom_glyphs: &[],
+        })
     });
     // FontSystem is only needed to rasterize glyphs not yet in the atlas; layout owns it, so
     // borrow it mutably through a raw split: entries (shared) and font_system are disjoint.

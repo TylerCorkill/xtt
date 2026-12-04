@@ -35,10 +35,7 @@ const MAX_NEXT_LEN: usize = 512;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/auth/{provider}/start", get(start))
-        .route(
-            "/auth/{provider}/callback",
-            get(callback_get).post(callback_post),
-        )
+        .route("/auth/{provider}/callback", get(callback_get).post(callback_post))
         .route("/api/me/identities/{provider}", delete(unlink))
 }
 
@@ -82,9 +79,7 @@ struct Flow {
 }
 
 fn sealer(cfg: &Config) -> Option<Sealer> {
-    cfg.secret_key
-        .as_ref()
-        .map(|k| Sealer::new(k, "oauth-flow"))
+    cfg.secret_key.as_ref().map(|k| Sealer::new(k, "oauth-flow"))
 }
 
 fn flow_cookie(cfg: &Config, p: Provider, value: &str, max_age: i64) -> HeaderValue {
@@ -165,13 +160,9 @@ async fn start(
         link,
         exp: session::now_secs() + FLOW_TTL,
     };
-    let sealed = sealer.seal(
-        FLOW_COOKIE.as_bytes(),
-        &serde_json::to_vec(&flow).expect("flow serializes"),
-    );
+    let sealed = sealer.seal(FLOW_COOKIE.as_bytes(), &serde_json::to_vec(&flow).expect("flow serializes"));
     let mut r = Redirect::to(&url).into_response();
-    r.headers_mut()
-        .append(header::SET_COOKIE, flow_cookie(cfg, p, &sealed, FLOW_TTL));
+    r.headers_mut().append(header::SET_COOKIE, flow_cookie(cfg, p, &sealed, FLOW_TTL));
     r
 }
 
@@ -224,17 +215,11 @@ async fn callback(
     }
     let mut r = finish(&state, p, &headers, params).await;
     // The flow is single-use whatever happened.
-    r.headers_mut()
-        .append(header::SET_COOKIE, flow_cookie(cfg, p, "", 0));
+    r.headers_mut().append(header::SET_COOKIE, flow_cookie(cfg, p, "", 0));
     r
 }
 
-async fn finish(
-    state: &AppState,
-    p: Provider,
-    headers: &HeaderMap,
-    params: CallbackParams,
-) -> Response {
+async fn finish(state: &AppState, p: Provider, headers: &HeaderMap, params: CallbackParams) -> Response {
     let cfg = state.config();
     let Some(sealer) = sealer(cfg) else {
         return internal("oauth callback", "no XTT_SECRET_KEY");
@@ -245,27 +230,16 @@ async fn finish(
         .filter_map(|b| serde_json::from_slice::<Flow>(&b).ok())
         .find(|f| f.provider == p.name() && f.exp > now);
     let Some(flow) = flow else {
-        tracing::debug!(
-            provider = p.name(),
-            "oauth callback without a live flow cookie"
-        );
+        tracing::debug!(provider = p.name(), "oauth callback without a live flow cookie");
         return fail(false, "bad_state");
     };
     let link = flow.link.is_some();
-    if !params
-        .state
-        .as_deref()
-        .is_some_and(|s| crypto::ct_eq(s.as_bytes(), flow.state.as_bytes()))
-    {
+    if !params.state.as_deref().is_some_and(|s| crypto::ct_eq(s.as_bytes(), flow.state.as_bytes())) {
         tracing::debug!(provider = p.name(), "oauth state mismatch");
         return fail(link, "bad_state");
     }
     if let Some(err) = params.error.as_deref() {
-        tracing::debug!(
-            provider = p.name(),
-            error = err,
-            "provider returned an error"
-        );
+        tracing::debug!(provider = p.name(), error = err, "provider returned an error");
         let code = match err {
             "access_denied" | "user_cancelled_authorize" => "denied",
             _ => "provider_error",
@@ -291,13 +265,7 @@ async fn finish(
     }
 }
 
-async fn sign_in(
-    state: &AppState,
-    p: Provider,
-    headers: &HeaderMap,
-    id: &ProviderIdentity,
-    next: &str,
-) -> Response {
+async fn sign_in(state: &AppState, p: Provider, headers: &HeaderMap, id: &ProviderIdentity, next: &str) -> Response {
     let pool = state.store().pool();
     let display_name = id
         .name
@@ -386,19 +354,11 @@ async fn link_to_session(
 }
 
 /// `DELETE /api/me/identities/{provider}`: 204, 404 if not linked, 409 if it's the last.
-async fn unlink(
-    State(state): State<AppState>,
-    RequireUser(s): RequireUser,
-    Path(provider): Path<String>,
-) -> Response {
+async fn unlink(State(state): State<AppState>, RequireUser(s): RequireUser, Path(provider): Path<String>) -> Response {
     match db::unlink_identity(state.store().pool(), s.user.id, &provider).await {
         Ok(Unlink::Removed) => StatusCode::NO_CONTENT.into_response(),
         Ok(Unlink::NotLinked) => StatusCode::NOT_FOUND.into_response(),
-        Ok(Unlink::LastIdentity) => (
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "last_identity" })),
-        )
-            .into_response(),
+        Ok(Unlink::LastIdentity) => (StatusCode::CONFLICT, Json(json!({ "error": "last_identity" }))).into_response(),
         Err(e) => internal("unlink identity", e),
     }
 }
@@ -409,14 +369,7 @@ mod tests {
 
     #[test]
     fn next_must_be_a_local_board_or_invite_path() {
-        for ok in [
-            "/b/abc",
-            "/i/xyz",
-            "/b/abc?x=1#y",
-            "/b/a-b_c.d~",
-            "/account",
-            "/boards",
-        ] {
+        for ok in ["/b/abc", "/i/xyz", "/b/abc?x=1#y", "/b/a-b_c.d~", "/account", "/boards"] {
             assert_eq!(safe_next(Some(ok)), ok, "{ok}");
         }
         for bad in [

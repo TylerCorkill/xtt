@@ -37,10 +37,7 @@ impl PublicOrigin {
         if rest.is_empty() || rest.contains(['/', '?', '#', '@']) {
             return Err(format!("{s:?}: expected scheme://host[:port] with no path"));
         }
-        Ok(Self {
-            https,
-            authority: strip_default_port(rest, https).to_string(),
-        })
+        Ok(Self { https, authority: strip_default_port(rest, https).to_string() })
     }
 
     pub fn origin(&self) -> String {
@@ -91,8 +88,7 @@ pub fn check(
     if path == "/healthz" {
         return Verdict::Allow;
     }
-    let is_app_endpoint =
-        path.starts_with("/ws/") || path.starts_with("/api/") || path.starts_with("/auth/");
+    let is_app_endpoint = path.starts_with("/ws/") || path.starts_with("/api/") || path.starts_with("/auth/");
 
     if !host.is_some_and(|h| public.host_matches(h)) {
         return if !is_app_endpoint && (method == Method::GET || method == Method::HEAD) {
@@ -152,25 +148,17 @@ fn is_oauth_callback(path: &str) -> bool {
 pub async fn enforce(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let public = state.config().public_origin.as_ref();
     let headers = req.headers();
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| req.uri().authority().map(|a| a.as_str()));
+    let host =
+        headers.get(header::HOST).and_then(|v| v.to_str().ok()).or_else(|| req.uri().authority().map(|a| a.as_str()));
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
-    let pq = req
-        .uri()
-        .path_and_query()
-        .map(|p| p.as_str())
-        .unwrap_or("/");
+    let pq = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
 
     if let Some(public) = public {
         match check(public, req.method(), host, origin, pq) {
             Verdict::Allow => {}
             Verdict::Redirect(to) => {
                 return match HeaderValue::try_from(to) {
-                    Ok(loc) => {
-                        (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, loc)]).into_response()
-                    }
+                    Ok(loc) => (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, loc)]).into_response(),
                     Err(_) => StatusCode::BAD_REQUEST.into_response(),
                 };
             }
@@ -204,12 +192,7 @@ mod tests {
         assert_eq!(xtt().origin(), "https://xtt.me");
         assert_eq!(PublicOrigin::parse("HTTPS://XTT.me/").unwrap(), xtt());
         assert_eq!(PublicOrigin::parse("https://xtt.me:443").unwrap(), xtt());
-        assert_eq!(
-            PublicOrigin::parse("http://127.0.0.1:8081")
-                .unwrap()
-                .origin(),
-            "http://127.0.0.1:8081"
-        );
+        assert_eq!(PublicOrigin::parse("http://127.0.0.1:8081").unwrap().origin(), "http://127.0.0.1:8081");
         assert!(PublicOrigin::parse("xtt.me").is_err());
         assert!(PublicOrigin::parse("https://xtt.me/app").is_err());
         assert!(PublicOrigin::parse("https://").is_err());
@@ -219,51 +202,24 @@ mod tests {
     fn canonical_host_is_allowed() {
         assert_eq!(get(Some("xtt.me"), None, "/b/abc"), Verdict::Allow);
         assert_eq!(get(Some("XTT.ME:443"), None, "/"), Verdict::Allow);
-        assert_eq!(
-            get(Some("xtt.me"), Some("https://xtt.me"), "/ws/abc"),
-            Verdict::Allow
-        );
+        assert_eq!(get(Some("xtt.me"), Some("https://xtt.me"), "/ws/abc"), Verdict::Allow);
     }
 
     #[test]
     fn other_hosts_redirect_pages_keeping_path_and_query() {
-        assert_eq!(
-            get(Some("xtt.fly.dev"), None, "/b/abc?x=1"),
-            Verdict::Redirect("https://xtt.me/b/abc?x=1".into())
-        );
-        assert_eq!(
-            get(Some("www.xtt.me"), None, "/"),
-            Verdict::Redirect("https://xtt.me/".into())
-        );
-        assert_eq!(
-            get(None, None, "/"),
-            Verdict::Redirect("https://xtt.me/".into())
-        );
+        assert_eq!(get(Some("xtt.fly.dev"), None, "/b/abc?x=1"), Verdict::Redirect("https://xtt.me/b/abc?x=1".into()));
+        assert_eq!(get(Some("www.xtt.me"), None, "/"), Verdict::Redirect("https://xtt.me/".into()));
+        assert_eq!(get(None, None, "/"), Verdict::Redirect("https://xtt.me/".into()));
     }
 
     #[test]
     fn other_hosts_are_refused_for_ws_api_and_writes() {
         let misdirected = Verdict::Reject(StatusCode::MISDIRECTED_REQUEST);
         assert_eq!(get(Some("xtt.fly.dev"), None, "/ws/abc"), misdirected);
-        assert_eq!(
-            get(Some("xtt.fly.dev"), None, "/api/boards/abc/export"),
-            misdirected
-        );
-        assert_eq!(
-            check(&xtt(), &Method::POST, Some("xtt.fly.dev"), None, "/"),
-            misdirected
-        );
+        assert_eq!(get(Some("xtt.fly.dev"), None, "/api/boards/abc/export"), misdirected);
+        assert_eq!(check(&xtt(), &Method::POST, Some("xtt.fly.dev"), None, "/"), misdirected);
         assert_eq!(get(Some("xtt.fly.dev"), None, "/auth/github"), misdirected);
-        assert_eq!(
-            check(
-                &xtt(),
-                &Method::POST,
-                Some("xtt.fly.dev"),
-                None,
-                "/auth/logout"
-            ),
-            misdirected
-        );
+        assert_eq!(check(&xtt(), &Method::POST, Some("xtt.fly.dev"), None, "/auth/logout"), misdirected);
     }
 
     #[test]
@@ -281,23 +237,14 @@ mod tests {
         for m in [Method::GET, Method::HEAD, Method::OPTIONS] {
             assert!(csrf_ok(Some(&p), &m, Some("xtt.me"), None, "/api/me"));
         }
-        assert!(!csrf_ok(
-            Some(&p),
-            &Method::DELETE,
-            Some("xtt.me"),
-            None,
-            "/api/me"
-        ));
+        assert!(!csrf_ok(Some(&p), &Method::DELETE, Some("xtt.me"), None, "/api/me"));
     }
 
     #[test]
     fn oauth_callback_post_skips_the_origin_check() {
         let p = xtt();
         let post = |origin, path| csrf_ok(Some(&p), &Method::POST, Some("xtt.me"), origin, path);
-        assert!(post(
-            Some("https://appleid.apple.com"),
-            "/auth/apple/callback"
-        ));
+        assert!(post(Some("https://appleid.apple.com"), "/auth/apple/callback"));
         assert!(post(None, "/auth/apple/callback"));
         // Only that exact shape.
         assert!(!post(Some("https://appleid.apple.com"), "/auth/logout"));
@@ -319,31 +266,19 @@ mod tests {
 
     #[test]
     fn healthz_is_allowed_on_any_host() {
-        assert_eq!(
-            get(Some("172.19.0.2:8080"), None, "/healthz"),
-            Verdict::Allow
-        );
+        assert_eq!(get(Some("172.19.0.2:8080"), None, "/healthz"), Verdict::Allow);
         assert_eq!(get(None, None, "/healthz"), Verdict::Allow);
     }
 
     #[test]
     fn ws_requires_matching_origin_when_present() {
         let forbidden = Verdict::Reject(StatusCode::FORBIDDEN);
-        assert_eq!(
-            get(Some("xtt.me"), Some("https://evil.example"), "/ws/abc"),
-            forbidden
-        );
-        assert_eq!(
-            get(Some("xtt.me"), Some("http://xtt.me"), "/ws/abc"),
-            forbidden
-        );
+        assert_eq!(get(Some("xtt.me"), Some("https://evil.example"), "/ws/abc"), forbidden);
+        assert_eq!(get(Some("xtt.me"), Some("http://xtt.me"), "/ws/abc"), forbidden);
         assert_eq!(get(Some("xtt.me"), Some("null"), "/ws/abc"), forbidden);
         // Non-browser clients without Origin are allowed.
         assert_eq!(get(Some("xtt.me"), None, "/ws/abc"), Verdict::Allow);
         // Origin only matters for the socket.
-        assert_eq!(
-            get(Some("xtt.me"), Some("https://evil.example"), "/b/abc"),
-            Verdict::Allow
-        );
+        assert_eq!(get(Some("xtt.me"), Some("https://evil.example"), "/b/abc"), Verdict::Allow);
     }
 }
