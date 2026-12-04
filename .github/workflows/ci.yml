@@ -143,13 +143,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: base, args: "", xvfb: "" }
-          - { name: angle-swiftshader, args: "--use-angle=swiftshader --enable-unsafe-swiftshader", xvfb: "" }
-          - { name: angle-vulkan-features, args: "--use-angle=vulkan --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan,WebGPU", xvfb: "" }
-          - { name: angle-vulkan-nosurface, args: "--use-angle=vulkan --disable-vulkan-surface", xvfb: "" }
-          - { name: webgpu-swiftshader, args: "--use-webgpu-adapter=swiftshader --enable-unsafe-swiftshader", xvfb: "" }
-          - { name: xvfb-angle-vulkan, args: "--use-angle=vulkan", xvfb: "xvfb-run -a" }
-          - { name: xvfb-base, args: "", xvfb: "xvfb-run -a" }
+          - { name: base-per-user, args: "", xvfb: "", per: "1" }
+          - { name: angle-vulkan-per-user, args: "--use-angle=vulkan --use-vulkan=native --enable-unsafe-swiftshader", xvfb: "", per: "1" }
+          - { name: xvfb-base-per-user, args: "", xvfb: "xvfb-run -a", per: "1" }
+          - { name: base-workers1, args: "", xvfb: "", per: "" }
     name: webgpu-probe (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v7
@@ -158,7 +155,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: e2e-probe
-          save-if: ${{ matrix.name == 'base' }}
+          save-if: ${{ matrix.name == 'base-per-user' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
@@ -176,6 +173,7 @@ jobs:
         env:
           XTT_E2E_WEBGPU_ARGS: ${{ matrix.args }}
           XTT_E2E_REQUIRE_GPU: "1"
+          XTT_E2E_BROWSER_PER_USER: ${{ matrix.per }}
         run: |
           cd tests/e2e
-          ${{ matrix.xvfb }} npx playwright test --project=webgpu --retries=0 specs/collab.spec.ts specs/ui.spec.ts -g "rectangle drawn in A appears in B|renderer backend matches project|reload keeps the board"
+          ${{ matrix.xvfb }} npx playwright test --project=webgpu --retries=0 --workers=1 specs/collab.spec.ts specs/accounts.spec.ts
