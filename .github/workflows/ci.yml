@@ -159,10 +159,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: base-per-user, args: "", xvfb: "", per: "1" }
-          - { name: angle-vulkan-per-user, args: "--use-angle=vulkan --use-vulkan=native --enable-unsafe-swiftshader", xvfb: "", per: "1" }
-          - { name: xvfb-base-per-user, args: "", xvfb: "xvfb-run -a", per: "1" }
-          - { name: base-workers1, args: "", xvfb: "", per: "" }
+          - { name: nogpucomp, args: "--disable-gpu-compositing", xvfb: "" }
+          - { name: angle-vulkan-nogpucomp, args: "--use-angle=vulkan --disable-gpu-compositing", xvfb: "" }
+          - { name: swiftshader-nogpucomp, args: "--use-webgpu-adapter=swiftshader --enable-unsafe-swiftshader --disable-gpu-compositing", xvfb: "" }
+          - { name: angle-vulkan-graphite, args: "--use-angle=vulkan --enable-features=Vulkan,WebGPU,SkiaGraphite", xvfb: "" }
+          - { name: xvfb-nogpucomp, args: "--disable-gpu-compositing", xvfb: "xvfb-run -a" }
     name: webgpu-probe (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v7
@@ -171,7 +172,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: e2e-probe
-          save-if: ${{ matrix.name == 'base-per-user' }}
+          save-if: ${{ matrix.name == 'nogpucomp' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
@@ -189,7 +190,6 @@ jobs:
         env:
           XTT_E2E_WEBGPU_ARGS: ${{ matrix.args }}
           XTT_E2E_REQUIRE_GPU: "1"
-          XTT_E2E_BROWSER_PER_USER: ${{ matrix.per }}
         run: |
           cd tests/e2e
           ${{ matrix.xvfb }} npx playwright test --project=webgpu --retries=0 --workers=1 specs/collab.spec.ts specs/accounts.spec.ts
