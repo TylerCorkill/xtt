@@ -36,7 +36,7 @@ impl Sealer {
         let ct = self
             .0
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 Payload {
                     msg: plaintext,
                     aad,
@@ -55,13 +55,9 @@ impl Sealer {
 
     /// `open` for a value from `seal_raw`.
     pub fn open_raw(&self, aad: &[u8], raw: &[u8]) -> Option<Vec<u8>> {
-        if raw.len() < NONCE_LEN {
-            return None;
-        }
-        let (nonce, ct) = raw.split_at(NONCE_LEN);
-        self.0
-            .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad })
-            .ok()
+        let (nonce, ct) = raw.split_at_checked(NONCE_LEN)?;
+        let nonce = Nonce::try_from(nonce).ok()?;
+        self.0.decrypt(&nonce, Payload { msg: ct, aad }).ok()
     }
 }
 
@@ -98,6 +94,26 @@ mod tests {
         assert_eq!(s.open(b"cookie", "!!"), None);
         // Fresh nonce each time.
         assert_ne!(s.seal(b"cookie", b"hello"), sealed);
+    }
+
+    #[test]
+    fn short_and_truncated_inputs_are_rejected() {
+        let s = Sealer::new(&[1; 32], "test");
+        let raw = s.seal_raw(b"cookie", b"hello");
+        assert_eq!(s.open_raw(b"cookie", &raw).as_deref(), Some(&b"hello"[..]));
+        // Every truncation, including ones shorter than a nonce or with no tag left.
+        for n in 0..raw.len() {
+            assert_eq!(s.open_raw(b"cookie", &raw[..n]), None, "len {n}");
+        }
+        // Too-short inputs through the base64 path.
+        assert_eq!(s.open(b"cookie", ""), None);
+        assert_eq!(s.open(b"cookie", &URL_SAFE_NO_PAD.encode([0u8; NONCE_LEN - 1])), None);
+        assert_eq!(s.open(b"cookie", &URL_SAFE_NO_PAD.encode([0u8; NONCE_LEN])), None);
+        // A truncated sealed cookie.
+        let sealed = s.seal(b"cookie", b"hello");
+        for n in 0..sealed.len() {
+            assert_eq!(s.open(b"cookie", &sealed[..n]), None, "len {n}");
+        }
     }
 
     #[test]
