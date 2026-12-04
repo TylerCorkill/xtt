@@ -105,11 +105,6 @@ impl Tools {
                     }
                 }
             }
-            st @ State::Moving { .. } => {
-                self.state = st;
-                self.move_to(p, ctx);
-                std::mem::replace(&mut self.state, State::Idle)
-            }
             State::Marquee { start, base, touching } => {
                 let r = rect_from_points(start, p.world);
                 // Fully-contained by default; alt = touching (DESIGN.md §3).
@@ -151,7 +146,12 @@ impl Tools {
                 rotate_elements(self, ctx, &frame, &origins, delta);
                 State::Rotating { frame, start_angle, origins }
             }
-            other => other,
+            // Moving (the only other state routed here; `move_to` ignores any other).
+            st => {
+                self.state = st;
+                self.move_to(p, ctx);
+                std::mem::replace(&mut self.state, State::Idle)
+            }
         };
     }
 

@@ -52,10 +52,6 @@ impl Editor {
         Self { client, ..Default::default() }
     }
 
-    pub fn in_tx(&self) -> bool {
-        self.tx.is_some()
-    }
-
     /// Start a history transaction (a drag, a paste…). Nested begins are merged.
     pub fn begin(&mut self) {
         if self.tx.is_none() {
@@ -92,19 +88,14 @@ impl Editor {
         coalesce(std::mem::take(&mut self.outbox))
     }
 
-    pub fn has_ops(&self) -> bool {
-        !self.outbox.is_empty()
-    }
-
     pub fn take_moved(&mut self) -> Vec<ElementId> {
         std::mem::take(&mut self.moved)
     }
 
     /// Create an element. `Deleted(false)` is always written so undo can tombstone it.
     pub fn create(&mut self, store: &mut Store, id: ElementId, kind: ElementKind, mut fields: Vec<Field>) {
-        if !fields.iter().any(|f| f.tag() == FieldTag::Deleted) {
-            fields.push(Field::Deleted(false));
-        }
+        fields.retain(|f| f.tag() != FieldTag::Deleted);
+        fields.push(Field::Deleted(false));
         let op = xtt_doc::ops::create_with_id(&mut store.doc, self.client, id, kind, fields);
         let stamp = op.stamp();
         store.apply(&op);
@@ -146,13 +137,14 @@ impl Editor {
         if record {
             self.begin();
         }
-        let need_before = record
-            && self.tx.as_ref().is_some_and(|tx| {
-                !(tx.created.contains(&id) && tag != FieldTag::Deleted) && !tx.index.contains_key(&(id, tag))
-            });
-        let need_after = record && !self.tx.as_ref().is_some_and(|tx| tx.created.contains(&id) && tag != FieldTag::Deleted);
-        let before = need_before.then(|| el.get(tag));
-        let after = need_after.then(|| field.clone());
+        // What history needs: nothing when silent or for a field of an element this transaction
+        // created (undoing the creation tombstones it); else the new value, plus the slot of an
+        // earlier write of the field in this transaction (`Ok`) or the value before (`Err`).
+        let rec = self
+            .tx
+            .as_ref()
+            .filter(|tx| record && !(tx.created.contains(&id) && tag != FieldTag::Deleted))
+            .map(|tx| (tx.index.get(&(id, tag)).copied().ok_or_else(|| el.get(tag)), field.clone()));
         let op = xtt_doc::ops::set(&mut store.doc, self.client, id, field);
         let stamp = op.stamp();
         store.apply(&op);
@@ -160,17 +152,16 @@ impl Editor {
         if matches!(tag, FieldTag::Transform | FieldTag::Points | FieldTag::Deleted) {
             self.moved.push(id);
         }
-        if !record {
-            return;
-        }
-        let tx = self.tx.as_mut().expect("tx");
-        if let Some(after) = after {
-            if let Some(&i) = tx.index.get(&(id, tag)) {
-                tx.changes[i].after = after;
-                tx.changes[i].stamp = stamp;
-            } else if let Some(before) = before {
-                tx.index.insert((id, tag), tx.changes.len());
-                tx.changes.push(FieldChange { id, before, after, stamp });
+        if let (Some((slot, after)), Some(tx)) = (rec, self.tx.as_mut()) {
+            match slot {
+                Ok(i) => {
+                    tx.changes[i].after = after;
+                    tx.changes[i].stamp = stamp;
+                }
+                Err(before) => {
+                    tx.index.insert((id, tag), tx.changes.len());
+                    tx.changes.push(FieldChange { id, before, after, stamp });
+                }
             }
         }
         if auto {
