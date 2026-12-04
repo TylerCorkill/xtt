@@ -383,7 +383,7 @@ mod imp {
 
         // Keyboard (window-level).
         {
-            let q = q.clone();
+            let (q, a) = (q.clone(), app.clone());
             listen::<KeyboardEvent>(&win, "keydown", None, move |e| {
                 if typing_target(&e) {
                     return;
@@ -396,7 +396,14 @@ mod imp {
                 if handled {
                     e.prevent_default();
                 }
+                let enter = key == "Enter";
                 push(&q, AppEvent::Input(InputEvent::KeyDown { key, code, mods, repeat: e.repeat() }));
+                // Enter can open the text editor (edit the selection's text or label): do it now,
+                // so the keys typed right after land in it rather than being read as shortcuts
+                // before the next frame (as with pointerup, BUG-5).
+                if enter {
+                    drain_now(&a);
+                }
             })?;
         }
         {

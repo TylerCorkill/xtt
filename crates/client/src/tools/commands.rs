@@ -236,8 +236,11 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
                 .map(|e| (e.id, e.transform))
                 .collect();
             if els.is_empty() {
-                // No selection: arrow keys pan the canvas.
-                ctx.camera.pan(-dx * 10.0, -dy * 10.0);
+                // No selection: arrow keys pan the canvas. A selection of only locked
+                // elements stays put, and so does the view.
+                if tools.selection.is_empty() {
+                    ctx.camera.pan(-dx * 10.0, -dy * 10.0);
+                }
                 return;
             }
             tools.editor.begin();

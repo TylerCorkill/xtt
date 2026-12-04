@@ -766,6 +766,50 @@ fn delete_lock_and_select_all() {
 }
 
 #[test]
+fn arrow_keys_leave_a_locked_selection_and_the_view_alone() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    h.cmd(Command::ToggleLock);
+    h.tools.take_ops();
+    let cam = (h.cam.x, h.cam.y);
+    h.cmd(Command::Nudge(10.0, 0.0));
+    assert_eq!(h.t_of(a).x, 0.0);
+    assert_eq!((h.cam.x, h.cam.y), cam, "a locked selection doesn't turn arrow keys into panning");
+    assert!(h.tools.take_ops().is_empty());
+    // Nothing selected: arrow keys pan.
+    h.tools.select(Vec::new());
+    h.cmd(Command::Nudge(10.0, 0.0));
+    assert_ne!((h.cam.x, h.cam.y), cam);
+}
+
+#[test]
+fn a_selected_straight_arrow_or_line_drags_by_its_middle() {
+    // Horizontal arrow: its frame has no height, so the N/S edge handles would sit on its
+    // midpoint. A press there must move it, not start a (degenerate) resize.
+    let mut h = H::new();
+    h.tool(Tool::Arrow);
+    h.drag((100.0, 300.0), (300.0, 300.0), NONE);
+    let id = h.tools.selection[0];
+    let before = h.t_of(id);
+    h.drag((200.0, 300.0), (200.0, 400.0), NONE);
+    let after = h.t_of(id);
+    assert!(approx(after.x, before.x) && approx(after.y, before.y + 100.0), "{before:?} → {after:?}");
+    assert!(approx(after.w, before.w));
+    // Vertical line: same for the E/W handles.
+    h.tool(Tool::Line);
+    h.drag((500.0, 100.0), (500.0, 300.0), NONE);
+    let id = h.tools.selection[0];
+    let before = h.t_of(id);
+    h.drag((500.0, 200.0), (600.0, 200.0), NONE);
+    let after = h.t_of(id);
+    assert!(approx(after.x, before.x + 100.0) && approx(after.y, before.y), "{before:?} → {after:?}");
+    assert!(approx(after.h, before.h));
+    // The corner handles (the ends) still resize.
+    h.drag((600.0, 300.0), (600.0, 350.0), NONE);
+    assert!(approx(h.t_of(id).h, before.h + 50.0));
+}
+
+#[test]
 fn panning_and_wheel_zoom() {
     let mut h = H::new();
     h.tool(Tool::Hand);

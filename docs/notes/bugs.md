@@ -30,3 +30,21 @@ fix (lead): pointerup drains the input queue synchronously (app.rs `drain_now`),
 
 ## BUG-6 [open] owner: eng3-render — S3: no recovery from GPU device loss
 headless Chromium's SwiftShader WebGPU loses the device even for a plain JS WebGPU page (environment), but a real device loss (driver reset, GPU switch) also leaves a blank canvas. Expected: recreate the renderer, or fall back to WebGL2.
+
+## BUG-7 [fixed] owner: eng4-interaction — S3: arrow keys pan the board while only locked elements are selected
+steps: select a locked shape, press an arrow key.
+expected: nothing moves (locked elements don't nudge), and the view stays put.
+actual: `Command::Nudge` filtered out the locked elements, found nothing left and fell into the "no selection" branch, which pans the camera 10px (100px with shift) per press. Later clicks then landed somewhere else.
+fix: pan only when the selection is empty. Test: `tools::tests::arrow_keys_leave_a_locked_selection_and_the_view_alone`; e2e: editing.spec.ts "locked elements…".
+
+## BUG-8 [fixed] owner: eng4-interaction — S2: a selected horizontal or vertical arrow/line can't be dragged by its middle
+steps: draw a straight horizontal arrow (it stays selected), drag it from its midpoint.
+expected: the arrow moves (and drops its bindings when moved on its own).
+actual: nothing happens. The frame of a flat path has zero height, so the N and S edge handles sit on its midpoint; `handle_at` found the N handle and started a degenerate resize. Same for E/W on vertical lines.
+fix: `Tools::handle_at` leaves out the edge handles across a side thinner than two handle hit radii. Test: `tools::tests::a_selected_straight_arrow_or_line_drags_by_its_middle`; e2e: arrows.spec.ts "dragging the arrow alone unbinds it".
+
+## BUG-9 [fixed] owner: eng4-interaction — S2: the first key typed right after Enter (edit selection) is lost
+steps: select a shape, press Enter, type "Decide" at once.
+expected: the label is "Decide".
+actual: sometimes "ecide": Enter only queued the event, so the editor opened on the next frame and the "D" before it ran as the diamond-tool shortcut. Same cause as BUG-5, on the keyboard path.
+fix: the window keydown handler drains the queue synchronously after Enter (app.rs, like pointerup). e2e: text.spec.ts "labels inside shapes" (the diamond label, typed straight after Enter).

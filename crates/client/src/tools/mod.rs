@@ -1100,7 +1100,14 @@ impl Tools {
         let mut handles: Vec<Handle> = Vec::new();
         handles.extend(Handle::RESIZE.iter().copied().filter(|h| h.is_corner()));
         if !small {
-            handles.extend(Handle::RESIZE.iter().copied().filter(|h| !h.is_corner()));
+            // On a flat side (a horizontal or vertical line or arrow, a hairline shape) the two
+            // edge handles across it would sit on the body's centre line and swallow every
+            // press there, so the element couldn't be dragged by its middle.
+            let flat_h = f.h * camera.zoom < 2.0 * HANDLE_HIT_PX;
+            let flat_w = f.w * camera.zoom < 2.0 * HANDLE_HIT_PX;
+            handles.extend(Handle::RESIZE.iter().copied().filter(|h| {
+                !h.is_corner() && !(flat_h && matches!(h, Handle::N | Handle::S)) && !(flat_w && matches!(h, Handle::E | Handle::W))
+            }));
         }
         if !single_line {
             handles.push(Handle::Rotate);
