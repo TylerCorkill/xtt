@@ -513,7 +513,7 @@ pub fn spawn(
     tx
 }
 
-fn encode(msg: &ServerMsg) -> Outbound {
+pub(crate) fn encode(msg: &ServerMsg) -> Outbound {
     // ServerMsg contains only plain data; postcard serialization cannot fail.
     Bytes::from(xtt_protocol::encode_server_msg(msg).expect("encode ServerMsg"))
 }
@@ -526,28 +526,13 @@ impl BoardActor {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                cmd = rx.recv() => match cmd {
-                    Some(BoardCmd::Shutdown { reply }) => {
-                        self.close(&mut rx).await;
-                        let _ = reply.send(());
+                // The inbox never closes while the actor runs: the registry it holds keeps a
+                // sender. The actor stops only by returning from one of these branches.
+                Some(cmd) = rx.recv() => {
+                    if self.handle(cmd, &mut rx).await {
                         return;
                     }
-                    Some(BoardCmd::AclChanged) => {
-                        if !self.reload_acl().await {
-                            // Couldn't read the new ACL: stop rather than keep a stale one.
-                            // Peers reconnect (1013) and join against a fresh load.
-                            self.close(&mut rx).await;
-                            return;
-                        }
-                    }
-                    Some(BoardCmd::Delete { reply }) => {
-                        let ok = self.delete(&mut rx).await;
-                        let _ = reply.send(ok);
-                        return;
-                    }
-                    Some(cmd) => self.handle(cmd).await,
-                    None => break,
-                },
+                }
                 ok = claim_done(&mut self.claim) => {
                     if let Err(held) = self.claim_finished(ok) {
                         // The in-memory ACL can't be trusted: stop, so the next join
@@ -575,7 +560,6 @@ impl BoardActor {
                 }
             }
         }
-        self.close(&mut rx).await;
     }
 
     /// Snapshot if dirty, wait for the store, deregister, and drop anything still queued
@@ -600,8 +584,27 @@ impl BoardActor {
         self.peers.clear(); // closes every peer's outbound channel
     }
 
-    async fn handle(&mut self, cmd: BoardCmd) {
+    /// Apply one command; true when the actor should stop (it has already closed).
+    async fn handle(&mut self, cmd: BoardCmd, rx: &mut mpsc::Receiver<BoardCmd>) -> bool {
         match cmd {
+            BoardCmd::Shutdown { reply } => {
+                self.close(rx).await;
+                let _ = reply.send(());
+                return true;
+            }
+            BoardCmd::AclChanged => {
+                if !self.reload_acl().await {
+                    // Couldn't read the new ACL: stop rather than keep a stale one.
+                    // Peers reconnect (1013) and join against a fresh load.
+                    self.close(rx).await;
+                    return true;
+                }
+            }
+            BoardCmd::Delete { reply } => {
+                let ok = self.delete(rx).await;
+                let _ = reply.send(ok);
+                return true;
+            }
             BoardCmd::Join {
                 conn_id,
                 client_id,
@@ -630,7 +633,7 @@ impl BoardActor {
             } => self.ops(conn_id, batch_id, ops).await,
             BoardCmd::Presence { conn_id, presence } => {
                 let Some(p) = self.peers.get_mut(&conn_id) else {
-                    return;
+                    return false;
                 };
                 p.presence = presence;
                 p.presence_dirty = true;
@@ -642,7 +645,7 @@ impl BoardActor {
             }
             BoardCmd::Rename { conn_id, name } => {
                 let Some(p) = self.peers.get_mut(&conn_id) else {
-                    return;
+                    return false;
                 };
                 p.name = name.clone();
                 let msg = encode(&ServerMsg::PeerRenamed {
@@ -671,10 +674,8 @@ impl BoardActor {
                 });
                 let _ = reply.send(res);
             }
-            BoardCmd::Shutdown { .. } | BoardCmd::AclChanged | BoardCmd::Delete { .. } => {
-                unreachable!("handled in run")
-            }
         }
+        false
     }
 
     /// Re-read the ACL from the DB and close peers it no longer allows. False if the read
@@ -693,43 +694,30 @@ impl BoardActor {
                 return false;
             }
         }
-        let revoked: Vec<(u64, Denied)> = self
-            .peers
-            .iter()
-            // Never `Claim` here: the board has peers.
-            .filter_map(|(c, p)| {
-                acl::decide(
-                    self.acl.as_ref(),
-                    p.user,
-                    self.seq,
-                    false,
-                    self.cfg.allow_unowned_boards,
-                )
-                    .as_read()
-                    .err()
-                    .map(|d| (*c, d))
-            })
-            .collect();
-        tracing::info!(acl = ?self.acl, revoked = revoked.len(), "ACL reloaded");
-        self.revoke(revoked);
+        let (acl, seq, allow_unowned) = (self.acl.clone(), self.seq, self.cfg.allow_unowned_boards);
+        // Never `Claim` here: the board has peers.
+        let revoked = self.revoke(|p| acl::decide(acl.as_ref(), p.user, seq, false, allow_unowned).as_read().err());
+        tracing::info!(acl = ?self.acl, revoked, "ACL reloaded");
         true
     }
 
-    /// Close these peers' connections with their denial's terminal code: an `Error` frame,
-    /// then the close once their queue drains.
-    fn revoke(&mut self, conns: Vec<(u64, Denied)>) {
-        let mut ids = Vec::with_capacity(conns.len());
-        for (conn, d) in conns {
-            if let Some(p) = self.peers.get(&conn) {
+    /// Close the connections of the peers `deny` refuses, each with its denial's terminal
+    /// code: an `Error` frame, then the close once their queue drains. Returns how many.
+    fn revoke(&mut self, deny: impl Fn(&PeerState) -> Option<Denied>) -> usize {
+        let mut ids = Vec::new();
+        for (conn, p) in &self.peers {
+            if let Some(d) = deny(p) {
                 let _ = p.tx.try_send(encode(&ServerMsg::Error {
                     code: d.error_code(),
                     message: d.message().into(),
                 }));
                 p.tx.revoke(d);
-                ids.push(conn);
+                ids.push(*conn);
             }
         }
+        let n = ids.len();
         self.drop_peers(ids, "access revoked");
+        n
     }
 
     /// Delete the board (see [`BoardCmd::Delete`]). Every peer is closed with 4403, queued
@@ -737,8 +725,7 @@ impl BoardActor {
     /// deregistered only after the delete commits, so a join meanwhile waits in the inbox
     /// and (its reply dropped) retries against a fresh actor that loads an empty board.
     async fn delete(&mut self, rx: &mut mpsc::Receiver<BoardCmd>) -> bool {
-        let everyone = self.peers.keys().map(|c| (*c, Denied::Forbidden)).collect();
-        self.revoke(everyone);
+        self.revoke(|_| Some(Denied::Forbidden));
         if let Some(c) = self.claim.take() {
             for j in c.joins {
                 let _ = j.reply.send(Err(Denied::Forbidden));
@@ -852,9 +839,7 @@ impl BoardActor {
     /// The claim's write finished. On success, admit the joins that waited for it; on
     /// failure, forget the claim and hand back the waiting joins (the caller stops the actor).
     fn claim_finished(&mut self, ok: bool) -> Result<(), Vec<JoinReq>> {
-        let Some(c) = self.claim.take() else {
-            return Ok(());
-        };
+        let c = self.claim.take().expect("claim_done resolves only with a claim pending");
         if !ok {
             tracing::error!("board claim was not recorded; reloading the board");
             self.acl = None;
@@ -915,15 +900,7 @@ impl BoardActor {
             tx,
             joined_seq: self.seq,
         };
-        tracing::info!(
-            client_id,
-            conn_id,
-            ?last_seq,
-            seq = self.seq,
-            sync = kind,
-            bytes = sync.len(),
-            "peer joined"
-        );
+        tracing::info!(client_id, conn_id, ?last_seq, seq = self.seq, sync = kind, bytes = sync.len(), "peer joined");
         let msg = encode(&ServerMsg::PeerJoined(peer.to_peer()));
         self.broadcast(&msg, None);
         self.peers.insert(conn_id, peer);
@@ -950,11 +927,7 @@ impl BoardActor {
         let n = ops.len();
         for op in ops {
             if let Applied::UnknownElement(id) = self.doc.apply_owned(op) {
-                tracing::debug!(
-                    client_id = from,
-                    ?id,
-                    "Set for unknown element (kept in log)"
-                );
+                tracing::debug!(client_id = from, ?id, "Set for unknown element (kept in log)");
             }
         }
         self.seq += 1;
@@ -1105,19 +1078,12 @@ impl BoardActor {
             let Some(p) = self.peers.remove(&conn) else {
                 continue;
             };
-            tracing::info!(
-                client_id = p.client_id,
-                conn_id = conn,
-                reason,
-                "peer removed"
-            );
-            let still_here = self.peers.values().any(|o| o.client_id == p.client_id);
-            if !still_here {
-                let msg = encode(&ServerMsg::PeerLeft(p.client_id));
-                for (c, other) in &self.peers {
-                    if !other.tx.try_send(msg.clone()) && !conns.contains(c) {
-                        conns.push(*c);
-                    }
+            tracing::info!(client_id = p.client_id, conn_id = conn, reason, "peer removed");
+            // Client ids are unique among peers (`admit` drops a duplicate first).
+            let msg = encode(&ServerMsg::PeerLeft(p.client_id));
+            for (c, other) in &self.peers {
+                if !other.tx.try_send(msg.clone()) && !conns.contains(c) {
+                    conns.push(*c);
                 }
             }
         }
@@ -1218,6 +1184,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!((m.seq, m.log.base(), m.log.len()), (7, 7, 0));
+    }
+
+    #[test]
+    fn op_log_restarts_at_a_gap() {
+        let mut log = OpLog::default();
+        assert!(log.is_empty());
+        for s in [1, 2, 5] {
+            log.push(s, enc(vec![create(s)]));
+        }
+        // Batches 3 and 4 are missing: the window starts after them.
+        assert_eq!((log.base(), log.len()), (4, 1));
+        assert!(log.delta_since(2, 5).is_none());
+        assert!(!log.is_empty());
+    }
+
+    #[test]
+    fn materialize_rejects_an_unreadable_snapshot() {
+        let loaded = Loaded {
+            snapshot: Some((3, Bytes::from_static(&[0xff]))),
+            snapshot_format: SNAPSHOT_FORMAT,
+            ..Default::default()
+        };
+        let e = materialize(loaded, 10, usize::MAX).err().unwrap();
+        assert!(format!("{e:#}").contains("decode snapshot seq 3"), "{e:#}");
+    }
+
+    /// A board stored in an older snapshot format is rewritten in the current one as soon
+    /// as it loads.
+    #[tokio::test]
+    async fn old_snapshot_is_rewritten_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).await.unwrap();
+        let doc = crate::legacy::sample_doc();
+        sqlx::query("INSERT INTO snapshots (board_id, seq, bytes, format) VALUES ('b', 5, ?, 1)")
+            .bind(crate::legacy::encode_v1(&doc))
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let registry = Registry::new(Arc::new(Config::default()), store.clone());
+        registry.get_or_spawn("b").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while store.load("b").await.unwrap().snapshot_format != SNAPSHOT_FORMAT {
+            assert!(Instant::now() < deadline, "snapshot not rewritten");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let loaded = store.load("b").await.unwrap();
+        let (seq, bytes) = loaded.snapshot.unwrap();
+        assert_eq!((seq, decode_snapshot(SNAPSHOT_FORMAT, &bytes).unwrap()), (5, doc));
+        registry.shutdown_all().await;
+        store.close().await;
     }
 
     #[test]

@@ -271,9 +271,8 @@ impl Store {
     /// Queue an op batch. Waits only while the writer is over its queue budget.
     pub async fn append(&self, board: Arc<str>, seq: u64, bytes: Bytes, durable: Arc<watch::Sender<u64>>) {
         let n = bytes.len().clamp(1, OP_QUEUE_BYTES) as u32;
-        let Ok(permit) = self.op_bytes.clone().acquire_many_owned(n).await else {
-            return;
-        };
+        // The semaphore is never closed.
+        let permit = self.op_bytes.clone().acquire_many_owned(n).await.expect("op budget semaphore");
         let cmd = OpCmd::Append {
             board,
             seq,
@@ -501,14 +500,7 @@ async fn op_writer(pool: SqlitePool, mut rx: mpsc::Receiver<OpCmd>) {
                 e.0 = e.0.max(seq);
             }
             for (_, (seq, d)) in durable {
-                d.send_if_modified(|cur| {
-                    if seq > *cur {
-                        *cur = seq;
-                        true
-                    } else {
-                        false
-                    }
-                });
+                d.send_modify(|cur| *cur = (*cur).max(seq));
             }
         }
         // A claim happens at seq 0, before the board has any ops, so it needn't be ordered
@@ -716,5 +708,98 @@ mod tests {
         store.close().await;
         // Reopening an already-migrated schema is fine.
         Store::open(&path).await.unwrap().close().await;
+    }
+
+    #[tokio::test]
+    async fn open_reports_what_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Store::open(&dir.path().join("missing/x.db")).await.err().unwrap();
+        assert!(format!("{e:#}").contains("open sqlite db"), "{e:#}");
+
+        // A `boards` table whose `title` column the migration doesn't recognise (SQLite
+        // compares column names without case): adding it again fails.
+        let path = dir.path().join("odd.db");
+        {
+            let opts = SqliteConnectOptions::new().filename(&path).create_if_missing(true);
+            let pool = SqlitePoolOptions::new().connect_with(opts).await.unwrap();
+            sqlx::query("CREATE TABLE boards (board_id TEXT PRIMARY KEY, owner_id INTEGER, visibility TEXT, created_at INTEGER, TITLE TEXT)")
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+        }
+        let e = Store::open(&path).await.err().unwrap();
+        assert!(format!("{e:#}").contains("add boards.title"), "{e:#}");
+    }
+
+    /// After `close`, queued work is dropped (and logged) instead of hanging or panicking.
+    #[tokio::test]
+    async fn a_closed_store_drops_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).await.unwrap();
+        store.close().await;
+        let (durable, _) = watch::channel(0);
+        store.append("b".into(), 1, Bytes::from_static(b"x"), Arc::new(durable)).await;
+        let s2 = store.clone();
+        tokio::task::spawn_blocking(move || s2.snapshot_blocking("b".into(), 1, vec![1], None, None)).await.unwrap();
+        let done = store.claim_board("b".into(), 1, 0).await;
+        assert!(done.await.is_err());
+        store.flush().await;
+        // A second close finds the pool closed.
+        store.close().await;
+    }
+
+    /// The writer tasks end once every sender is gone; the checkpointer keeps going past
+    /// a failed checkpoint.
+    #[tokio::test]
+    async fn background_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).await.unwrap();
+        let pool = store.pool().clone();
+        let (tx, rx) = mpsc::channel(1);
+        drop(tx);
+        op_writer(pool.clone(), rx).await;
+        let (tx, rx) = mpsc::channel(1);
+        drop(tx);
+        snapshot_writer(pool.clone(), rx).await;
+        store.close().await;
+        let ticking = tokio::time::timeout(Duration::from_millis(100), checkpointer(pool)).await;
+        assert!(ticking.is_err());
+    }
+
+    #[tokio::test]
+    async fn retries_give_up_after_three_attempts() {
+        let mut calls = 0;
+        let ok = with_retry("test write", || {
+            calls += 1;
+            async { Err(sqlx::Error::PoolTimedOut) }
+        })
+        .await;
+        assert!(!ok);
+        assert_eq!(calls, 3);
+    }
+
+    #[tokio::test]
+    async fn claims_and_grouped_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).await.unwrap();
+        let pool = store.pool().clone();
+        sqlx::query("INSERT INTO users (id, display_name, created_at) VALUES (1, 'Ann', 0)").execute(&pool).await.unwrap();
+        assert!(claim(&pool, "b", 1, 0).await);
+        // Already owned: not claimed again.
+        assert!(!claim(&pool, "b", 1, 0).await);
+
+        // Two batches of one board in one group: `edited_at` is set once.
+        let budget = Arc::new(Semaphore::new(2));
+        let (durable, _) = watch::channel(0);
+        let durable = Arc::new(durable);
+        let row = |seq| -> AppendRow { ("b".into(), seq, Bytes::from_static(b"x"), durable.clone(), budget.clone().try_acquire_owned().unwrap()) };
+        commit_ops(&pool, &[row(1), row(2)]).await.unwrap();
+        assert_eq!(store.load("b").await.unwrap().ops.len(), 2);
+
+        // A claim that can't be written at all.
+        sqlx::query("ALTER TABLE boards RENAME TO gone").execute(&pool).await.unwrap();
+        assert!(!claim(&pool, "c", 1, 0).await);
+        store.close().await;
     }
 }

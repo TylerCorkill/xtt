@@ -719,3 +719,218 @@ async fn presence_is_coalesced_per_tick() {
     c.expect_silence(Duration::from_millis(400)).await;
     srv.stop().await;
 }
+
+async fn bad(c: &mut Client) {
+    match c.recv().await {
+        ServerMsg::Error {
+            code: ErrorCode::BadMessage,
+            ..
+        } => {}
+        m => panic!("expected BadMessage, got {m:?}"),
+    }
+    assert_eq!(c.expect_close().await, Some(1008));
+}
+
+/// Hello problems: a bad board id in the URL, no Hello in time, a text or undecodable
+/// first frame, client id 0. Each gets an Error (where a socket is open) and 1008.
+#[tokio::test]
+async fn handshake_failures() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(xtt_server::Config {
+        hello_timeout: Duration::from_millis(100),
+        ..test_config(&db)
+    })
+    .await;
+    assert!(
+        tokio_tungstenite::connect_async(srv.ws_url("bad.id"))
+            .await
+            .is_err()
+    );
+
+    let mut c = srv.connect("b").await;
+    assert_eq!(c.expect_close().await, Some(1008));
+
+    // Control frames before Hello are fine; text isn't.
+    let mut c = srv.connect("b").await;
+    c.send_raw(Message::Ping(vec![1].into())).await;
+    c.send_raw(Message::Text("hi".into())).await;
+    bad(&mut c).await;
+    let mut c = srv.connect("b").await;
+    c.send_raw(Message::Binary(vec![0xff, 0xff, 0xff].into()))
+        .await;
+    bad(&mut c).await;
+    let mut c = srv.connect("b").await;
+    c.send(&ClientMsg::Hello {
+        version: PROTOCOL_VERSION,
+        board_id: "b".into(),
+        client_id: 0,
+        name: "x".into(),
+        last_seq: None,
+    })
+    .await;
+    bad(&mut c).await;
+    srv.stop().await;
+}
+
+/// After joining: text frames and a second Hello are errors the connection survives;
+/// control frames are ignored; the server pings an otherwise quiet connection.
+#[tokio::test]
+async fn frames_after_joining() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(xtt_server::Config {
+        ping_interval: Duration::from_millis(30),
+        ..test_config(&db)
+    })
+    .await;
+    let (mut a, _) = join(&srv, "b", 1, "A").await;
+    a.send_raw(Message::Text("hi".into())).await;
+    a.send_raw(Message::Ping(vec![1].into())).await;
+    a.send_raw(Message::Pong(vec![1].into())).await;
+    a.send(&ClientMsg::Hello {
+        version: PROTOCOL_VERSION,
+        board_id: "b".into(),
+        client_id: 1,
+        name: "A".into(),
+        last_seq: None,
+    })
+    .await;
+    for _ in 0..2 {
+        assert!(matches!(
+            a.recv().await,
+            ServerMsg::Error {
+                code: ErrorCode::BadMessage,
+                ..
+            }
+        ));
+    }
+    // Pings flow meanwhile (the client skips them).
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    a.send(&ClientMsg::Ping(5)).await;
+    assert_eq!(a.recv().await, ServerMsg::Pong(5));
+
+    // An empty batch is acked at the current seq without taking one.
+    a.send(&ClientMsg::Ops {
+        batch_id: 1,
+        ops: vec![],
+    })
+    .await;
+    assert_eq!(
+        a.recv().await,
+        ServerMsg::Ack {
+            batch_id: 1,
+            seq: 0
+        }
+    );
+    // A Set for an element nobody created is kept (its Create may come later).
+    a.send(&ClientMsg::Ops {
+        batch_id: 2,
+        ops: vec![Op::Set {
+            id: ElementId::new(),
+            stamp: Stamp {
+                lamport: 1,
+                client: 1,
+            },
+            field: Field::Text("orphan".into()),
+        }],
+    })
+    .await;
+    assert_eq!(
+        a.recv().await,
+        ServerMsg::Ack {
+            batch_id: 2,
+            seq: 1
+        }
+    );
+    srv.stop().await;
+}
+
+/// Over the rate limit, messages are delayed (not dropped), with one notice.
+#[tokio::test]
+async fn throttled_messages_are_delayed_with_a_notice() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(xtt_server::Config {
+        rate_per_sec: 20.0,
+        rate_burst: 1.0,
+        ..test_config(&db)
+    })
+    .await;
+    let (mut a, _) = join(&srv, "b", 1, "A").await;
+    for n in 1..=3 {
+        a.send(&ClientMsg::Ping(n)).await;
+    }
+    assert_eq!(a.recv().await, ServerMsg::Pong(1));
+    assert!(matches!(
+        a.recv().await,
+        ServerMsg::Error {
+            code: ErrorCode::RateLimited,
+            ..
+        }
+    ));
+    assert_eq!(a.recv().await, ServerMsg::Pong(2));
+    assert_eq!(a.recv().await, ServerMsg::Pong(3));
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn idle_connections_are_closed() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(xtt_server::Config {
+        conn_idle_timeout: Duration::from_millis(150),
+        ..test_config(&db)
+    })
+    .await;
+    let (mut a, _) = join(&srv, "b", 1, "A").await;
+    assert_eq!(a.expect_close().await, Some(4000));
+    srv.stop().await;
+}
+
+/// A reader that falls behind gets its backlog in flushes of at most ~1 MB.
+#[tokio::test]
+async fn big_backlogs_are_flushed_in_parts() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(xtt_server::Config {
+        rate_per_sec: 1e6,
+        rate_burst: 1e6,
+        ..test_config(&db)
+    })
+    .await;
+    let (mut a, _) = join(&srv, "big", 1, "A").await;
+    let (mut b, _) = join(&srv, "big", 2, "B").await;
+    let _ = a.recv().await; // PeerJoined(B)
+    // Incompressible text, so frames stay big on the wire.
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    let big: String = (0..19_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (b'!' + (x % 90) as u8) as char
+        })
+        .collect();
+    let n = 300u64;
+    for i in 1..=n {
+        a.send(&ClientMsg::Ops {
+            batch_id: i,
+            ops: vec![Op::Create {
+                id: ElementId::new(),
+                kind: xtt_doc::ElementKind::Text,
+                stamp: Stamp {
+                    lamport: i,
+                    client: 1,
+                },
+                fields: vec![Field::Text(big.clone())],
+            }],
+        })
+        .await;
+    }
+    for _ in 1..=n {
+        assert!(matches!(a.recv().await, ServerMsg::Ack { .. }));
+    }
+    for i in 1..=n {
+        match b.recv().await {
+            ServerMsg::RemoteOps { seq, .. } => assert_eq!(seq, i),
+            m => panic!("expected RemoteOps, got {m:?}"),
+        }
+    }
+    srv.stop().await;
+}

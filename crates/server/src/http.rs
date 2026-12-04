@@ -162,12 +162,10 @@ async fn export(
     let elements: Vec<serde_json::Value> = data
         .elements
         .iter()
-        .filter_map(|e| serde_json::to_value(e).ok())
-        .map(|mut v| {
-            if let Some(o) = v.as_object_mut() {
-                o.remove("stamps");
-            }
-            v
+        .filter_map(|e| {
+            let mut v = serde_json::to_value(e).ok()?;
+            v.as_object_mut()?.remove("stamps");
+            Some(v)
         })
         .collect();
     Json(serde_json::json!({ "board_id": id, "seq": data.seq, "elements": elements }))

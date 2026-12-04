@@ -217,6 +217,13 @@ impl FromRequestParts<AppState> for RequireUser {
 mod tests {
     use super::*;
 
+    #[test]
+    fn tokens_stay_out_of_debug_output() {
+        let t = Token::generate();
+        assert_eq!(format!("{t:?}"), "Token(..)");
+        assert!(!format!("{t:?}").contains(&t.encode()));
+    }
+
     fn headers(cookies: &[&str]) -> HeaderMap {
         let mut h = HeaderMap::new();
         for c in cookies {
@@ -316,13 +323,10 @@ mod tests {
         .await
         .unwrap();
         let pool = state.store().pool().clone();
-        let db::SignIn::Created(uid) =
-            db::sign_in_identity(&pool, "dev", "ann", "Ann", None, true, 0)
-                .await
-                .unwrap()
-        else {
-            panic!()
-        };
+        db::sign_in_identity(&pool, "dev", "ann", "Ann", None, true, 0)
+            .await
+            .unwrap();
+        let uid = db::test_uid(&pool, "dev", "ann").await;
         let token = Token::generate();
         let hash = token.hash();
         let h = headers(&[&format!("{COOKIE}={}", token.encode())]);

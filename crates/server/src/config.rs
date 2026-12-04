@@ -190,70 +190,76 @@ impl Default for Config {
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// Builds the config from `get` (an env var lookup), so tests can pass a map.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let env = Env(&get);
         let mut c = Self::default();
-        if let Ok(v) = std::env::var("XTT_ADDR") {
+        if let Some(v) = get("XTT_ADDR") {
             c.addr = v
                 .parse()
                 .map_err(|e| anyhow::anyhow!("XTT_ADDR={v}: {e}"))?;
         }
-        if let Ok(v) = std::env::var("XTT_WEB_DIR") {
+        if let Some(v) = get("XTT_WEB_DIR") {
             c.web_dir = v.into();
         }
-        if let Ok(v) = std::env::var("XTT_DB") {
+        if let Some(v) = get("XTT_DB") {
             c.db_path = v.into();
         }
-        if let Some(v) = env_num("XTT_SNAPSHOT_EVERY")? {
+        if let Some(v) = env.num("XTT_SNAPSHOT_EVERY")? {
             c.snapshot_every = v.max(1);
         }
-        if let Some(v) = env_num("XTT_SNAPSHOT_SECS")? {
+        if let Some(v) = env.num("XTT_SNAPSHOT_SECS")? {
             c.snapshot_min_interval = Duration::from_secs(v);
         }
-        if let Some(v) = env_num("XTT_RETAIN_OPS")? {
+        if let Some(v) = env.num("XTT_RETAIN_OPS")? {
             c.retain_ops = v;
         }
-        if let Some(v) = env_num("XTT_BOARD_IDLE_SECS")? {
+        if let Some(v) = env.num("XTT_BOARD_IDLE_SECS")? {
             c.board_idle_evict = Duration::from_secs(v);
         }
-        if let Some(v) = env_num("XTT_PRESENCE_TICK_MS")? {
+        if let Some(v) = env.num("XTT_PRESENCE_TICK_MS")? {
             c.presence_tick = Duration::from_millis(v.max(1));
         }
-        if let Some(v) = env_num("XTT_CONN_IDLE_SECS")? {
+        if let Some(v) = env.num("XTT_CONN_IDLE_SECS")? {
             c.conn_idle_timeout = Duration::from_secs(v.max(1));
         }
-        if let Ok(v) = std::env::var("XTT_PUBLIC_ORIGIN")
-            && !v.trim().is_empty()
-        {
+        if let Some(v) = env.nonempty("XTT_PUBLIC_ORIGIN") {
             c.public_origin = Some(
                 PublicOrigin::parse(&v).map_err(|e| anyhow::anyhow!("XTT_PUBLIC_ORIGIN={e}"))?,
             );
         }
-        if let Some(v) = env_nonempty("XTT_SECRET_KEY") {
+        if let Some(v) = env.nonempty("XTT_SECRET_KEY") {
             c.secret_key =
                 Some(parse_secret_key(&v).map_err(|e| anyhow::anyhow!("XTT_SECRET_KEY: {e}"))?);
         }
-        if let Some(v) = env_nonempty("XTT_AUTH_BASE_URL") {
+        if let Some(v) = env.nonempty("XTT_AUTH_BASE_URL") {
             c.auth_base_url = Some(
                 PublicOrigin::parse(&v).map_err(|e| anyhow::anyhow!("XTT_AUTH_BASE_URL={e}"))?,
             );
         }
-        if let Some(v) = env_bool("XTT_DEV_LOGIN")? {
+        if let Some(v) = env.bool("XTT_DEV_LOGIN")? {
             c.dev_login = v;
         }
-        if let Some(v) = env_bool("XTT_ALLOW_SIGNUP")? {
+        if let Some(v) = env.bool("XTT_ALLOW_SIGNUP")? {
             c.allow_signup = v;
         }
-        if let Some(v) = env_bool("XTT_ALLOW_UNOWNED_BOARDS")? {
+        if let Some(v) = env.bool("XTT_ALLOW_UNOWNED_BOARDS")? {
             c.allow_unowned_boards = v;
         }
-        if let Some([id, secret]) = env_group(["XTT_GITHUB_CLIENT_ID", "XTT_GITHUB_CLIENT_SECRET"])?
+        if let Some([id, secret]) =
+            env.group(["XTT_GITHUB_CLIENT_ID", "XTT_GITHUB_CLIENT_SECRET"])?
         {
             c.github = Some(GithubConfig::new(id, secret));
         }
-        if let Some([id, secret]) = env_group(["XTT_GOOGLE_CLIENT_ID", "XTT_GOOGLE_CLIENT_SECRET"])?
+        if let Some([id, secret]) =
+            env.group(["XTT_GOOGLE_CLIENT_ID", "XTT_GOOGLE_CLIENT_SECRET"])?
         {
             c.google = Some(OidcConfig::google(id, secret));
         }
-        if let Some([id, team_id, key_id, key_path]) = env_group([
+        if let Some([id, team_id, key_id, key_path]) = env.group([
             "XTT_APPLE_CLIENT_ID",
             "XTT_APPLE_TEAM_ID",
             "XTT_APPLE_KEY_ID",
@@ -295,9 +301,7 @@ impl Config {
             crate::accounts::providers::apple_signing_key(apple)
                 .map_err(|e| anyhow::anyhow!("XTT_APPLE_KEY_PATH: not an EC private key: {e}"))?;
             if !self.auth_base_url().is_some_and(PublicOrigin::is_https) {
-                tracing::warn!(
-                    "Sign in with Apple needs an https XTT_AUTH_BASE_URL on a real domain"
-                );
+                tracing::warn!("Sign in with Apple needs an https auth base URL");
             }
         }
         Ok(())
@@ -347,23 +351,36 @@ fn parse_secret_key(v: &str) -> Result<[u8; 32], String> {
         .map_err(|b: Vec<u8>| format!("expected 32 bytes, got {}", b.len()))
 }
 
-fn env_num(key: &str) -> anyhow::Result<Option<u64>> {
-    match std::env::var(key) {
-        Ok(v) => Ok(Some(
-            v.parse().map_err(|e| anyhow::anyhow!("{key}={v}: {e}"))?,
-        )),
-        Err(_) => Ok(None),
+/// Typed reads over an env lookup.
+struct Env<'a, F: Fn(&str) -> Option<String>>(&'a F);
+
+impl<F: Fn(&str) -> Option<String>> Env<'_, F> {
+    fn num(&self, key: &str) -> anyhow::Result<Option<u64>> {
+        self.0(key)
+            .map(|v| v.parse().map_err(|e| anyhow::anyhow!("{key}={v}: {e}")))
+            .transpose()
     }
-}
 
-fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
-}
+    fn nonempty(&self, key: &str) -> Option<String> {
+        self.0(key).filter(|v| !v.trim().is_empty())
+    }
 
-/// All of `keys` (each non-empty), or none of them. A partial set is a startup error, so a
-/// typo doesn't silently leave a provider off.
-fn env_group<const N: usize>(keys: [&str; N]) -> anyhow::Result<Option<[String; N]>> {
-    group(keys, keys.map(env_nonempty))
+    /// All of `keys` (each non-empty), or none of them. A partial set is a startup error, so
+    /// a typo doesn't silently leave a provider off.
+    fn group<const N: usize>(&self, keys: [&str; N]) -> anyhow::Result<Option<[String; N]>> {
+        group(keys, keys.map(|k| self.nonempty(k)))
+    }
+
+    fn bool(&self, key: &str) -> anyhow::Result<Option<bool>> {
+        let Some(v) = self.nonempty(key) else {
+            return Ok(None);
+        };
+        match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(Some(true)),
+            "0" | "false" | "no" | "off" => Ok(Some(false)),
+            _ => anyhow::bail!("{key}={v}: expected 1/0, true/false, yes/no or on/off"),
+        }
+    }
 }
 
 fn group<const N: usize>(
@@ -383,17 +400,6 @@ fn group<const N: usize>(
         anyhow::bail!("{} is required when {} is set", keys[i], set.join(", "));
     }
     Ok(Some(vals.map(Option::unwrap_or_default)))
-}
-
-fn env_bool(key: &str) -> anyhow::Result<Option<bool>> {
-    let Some(v) = env_nonempty(key) else {
-        return Ok(None);
-    };
-    match v.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Ok(Some(true)),
-        "0" | "false" | "no" | "off" => Ok(Some(false)),
-        _ => anyhow::bail!("{key}={v}: expected 1/0, true/false, yes/no or on/off"),
-    }
 }
 
 #[cfg(test)]
@@ -470,5 +476,205 @@ mod tests {
         assert_eq!(c.auth_base_url().unwrap().origin(), "https://xtt.me");
         c.auth_base_url = Some(PublicOrigin::parse("https://auth.xtt.me").unwrap());
         assert_eq!(c.auth_base_url().unwrap().origin(), "https://auth.xtt.me");
+    }
+
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const APPLE_P8: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/mock_apple_key.p8"
+    );
+    const NOT_A_P8: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/mock_apple_key.pub"
+    );
+
+    fn load(vars: &[(&str, &str)]) -> anyhow::Result<Config> {
+        let map: std::collections::HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Config::from_lookup(|k| map.get(k).cloned())
+    }
+
+    fn apple(path: &str) -> Vec<(&str, &str)> {
+        vec![
+            ("XTT_SECRET_KEY", KEY),
+            ("XTT_APPLE_CLIENT_ID", "me.xtt.web"),
+            ("XTT_APPLE_TEAM_ID", "TEAM"),
+            ("XTT_APPLE_KEY_ID", "KID"),
+            ("XTT_APPLE_KEY_PATH", path),
+        ]
+    }
+
+    #[test]
+    fn from_env_reads_the_process_env() {
+        // Whatever this process's env holds, reading it must not panic.
+        let _ = Config::from_env();
+    }
+
+    #[test]
+    fn no_vars_give_the_defaults() {
+        let c = load(&[]).unwrap();
+        let d = Config::default();
+        assert_eq!(c.addr, d.addr);
+        assert_eq!(c.snapshot_every, d.snapshot_every);
+        assert!(c.public_origin.is_none() && c.secret_key.is_none());
+        assert!(!c.dev_login && c.allow_signup && c.allow_unowned_boards);
+        assert!(c.enabled_providers().is_empty());
+    }
+
+    #[test]
+    fn every_var_is_read() {
+        let c = load(&[
+            ("XTT_ADDR", "0.0.0.0:9000"),
+            ("XTT_WEB_DIR", "/srv/web"),
+            ("XTT_DB", "/data/x.db"),
+            ("XTT_SNAPSHOT_EVERY", "0"),
+            ("XTT_SNAPSHOT_SECS", "5"),
+            ("XTT_RETAIN_OPS", "7"),
+            ("XTT_BOARD_IDLE_SECS", "9"),
+            ("XTT_PRESENCE_TICK_MS", "0"),
+            ("XTT_CONN_IDLE_SECS", "0"),
+            ("XTT_PUBLIC_ORIGIN", "http://localhost:9000"),
+            ("XTT_SECRET_KEY", KEY),
+            ("XTT_AUTH_BASE_URL", "http://auth.localhost"),
+            ("XTT_DEV_LOGIN", " Yes "),
+            ("XTT_ALLOW_SIGNUP", "off"),
+            ("XTT_ALLOW_UNOWNED_BOARDS", "FALSE"),
+            ("XTT_GITHUB_CLIENT_ID", "gh"),
+            ("XTT_GITHUB_CLIENT_SECRET", "ghs"),
+            ("XTT_GOOGLE_CLIENT_ID", "go"),
+            ("XTT_GOOGLE_CLIENT_SECRET", "gos"),
+            ("XTT_APPLE_CLIENT_ID", "me.xtt.web"),
+            ("XTT_APPLE_TEAM_ID", "TEAM"),
+            ("XTT_APPLE_KEY_ID", "KID"),
+            ("XTT_APPLE_KEY_PATH", APPLE_P8),
+        ])
+        .unwrap();
+        assert_eq!(c.addr, "0.0.0.0:9000".parse().unwrap());
+        assert_eq!(c.web_dir, PathBuf::from("/srv/web"));
+        assert_eq!(c.db_path, PathBuf::from("/data/x.db"));
+        // Zero is clamped where it would mean "always" or "never".
+        assert_eq!(c.snapshot_every, 1);
+        assert_eq!(c.snapshot_min_interval, Duration::from_secs(5));
+        assert_eq!(c.retain_ops, 7);
+        assert_eq!(c.board_idle_evict, Duration::from_secs(9));
+        assert_eq!(c.presence_tick, Duration::from_millis(1));
+        assert_eq!(c.conn_idle_timeout, Duration::from_secs(1));
+        assert_eq!(c.public_origin.unwrap().origin(), "http://localhost:9000");
+        assert_eq!(c.secret_key.unwrap()[31], 31);
+        assert_eq!(c.auth_base_url.unwrap().origin(), "http://auth.localhost");
+        assert!(c.dev_login && !c.allow_signup && !c.allow_unowned_boards);
+        assert_eq!(c.github.unwrap().client_secret.0, "ghs");
+        assert_eq!(c.google.unwrap().client_id, "go");
+        let a = c.apple.unwrap();
+        assert_eq!((a.team_id.as_str(), a.key_id.as_str()), ("TEAM", "KID"));
+        assert!(a.key_pem.0.contains("PRIVATE KEY"));
+    }
+
+    #[test]
+    fn blank_optional_vars_are_unset() {
+        let c = load(&[
+            ("XTT_PUBLIC_ORIGIN", " "),
+            ("XTT_SECRET_KEY", ""),
+            ("XTT_DEV_LOGIN", ""),
+            ("XTT_GITHUB_CLIENT_ID", ""),
+        ])
+        .unwrap();
+        assert!(c.public_origin.is_none() && c.secret_key.is_none() && !c.dev_login);
+        assert!(c.github.is_none());
+    }
+
+    #[test]
+    fn apple_over_https_is_accepted() {
+        let mut vars = apple(APPLE_P8);
+        vars.push(("XTT_PUBLIC_ORIGIN", "https://xtt.me"));
+        assert_eq!(load(&vars).unwrap().enabled_providers(), ["apple"]);
+        // Plain http only warns: Apple refuses it, but local setups still start.
+        let mut vars = apple(APPLE_P8);
+        vars.push(("XTT_AUTH_BASE_URL", "http://127.0.0.1:8080"));
+        assert!(load(&vars).unwrap().apple.is_some());
+    }
+
+    /// Each set of vars must fail startup with an error mentioning the given text.
+    #[test]
+    fn bad_vars_fail_startup() {
+        let with_apple = |path: &'static str| {
+            let mut v = apple(path);
+            v.push(("XTT_AUTH_BASE_URL", "http://127.0.0.1:8080"));
+            v
+        };
+        let cases: Vec<(Vec<(&str, &str)>, &str)> = vec![
+            (vec![("XTT_ADDR", "nope")], "XTT_ADDR=nope"),
+            (vec![("XTT_SNAPSHOT_EVERY", "-1")], "XTT_SNAPSHOT_EVERY=-1"),
+            (vec![("XTT_SNAPSHOT_SECS", "x")], "XTT_SNAPSHOT_SECS=x"),
+            (vec![("XTT_RETAIN_OPS", "1.5")], "XTT_RETAIN_OPS"),
+            (vec![("XTT_BOARD_IDLE_SECS", "")], "XTT_BOARD_IDLE_SECS"),
+            (
+                vec![("XTT_PRESENCE_TICK_MS", "fast")],
+                "XTT_PRESENCE_TICK_MS",
+            ),
+            (vec![("XTT_CONN_IDLE_SECS", "1e3")], "XTT_CONN_IDLE_SECS"),
+            (vec![("XTT_PUBLIC_ORIGIN", "xtt.me")], "XTT_PUBLIC_ORIGIN="),
+            (vec![("XTT_SECRET_KEY", "AAECAw==")], "expected 32 bytes"),
+            (vec![("XTT_SECRET_KEY", "!!")], "not base64"),
+            (
+                vec![("XTT_AUTH_BASE_URL", "https://xtt.me/auth")],
+                "XTT_AUTH_BASE_URL=",
+            ),
+            (vec![("XTT_DEV_LOGIN", "maybe")], "XTT_DEV_LOGIN=maybe"),
+            (vec![("XTT_ALLOW_SIGNUP", "2")], "XTT_ALLOW_SIGNUP=2"),
+            (
+                vec![("XTT_ALLOW_UNOWNED_BOARDS", "y")],
+                "XTT_ALLOW_UNOWNED_BOARDS=y",
+            ),
+            // Partial provider sets.
+            (
+                vec![("XTT_GITHUB_CLIENT_ID", "gh")],
+                "XTT_GITHUB_CLIENT_SECRET is required when XTT_GITHUB_CLIENT_ID is set",
+            ),
+            (
+                vec![("XTT_GOOGLE_CLIENT_SECRET", "s")],
+                "XTT_GOOGLE_CLIENT_ID is required when XTT_GOOGLE_CLIENT_SECRET is set",
+            ),
+            (
+                vec![("XTT_APPLE_CLIENT_ID", "id"), ("XTT_APPLE_KEY_ID", "k")],
+                "XTT_APPLE_TEAM_ID is required when XTT_APPLE_CLIENT_ID, XTT_APPLE_KEY_ID is set",
+            ),
+            (
+                with_apple("/nonexistent/key.p8"),
+                "XTT_APPLE_KEY_PATH=/nonexistent",
+            ),
+            (with_apple(NOT_A_P8), "not an EC private key"),
+            // Unsafe combinations.
+            (
+                vec![
+                    ("XTT_DEV_LOGIN", "1"),
+                    ("XTT_SECRET_KEY", KEY),
+                    ("XTT_PUBLIC_ORIGIN", "https://xtt.me"),
+                ],
+                "XTT_DEV_LOGIN is refused",
+            ),
+            (vec![("XTT_DEV_LOGIN", "1")], "XTT_SECRET_KEY is required"),
+            (
+                vec![
+                    ("XTT_GITHUB_CLIENT_ID", "a"),
+                    ("XTT_GITHUB_CLIENT_SECRET", "b"),
+                ],
+                "XTT_SECRET_KEY is required",
+            ),
+            (
+                vec![
+                    ("XTT_GITHUB_CLIENT_ID", "a"),
+                    ("XTT_GITHUB_CLIENT_SECRET", "b"),
+                    ("XTT_SECRET_KEY", KEY),
+                ],
+                "XTT_AUTH_BASE_URL (or XTT_PUBLIC_ORIGIN) is required",
+            ),
+        ];
+        for (vars, want) in cases {
+            let e = format!("{:#}", load(&vars).unwrap_err());
+            assert!(e.contains(want), "{vars:?}: {e:?} lacks {want:?}");
+        }
     }
 }
