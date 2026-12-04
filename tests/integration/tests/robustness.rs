@@ -192,12 +192,15 @@ async fn set_for_unknown_element_and_non_finite_values_do_not_corrupt_board() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_client_does_not_stall_others() {
-    let server = TestServer::start().await;
+    // A 4 MiB queue budget instead of the default 16: Linux loopback sockets autotune to
+    // several MB of kernel buffering, which would otherwise absorb most of the ~38 MB the
+    // slow peer is sent, and the queue would never reach its budget.
+    let server = TestServer::start_with(&[("XTT_PEER_QUEUE_BYTES", "4194304")]).await;
     let board = unique_board("slow");
     let mut b = Client::join(&server, &board, 2).await;
     // The slow client completes the handshake and then never reads its socket.
     let mut slow = raw_joined(&server, &board, 3).await;
-    // 4 senders × 150 batches × 64 KB = 600 fan-out messages and ~38 MB (> the 16 MiB queue budget)
+    // 4 senders × 150 batches × 64 KB = 600 fan-out messages and ~38 MB (> the 4 MiB queue budget)
     // to the slow peer, each sender paced at ~45 batches/s (server limit: 60/s/connection).
     let t0 = Instant::now();
     let mut tasks = Vec::new();
