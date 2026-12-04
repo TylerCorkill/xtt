@@ -208,9 +208,9 @@ fn open_secret(state: &AppState, user_id: i64, row: &db::TotpRow) -> Result<Vec<
     let Some(sealer) = sealer(state.config()) else {
         return Err(failed("totp", "no XTT_SECRET_KEY"));
     };
-    sealer
-        .open_raw(&aad(user_id), &row.secret_enc)
-        .ok_or_else(|| failed("totp", "stored secret doesn't open (XTT_SECRET_KEY changed?)"))
+    const KEY_CHANGED: &str = "stored secret doesn't open (XTT_SECRET_KEY changed?)";
+    let opened = sealer.open_raw(&aad(user_id), &row.secret_enc);
+    opened.ok_or_else(|| failed("totp", KEY_CHANGED))
 }
 
 enum Verdict {
@@ -250,7 +250,7 @@ async fn wrong_code(state: &AppState, s: &SessionUser) -> Response {
     if !state.mfa_failures().fail(&s.token_hash) {
         return error(StatusCode::FORBIDDEN, "invalid_code");
     }
-    tracing::warn!(user_id = s.user.id, "too many wrong TOTP codes; session revoked");
+    tracing::warn!(user_id = s.user.id, "too many wrong codes; revoked");
     if let Err(e) = db::delete_session(state.store().pool(), &s.token_hash).await {
         return internal("totp lockout", e);
     }
@@ -439,10 +439,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::store::Store::open(&dir.path().join("t.db")).await.unwrap();
         let pool = store.pool();
-        let db::SignIn::Created(uid) = db::sign_in_identity(pool, "dev", "ann", "Ann", None, true, 0).await.unwrap()
-        else {
-            panic!()
-        };
+        db::sign_in_identity(pool, "dev", "ann", "Ann", None, true, 0).await.unwrap();
+        let uid = db::test_uid(pool, "dev", "ann").await;
         assert!(!db::totp_enabled(pool, uid).await.unwrap());
         assert!(db::set_pending_totp(pool, uid, b"sealed").await.unwrap());
         // Not enabled yet: steps can't be claimed and sign-in doesn't need it.

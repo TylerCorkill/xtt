@@ -50,19 +50,8 @@ pub fn rect_union(a: Rect, b: Rect) -> Rect {
     Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
 
-pub fn rect_contains_rect(outer: Rect, inner: Rect) -> bool {
-    inner.x >= outer.x
-        && inner.y >= outer.y
-        && inner.x + inner.w <= outer.x + outer.w
-        && inner.y + inner.h <= outer.y + outer.h
-}
-
 pub fn rect_contains_point(r: Rect, p: Point, tol: f32) -> bool {
     p.x >= r.x - tol && p.x <= r.x + r.w + tol && p.y >= r.y - tol && p.y <= r.y + r.h + tol
-}
-
-pub fn rect_intersects(a: Rect, b: Rect) -> bool {
-    a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.h && a.y + a.h >= b.y
 }
 
 /// Axis-aligned bounds of an element including its rotation.
@@ -73,16 +62,12 @@ pub fn element_aabb(e: &Element) -> Rect {
     }
     let c = center(t);
     let corners = [pt(t.x, t.y), pt(t.x + t.w, t.y), pt(t.x + t.w, t.y + t.h), pt(t.x, t.y + t.h)];
-    let mut r: Option<Rect> = None;
-    for k in corners {
-        let p = rotate_about(k, c, t.rotation);
-        let pr = Rect { x: p.x, y: p.y, w: 0.0, h: 0.0 };
-        r = Some(match r {
-            None => pr,
-            Some(r) => rect_union(r, pr),
-        });
-    }
-    r.unwrap_or_default()
+    corners
+        .map(|k| rotate_about(k, c, t.rotation))
+        .map(|p| Rect { x: p.x, y: p.y, w: 0.0, h: 0.0 })
+        .into_iter()
+        .reduce(rect_union)
+        .unwrap_or_default()
 }
 
 pub fn bounds_of<'a>(els: impl IntoIterator<Item = &'a Element>) -> Option<Rect> {
@@ -127,7 +112,8 @@ pub fn dist_to_segment(p: Point, a: Point, b: Point) -> f32 {
     dist(p, pt(a.x + ab.x * t, a.y + ab.y * t))
 }
 
-/// Interior hit test (shapes count as solid regardless of fill) — used for arrow binding.
+/// Interior hit test of a box shape (solid regardless of fill), for arrow binding. Paths
+/// aren't bindable (`arrows::bind_target` skips them) and would test as their box here.
 /// Selection/eraser use the store's precise outline-aware `hit_element`.
 pub fn hit_element(e: &Element, p: Point, tol: f32) -> bool {
     let t = &e.transform;
@@ -135,14 +121,6 @@ pub fn hit_element(e: &Element, p: Point, tol: f32) -> bool {
     // Into the element's unrotated frame.
     let q = rotate_about(p, c, -t.rotation);
     match e.kind {
-        ElementKind::Line | ElementKind::Arrow | ElementKind::Freehand => {
-            let tol = tol + e.stroke_width / 2.0;
-            let pts = abs_points(e);
-            if pts.len() == 1 {
-                return dist(q, pts[0]) <= tol;
-            }
-            pts.windows(2).any(|w| dist_to_segment(q, w[0], w[1]) <= tol)
-        }
         ElementKind::Ellipse => {
             let rx = t.w / 2.0 + tol;
             let ry = t.h / 2.0 + tol;
@@ -299,5 +277,147 @@ mod tests {
         e.transform = Transform { x: 0.0, y: 0.0, w: 100.0, h: 100.0, rotation: 0.0 };
         assert!(hit_element(&e, pt(50.0, 50.0), 0.0));
         assert!(!hit_element(&e, pt(2.0, 2.0), 0.0));
+    }
+
+    fn el(kind: ElementKind, x: f32, y: f32, w: f32, h: f32, rotation: f32) -> Element {
+        let mut e = Element::new(ElementId::new(), kind);
+        e.transform = Transform { x, y, w, h, rotation };
+        e
+    }
+
+    #[test]
+    fn degenerate_inputs() {
+        assert_eq!(path_from_abs(&[], 0.3), (Transform::default(), Vec::new()));
+        assert_eq!(dist_to_segment(pt(3.0, 4.0), pt(0.0, 0.0), pt(0.0, 0.0)), 5.0);
+        assert_eq!(snap_angle(pt(0.0, 0.0), 0.5), pt(0.0, 0.0));
+        assert_eq!(rotate_about(pt(1.0, 2.0), pt(9.0, 9.0), 0.0), pt(1.0, 2.0));
+        assert_eq!(simplify(&[pt(0.0, 0.0), pt(1.0, 1.0)], 5.0).len(), 2, "too short to simplify");
+        let e = el(ElementKind::Rectangle, 0.0, 0.0, 10.0, 10.0, 0.0);
+        assert_eq!(boundary_point(&e, pt(5.0, 5.0), 4.0), pt(5.0, 5.0), "aimed at its own centre");
+        // Mirrored (negative-size) ellipses and diamonds from peers never hit.
+        for kind in [ElementKind::Ellipse, ElementKind::Diamond] {
+            let e = el(kind, 0.0, 0.0, -40.0, 20.0, 0.0);
+            assert!(!hit_element(&e, pt(-20.0, 10.0), 1.0), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn rotated_aabb_and_shape_outlines() {
+        let r = element_aabb(&el(ElementKind::Rectangle, 0.0, 0.0, 100.0, 50.0, std::f32::consts::FRAC_PI_2));
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(r.x, 25.0) && near(r.y, -25.0) && near(r.w, 50.0) && near(r.h, 100.0), "{r:?}");
+        let d = el(ElementKind::Diamond, 0.0, 0.0, 100.0, 50.0, 0.0);
+        assert!(hit_element(&d, pt(50.0, 25.0), 0.0) && !hit_element(&d, pt(5.0, 5.0), 0.0));
+        let p = boundary_point(&d, pt(500.0, 25.0), 2.0);
+        assert!((p.x - 102.0).abs() < 1e-3 && (p.y - 25.0).abs() < 1e-3, "{p:?}");
+        let o = el(ElementKind::Ellipse, 0.0, 0.0, 100.0, 50.0, 0.0);
+        let p = boundary_point(&o, pt(50.0, -500.0), 0.0);
+        assert!((p.x - 50.0).abs() < 1e-3 && p.y.abs() < 1e-3, "{p:?}");
+        assert!(hit_element(&el(ElementKind::Sticky, 0.0, 0.0, 10.0, 10.0, 0.0), pt(11.0, 5.0), 1.5));
+    }
+
+    fn kind() -> impl Strategy<Value = ElementKind> {
+        prop_oneof![
+            Just(ElementKind::Rectangle),
+            Just(ElementKind::RoundedRectangle),
+            Just(ElementKind::Ellipse),
+            Just(ElementKind::Diamond),
+            Just(ElementKind::Sticky),
+        ]
+    }
+
+    fn point() -> impl Strategy<Value = Point> {
+        (-500f32..500.0, -500f32..500.0).prop_map(|(x, y)| pt(x, y))
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn rotate_about_round_trips(p in point(), c in point(), a in -7f32..7.0) {
+            let q = rotate_about(rotate_about(p, c, a), c, -a);
+            prop_assert!(dist(p, q) < 1e-2, "{p:?} → {q:?}");
+            prop_assert!((dist(rotate_about(p, c, a), c) - dist(p, c)).abs() < 1e-2);
+        }
+
+        #[test]
+        fn rects_from_points_and_unions_contain_their_inputs(a in point(), b in point(), c in point(), d in point()) {
+            let r = rect_from_points(a, b);
+            prop_assert!(r.w >= 0.0 && r.h >= 0.0);
+            prop_assert!(rect_contains_point(r, a, 1e-3) && rect_contains_point(r, b, 1e-3));
+            let u = rect_union(r, rect_from_points(c, d));
+            for p in [a, b, c, d] {
+                prop_assert!(rect_contains_point(u, p, 1e-3));
+            }
+        }
+
+        #[test]
+        fn path_from_abs_round_trips(pts in proptest::collection::vec(point(), 1..20), rot in -3f32..3.0) {
+            let (t, rel) = path_from_abs(&pts, rot);
+            prop_assert_eq!(t.rotation, rot);
+            prop_assert!(rel.iter().all(|p| p.x >= 0.0 && p.y >= 0.0 && p.x <= t.w && p.y <= t.h));
+            let mut e = Element::new(ElementId::new(), ElementKind::Freehand);
+            e.transform = t;
+            e.points = rel;
+            for (p, q) in pts.iter().zip(abs_points(&e)) {
+                prop_assert!(dist(*p, q) < 1e-3);
+            }
+        }
+
+        /// RDP keeps both ends, only drops points, and stays within `eps` of every input point.
+        #[test]
+        fn simplify_stays_within_epsilon(pts in proptest::collection::vec(point(), 0..40), eps in 0.1f32..50.0) {
+            let s = simplify(&pts, eps);
+            prop_assert!(s.len() <= pts.len());
+            if pts.len() >= 2 {
+                prop_assert_eq!((s[0], s[s.len() - 1]), (pts[0], pts[pts.len() - 1]));
+            }
+            prop_assert!(s.iter().all(|p| pts.contains(p)));
+            if s.len() >= 2 {
+                for p in &pts {
+                    let d = s.windows(2).map(|w| dist_to_segment(*p, w[0], w[1])).fold(f32::INFINITY, f32::min);
+                    prop_assert!(d <= eps + 1e-2, "{p:?} is {d} from the simplified line");
+                }
+            }
+        }
+
+        #[test]
+        fn snap_angle_keeps_length_and_lands_on_a_step(v in point(), k in 1u32..24) {
+            let step = std::f32::consts::TAU / k as f32;
+            let s = snap_angle(v, step);
+            let len = v.x.hypot(v.y);
+            prop_assert!((s.x.hypot(s.y) - len).abs() < 1e-2);
+            if len > 1.0 {
+                let steps = s.y.atan2(s.x) / step;
+                prop_assert!((steps - steps.round()).abs() < 1e-3, "{steps}");
+            }
+        }
+
+        /// The aabb of a rotated element holds all four rotated corners.
+        #[test]
+        fn aabb_holds_rotated_corners(x in -100f32..100.0, y in -100f32..100.0, w in 0f32..200.0, h in 0f32..200.0, rot in -4f32..4.0) {
+            let e = el(ElementKind::Rectangle, x, y, w, h, rot);
+            let r = element_aabb(&e);
+            let c = center(&e.transform);
+            for k in [pt(x, y), pt(x + w, y), pt(x + w, y + h), pt(x, y + h)] {
+                prop_assert!(rect_contains_point(r, rotate_about(k, c, rot), 1e-2));
+            }
+        }
+
+        /// Arrow endpoints land on the outline: inside it (with slack), and out of it past the gap.
+        #[test]
+        fn boundary_points_sit_on_the_outline(
+            k in kind(), x in -100f32..100.0, y in -100f32..100.0, w in 10f32..300.0, h in 10f32..300.0,
+            rot in -3.2f32..3.2, toward in point(),
+        ) {
+            let e = el(k, x, y, w, h, rot);
+            prop_assume!(dist(toward, center(&e.transform)) > 1.0);
+            let on = boundary_point(&e, toward, 0.0);
+            prop_assert!(hit_element(&e, on, 0.05), "{k:?} {on:?}");
+            let out = boundary_point(&e, toward, 1.0);
+            prop_assert!(!hit_element(&e, out, 0.0), "{k:?} {out:?}");
+        }
     }
 }

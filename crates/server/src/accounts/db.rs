@@ -1,7 +1,7 @@
 //! Account queries. All times are unix seconds.
 
 use serde::Serialize;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct User {
@@ -28,17 +28,28 @@ pub enum SignIn {
 }
 
 /// The user an identity is linked to, if any.
-pub async fn identity_user(pool: &SqlitePool, provider: &str, subject: &str) -> sqlx::Result<Option<i64>> {
+/// The user `(provider, subject)` belongs to; for tests.
+#[cfg(test)]
+pub(crate) async fn test_uid(pool: &SqlitePool, provider: &str, subject: &str) -> i64 {
+    let mut conn = pool.acquire().await.unwrap();
+    identity_user(&mut conn, provider, subject).await.unwrap().unwrap()
+}
+
+async fn identity_user(conn: &mut SqliteConnection, provider: &str, subject: &str) -> sqlx::Result<Option<i64>> {
     sqlx::query("SELECT user_id FROM identities WHERE provider = ? AND subject = ?")
         .bind(provider)
         .bind(subject)
-        .fetch_optional(pool)
+        .fetch_optional(conn)
         .await?
         .map(|r| r.try_get(0))
         .transpose()
 }
 
 /// Find the user linked to `(provider, subject)`, or create one when `allow_signup`.
+///
+/// The lookup and the inserts share one write transaction (`BEGIN IMMEDIATE` takes SQLite's
+/// write lock up front), so two concurrent first sign-ins with the same identity can't both
+/// create a user: the second waits, then finds the first one's.
 pub async fn sign_in_identity(
     pool: &SqlitePool,
     provider: &str,
@@ -48,13 +59,13 @@ pub async fn sign_in_identity(
     allow_signup: bool,
     now: i64,
 ) -> sqlx::Result<SignIn> {
-    if let Some(id) = identity_user(pool, provider, subject).await? {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if let Some(id) = identity_user(&mut tx, provider, subject).await? {
         return Ok(SignIn::Existing(id));
     }
     if !allow_signup {
         return Ok(SignIn::SignupClosed);
     }
-    let mut tx = pool.begin().await?;
     let id: i64 = sqlx::query("INSERT INTO users (display_name, email, created_at) VALUES (?, ?, ?) RETURNING id")
         .bind(display_name)
         .bind(email)
@@ -62,25 +73,13 @@ pub async fn sign_in_identity(
         .fetch_one(&mut *tx)
         .await?
         .try_get(0)?;
-    let linked = sqlx::query(
-        "INSERT INTO identities (provider, subject, user_id, email) VALUES (?, ?, ?, ?)
-         ON CONFLICT (provider, subject) DO NOTHING",
-    )
-    .bind(provider)
-    .bind(subject)
-    .bind(id)
-    .bind(email)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if linked == 0 {
-        // A concurrent sign-in with the same identity won; use its user.
-        tx.rollback().await?;
-        return match identity_user(pool, provider, subject).await? {
-            Some(id) => Ok(SignIn::Existing(id)),
-            None => Err(sqlx::Error::RowNotFound),
-        };
-    }
+    sqlx::query("INSERT INTO identities (provider, subject, user_id, email) VALUES (?, ?, ?, ?)")
+        .bind(provider)
+        .bind(subject)
+        .bind(id)
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(SignIn::Created(id))
 }
@@ -97,7 +96,8 @@ pub enum Link {
     ProviderTaken,
 }
 
-/// Attach `(provider, subject)` to `user_id`. Never moves an identity between users.
+/// Attach `(provider, subject)` to `user_id`. Never moves an identity between users. Like
+/// `sign_in_identity`, the checks and the insert share one write transaction.
 pub async fn link_identity(
     pool: &SqlitePool,
     user_id: i64,
@@ -105,7 +105,8 @@ pub async fn link_identity(
     subject: &str,
     email: Option<&str>,
 ) -> sqlx::Result<Link> {
-    match identity_user(pool, provider, subject).await? {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    match identity_user(&mut tx, provider, subject).await? {
         Some(owner) if owner == user_id => return Ok(Link::AlreadyYours),
         Some(_) => return Ok(Link::OwnedByOther),
         None => {}
@@ -113,31 +114,21 @@ pub async fn link_identity(
     let taken = sqlx::query("SELECT 1 FROM identities WHERE user_id = ? AND provider = ?")
         .bind(user_id)
         .bind(provider)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await?
         .is_some();
     if taken {
         return Ok(Link::ProviderTaken);
     }
-    let inserted = sqlx::query(
-        "INSERT INTO identities (provider, subject, user_id, email) VALUES (?, ?, ?, ?)
-         ON CONFLICT (provider, subject) DO NOTHING",
-    )
-    .bind(provider)
-    .bind(subject)
-    .bind(user_id)
-    .bind(email)
-    .execute(pool)
-    .await?
-    .rows_affected();
-    if inserted == 1 {
-        return Ok(Link::Linked);
-    }
-    // Lost a race with another sign-in of the same identity.
-    Ok(match identity_user(pool, provider, subject).await? {
-        Some(owner) if owner == user_id => Link::AlreadyYours,
-        _ => Link::OwnedByOther,
-    })
+    sqlx::query("INSERT INTO identities (provider, subject, user_id, email) VALUES (?, ?, ?, ?)")
+        .bind(provider)
+        .bind(subject)
+        .bind(user_id)
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Link::Linked)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,7 +367,8 @@ mod tests {
         let pool = store.pool();
 
         let a = sign_in_identity(pool, "dev", "ann", "Ann", None, true, 1).await.unwrap();
-        let SignIn::Created(id) = a else { panic!("{a:?}") };
+        let id = test_uid(pool, "dev", "ann").await;
+        assert_eq!(a, SignIn::Created(id));
         assert_eq!(sign_in_identity(pool, "dev", "ann", "Ann", None, true, 2).await.unwrap(), SignIn::Existing(id));
         assert_eq!(sign_in_identity(pool, "dev", "ann", "Ann", None, false, 3).await.unwrap(), SignIn::Existing(id));
         assert_eq!(sign_in_identity(pool, "dev", "bob", "Bob", None, false, 4).await.unwrap(), SignIn::SignupClosed);
@@ -391,13 +383,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("t.db")).await.unwrap();
         let pool = store.pool();
-        let SignIn::Created(ann) = sign_in_identity(pool, "dev", "ann", "Ann", None, true, 1).await.unwrap() else {
-            panic!()
-        };
-        let SignIn::Created(bob) = sign_in_identity(pool, "google", "g-bob", "Bob", None, true, 1).await.unwrap()
-        else {
-            panic!()
-        };
+        sign_in_identity(pool, "dev", "ann", "Ann", None, true, 1).await.unwrap();
+        sign_in_identity(pool, "google", "g-bob", "Bob", None, true, 1).await.unwrap();
+        let ann = test_uid(pool, "dev", "ann").await;
+        let bob = test_uid(pool, "google", "g-bob").await;
 
         // Can't unlink the only identity.
         assert_eq!(unlink_identity(pool, ann, "dev").await.unwrap(), Unlink::LastIdentity);
@@ -405,7 +394,7 @@ mod tests {
         assert_eq!(link_identity(pool, ann, "google", "g-ann", Some("a@x")).await.unwrap(), Link::Linked);
         assert_eq!(link_identity(pool, ann, "google", "g-ann", None).await.unwrap(), Link::AlreadyYours);
         assert_eq!(link_identity(pool, ann, "google", "g-ann-2", None).await.unwrap(), Link::ProviderTaken);
-        assert_eq!(identity_user(pool, "google", "g-bob").await.unwrap(), Some(bob));
+        assert_eq!(test_uid(pool, "google", "g-bob").await, bob);
 
         assert_eq!(unlink_identity(pool, ann, "github").await.unwrap(), Unlink::NotLinked);
         assert_eq!(unlink_identity(pool, ann, "dev").await.unwrap(), Unlink::Removed);

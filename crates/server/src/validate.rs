@@ -88,6 +88,20 @@ mod tests {
     }
 
     #[test]
+    fn presence_must_be_finite_and_small() {
+        let rect = |w: f32| xtt_protocol::Rect { x: 0.0, y: 0.0, w, h: 1.0 };
+        let p = |viewport, tool: &str| Presence {
+            cursor: Some([1.0, 2.0]),
+            selection: vec![],
+            viewport: Some(viewport),
+            tool: Some(tool.into()),
+        };
+        assert!(presence_ok(&p(rect(5.0), "pen")));
+        assert!(!presence_ok(&p(rect(f32::INFINITY), "pen")));
+        assert!(!presence_ok(&p(rect(5.0), &"t".repeat(MAX_TOOL_CHARS + 1))));
+    }
+
+    #[test]
     fn names() {
         assert_eq!(sanitize_name("  "), "Anonymous");
         assert_eq!(sanitize_name(&"x".repeat(100)).len(), MAX_NAME_CHARS);

@@ -1,7 +1,7 @@
 //! WebSocket connection task: handshake, validation, rate limiting, and pumping frames
 //! between the socket and the board actor.
 //!
-//! Close codes: 1008 bad/forbidden input, 1011 internal, 1012 server restarting,
+//! Close codes: 1008 bad/forbidden input, 1012 server restarting,
 //! 1013 dropped for falling behind (reconnect + resync), 4000 idle timeout,
 //! 4001 protocol version mismatch, 4401 private board and not signed in, 4403 signed in
 //! but not a member of the private board. 4001, 4401 and 4403 are terminal: the client
@@ -14,7 +14,7 @@
 use crate::AppState;
 use crate::accounts::session::MaybeUser;
 use crate::acl::{Denied, UserId};
-use crate::board::{BoardCmd, PeerRx, peer_channel};
+use crate::board::{BoardCmd, PeerRx, encode, peer_channel};
 use crate::ratelimit::TokenBucket;
 use crate::validate::{presence_ok, sanitize_name, valid_board_id, validate_ops};
 use axum::body::Bytes;
@@ -29,10 +29,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::Instrument;
 use xtt_doc::ClientId;
-use xtt_protocol::{ClientMsg, ErrorCode, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerMsg, decode, encode_server_msg};
+use xtt_protocol::{ClientMsg, ErrorCode, MAX_FRAME_BYTES, PROTOCOL_VERSION, ServerMsg, decode};
 
 pub const CLOSE_POLICY: u16 = 1008;
-pub const CLOSE_INTERNAL: u16 = 1011;
 pub const CLOSE_RESTART: u16 = 1012;
 pub const CLOSE_TRY_AGAIN: u16 = 1013;
 pub const CLOSE_IDLE: u16 = 4000;
@@ -74,10 +73,7 @@ async fn send_frame(socket: &mut WebSocket, msg: Message) -> bool {
 }
 
 async fn send(socket: &mut WebSocket, msg: &ServerMsg) -> bool {
-    match encode_server_msg(msg) {
-        Ok(b) => send_frame(socket, Message::Binary(Bytes::from(b))).await,
-        Err(_) => false,
-    }
+    send_frame(socket, Message::Binary(encode(msg))).await
 }
 
 async fn send_error(socket: &mut WebSocket, code: ErrorCode, message: impl Into<String>) -> bool {
@@ -175,11 +171,6 @@ enum JoinErr {
     Denied(Denied),
 }
 
-enum Flow {
-    Continue,
-    Close(u16, &'static str),
-}
-
 impl Conn {
     /// Join the board actor, retrying if it was mid-eviction.
     async fn join(&self, name: &str, last_seq: Option<u64>) -> Result<(mpsc::Sender<BoardCmd>, PeerRx), JoinErr> {
@@ -197,9 +188,8 @@ impl Conn {
                 tx,
                 reply,
             };
-            if board.send(cmd).await.is_err() {
-                continue;
-            }
+            // An actor that already exited drops `reply` with the command: retried below.
+            let _ = board.send(cmd).await;
             match done.await {
                 Ok(Ok(())) => return Ok((board, rx)),
                 Ok(Err(d)) => return Err(JoinErr::Denied(d)),
@@ -268,20 +258,13 @@ impl Conn {
                 }
             };
             idle.as_mut().reset(Instant::now() + cfg.conn_idle_timeout);
-            let flow = match msg {
+            match msg {
                 Message::Binary(b) => {
                     self.frame(&ctrl, board, &b, &mut ops_bucket, &mut presence_bucket, &mut last_notice).await
                 }
-                Message::Text(_) => {
-                    reply_error(&ctrl, ErrorCode::BadMessage, "binary frames only").await;
-                    Flow::Continue
-                }
+                Message::Text(_) => reply_error(&ctrl, ErrorCode::BadMessage, "binary frames only").await,
                 Message::Close(_) => return,
-                Message::Ping(_) | Message::Pong(_) => Flow::Continue,
-            };
-            if let Flow::Close(code, why) = flow {
-                let _ = ctrl.send(Ctrl::Close(code, why)).await;
-                return;
+                Message::Ping(_) | Message::Pong(_) => {}
             }
         }
     }
@@ -294,26 +277,22 @@ impl Conn {
         ops_bucket: &mut TokenBucket,
         presence_bucket: &mut TokenBucket,
         last_notice: &mut Option<Instant>,
-    ) -> Flow {
+    ) {
         let msg: ClientMsg = match decode(bytes) {
             Ok(m) => m,
             Err(e) => {
                 tracing::debug!(error = %e, "undecodable frame");
                 reply_error(ctrl, ErrorCode::BadMessage, format!("undecodable frame: {e}")).await;
-                return Flow::Continue;
+                return;
             }
         };
-        if let ClientMsg::Presence(p) = msg {
-            // Presence is lossy: over the limit or malformed → silently dropped.
-            if presence_bucket.try_take() && presence_ok(&p) {
-                let _ = board.try_send(BoardCmd::Presence { conn_id: self.conn_id, presence: p });
-            }
-            return Flow::Continue;
-        }
-        // Everything else is throttled (never dropped): over the limit we stop reading the
-        // socket until the bucket refills, which backpressures the client. Outbound frames
-        // keep flowing meanwhile (the writer is a separate loop).
-        let delay = ops_bucket.take_or_delay();
+        // Presence is lossy (see its arm). Everything else is throttled (never dropped): over
+        // the limit we stop reading the socket until the bucket refills, which backpressures
+        // the client. Outbound frames keep flowing meanwhile (the writer is a separate loop).
+        let delay = match msg {
+            ClientMsg::Presence(_) => Duration::ZERO,
+            _ => ops_bucket.take_or_delay(),
+        };
         if !delay.is_zero() {
             if last_notice.is_none_or(|t| t.elapsed() >= RATE_LIMIT_NOTICE_EVERY) {
                 *last_notice = Some(Instant::now());
@@ -323,10 +302,7 @@ impl Conn {
             tokio::time::sleep(delay).await;
         }
         match msg {
-            ClientMsg::Hello { .. } => {
-                reply_error(ctrl, ErrorCode::BadMessage, "duplicate Hello").await;
-                Flow::Continue
-            }
+            ClientMsg::Hello { .. } => reply_error(ctrl, ErrorCode::BadMessage, "duplicate Hello").await,
             ClientMsg::Ops { batch_id, ops } => {
                 if let Err(inv) = validate_ops(self.client_id, &ops) {
                     tracing::info!(batch_id, code = ?inv.code, message = %inv.message, "batch rejected");
@@ -339,25 +315,22 @@ impl Conn {
                         },
                     )
                     .await;
-                    return Flow::Continue;
+                    return;
                 }
-                if board.send(BoardCmd::Ops { conn_id: self.conn_id, batch_id, ops }).await.is_err() {
-                    return Flow::Close(CLOSE_INTERNAL, "board gone");
-                }
-                Flow::Continue
+                // A board that's gone has dropped our queue: the writer closes the socket.
+                let _ = board.send(BoardCmd::Ops { conn_id: self.conn_id, batch_id, ops }).await;
             }
             ClientMsg::Rename(name) => {
                 let name = sanitize_name(&name);
-                if board.send(BoardCmd::Rename { conn_id: self.conn_id, name }).await.is_err() {
-                    return Flow::Close(CLOSE_INTERNAL, "board gone");
+                let _ = board.send(BoardCmd::Rename { conn_id: self.conn_id, name }).await;
+            }
+            ClientMsg::Ping(n) => reply(ctrl, &ServerMsg::Pong(n)).await,
+            // Over the limit or malformed → silently dropped.
+            ClientMsg::Presence(p) => {
+                if presence_bucket.try_take() && presence_ok(&p) {
+                    let _ = board.try_send(BoardCmd::Presence { conn_id: self.conn_id, presence: p });
                 }
-                Flow::Continue
             }
-            ClientMsg::Ping(n) => {
-                reply(ctrl, &ServerMsg::Pong(n)).await;
-                Flow::Continue
-            }
-            ClientMsg::Presence(_) => unreachable!(),
         }
     }
 }
@@ -377,9 +350,7 @@ const MAX_BATCH_FRAMES: usize = 64;
 const MAX_BATCH_BYTES: usize = 1 << 20;
 
 async fn reply(ctrl: &mpsc::Sender<Ctrl>, msg: &ServerMsg) {
-    if let Ok(b) = encode_server_msg(msg) {
-        let _ = ctrl.send(Ctrl::Frame(Bytes::from(b))).await;
-    }
+    let _ = ctrl.send(Ctrl::Frame(encode(msg))).await;
 }
 
 async fn reply_error(ctrl: &mpsc::Sender<Ctrl>, code: ErrorCode, message: impl Into<String>) {

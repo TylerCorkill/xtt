@@ -78,8 +78,11 @@ struct Flow {
     exp: i64,
 }
 
-fn sealer(cfg: &Config) -> Option<Sealer> {
-    cfg.secret_key.as_ref().map(|k| Sealer::new(k, "oauth-flow"))
+/// The flow cookie's sealer. `Config::validate` requires `XTT_SECRET_KEY` whenever a
+/// provider is on, and these routes 404 for a provider that's off.
+fn sealer(cfg: &Config) -> Sealer {
+    let key = cfg.secret_key.as_ref().expect("a provider is on, so XTT_SECRET_KEY is set");
+    Sealer::new(key, "oauth-flow")
 }
 
 fn flow_cookie(cfg: &Config, p: Provider, value: &str, max_age: i64) -> HeaderValue {
@@ -138,9 +141,7 @@ async fn start(
         },
         Some(_) => return (StatusCode::BAD_REQUEST, "bad intent").into_response(),
     };
-    let Some(sealer) = sealer(cfg) else {
-        return internal("oauth start", "no XTT_SECRET_KEY");
-    };
+    let sealer = sealer(cfg);
     let secrets = FlowSecrets {
         state: crypto::random_token(32),
         nonce: crypto::random_token(32),
@@ -221,16 +222,14 @@ async fn callback(
 
 async fn finish(state: &AppState, p: Provider, headers: &HeaderMap, params: CallbackParams) -> Response {
     let cfg = state.config();
-    let Some(sealer) = sealer(cfg) else {
-        return internal("oauth callback", "no XTT_SECRET_KEY");
-    };
+    let sealer = sealer(cfg);
     let now = session::now_secs();
     let flow = cookie_values(headers, FLOW_COOKIE)
         .filter_map(|v| sealer.open(FLOW_COOKIE.as_bytes(), v))
         .filter_map(|b| serde_json::from_slice::<Flow>(&b).ok())
         .find(|f| f.provider == p.name() && f.exp > now);
     let Some(flow) = flow else {
-        tracing::debug!(provider = p.name(), "oauth callback without a live flow cookie");
+        tracing::debug!(provider = p.name(), "callback without a live flow cookie");
         return fail(false, "bad_state");
     };
     let link = flow.link.is_some();
@@ -239,7 +238,7 @@ async fn finish(state: &AppState, p: Provider, headers: &HeaderMap, params: Call
         return fail(link, "bad_state");
     }
     if let Some(err) = params.error.as_deref() {
-        tracing::debug!(provider = p.name(), error = err, "provider returned an error");
+        tracing::debug!(provider = p.name(), error = err, "provider error");
         let code = match err {
             "access_denied" | "user_cancelled_authorize" => "denied",
             _ => "provider_error",
@@ -336,11 +335,9 @@ async fn link_to_session(
     now: i64,
 ) -> Response {
     let pool = state.store().pool();
-    let session = match URL_SAFE_NO_PAD.decode(session_hash) {
-        Ok(h) => db::session(pool, &h).await,
-        Err(_) => Ok(None),
-    };
-    let user_id = match session {
+    // `session_hash` came sealed from `start`, so it decodes; an empty hash matches nothing.
+    let hash = URL_SAFE_NO_PAD.decode(session_hash).unwrap_or_default();
+    let user_id = match db::session(pool, &hash).await {
         Ok(Some(s)) if s.expires_at > now && !s.mfa_pending => s.user.id,
         Ok(_) => return fail(true, "not_signed_in"),
         Err(e) => return internal("oauth link", e),

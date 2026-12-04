@@ -2,7 +2,7 @@
 
 # ---- Rust coverage (cargo llvm-cov, native code; the wasm-only files aren't in it) ----
 # Ratchet: raise COVERAGE_MIN_LINES in the PR that raises coverage; never lower it.
-COVERAGE_MIN_LINES := 86
+COVERAGE_MIN_LINES := 93
 # Files left out of the number (--ignore-filename-regex), one per line with its reason.
 # Adding one needs a PR that explains why.
 COVERAGE_IGNORE :=

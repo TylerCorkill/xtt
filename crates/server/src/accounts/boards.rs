@@ -34,7 +34,6 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::Row;
 use tokio::sync::oneshot;
 
 /// How long an invite link works: 7 days.
@@ -179,7 +178,8 @@ async fn list_boards(
         Ok(t) => t,
         Err(e) => return internal(e),
     };
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    type Row = (String, String, String, i64, String, i64, Option<String>, i64, i64);
+    let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
         "{MINE} SELECT b.board_id, mine.role, b.visibility, b.owner_id, u.display_name, mine.since,
                 b.title, b.created_at, COALESCE(b.edited_at, b.created_at) AS edited
            FROM mine JOIN boards b ON b.board_id = mine.board_id JOIN users u ON u.id = b.owner_id
@@ -198,25 +198,22 @@ async fn list_boards(
         Ok(r) => r,
         Err(e) => return internal(e),
     };
-    let boards: Result<Vec<_>, sqlx::Error> = rows
-        .iter()
-        .map(|r| {
-            Ok(json!({
-                "id": r.try_get::<String, _>(0)?,
-                "role": r.try_get::<String, _>(1)?,
-                "visibility": Visibility::parse(&r.try_get::<String, _>(2)?).as_str(),
-                "owner": { "id": r.try_get::<i64, _>(3)?, "display_name": r.try_get::<String, _>(4)? },
-                "since": r.try_get::<i64, _>(5)?,
-                "title": r.try_get::<Option<String>, _>(6)?,
-                "created_at": r.try_get::<i64, _>(7)?,
-                "edited_at": r.try_get::<i64, _>(8)?,
-            }))
+    let boards: Vec<_> = rows
+        .into_iter()
+        .map(|(id, role, visibility, owner, owner_name, since, title, created_at, edited_at)| {
+            json!({
+                "id": id,
+                "role": role,
+                "visibility": Visibility::parse(&visibility).as_str(),
+                "owner": { "id": owner, "display_name": owner_name },
+                "since": since,
+                "title": title,
+                "created_at": created_at,
+                "edited_at": edited_at,
+            })
         })
         .collect();
-    match boards {
-        Ok(b) => Json(json!({ "boards": b, "total": total, "page": page, "limit": limit })).into_response(),
-        Err(e) => internal(e),
-    }
+    Json(json!({ "boards": boards, "total": total, "page": page, "limit": limit })).into_response()
 }
 
 /// `GET /api/boards/{id}` → `{id, owned, role, title, visibility, owner}`. `role` is
@@ -381,9 +378,9 @@ async fn thumbnail(
     let mut live = None;
     if let Some(board) = state.registry().get(&id) {
         let (reply, rx) = oneshot::channel();
-        if board.send(BoardCmd::Thumbnail { user, have, reply }).await.is_ok()
-            && let Ok(res) = rx.await
-        {
+        // An actor that's stopping drops `reply` (with the command, or unanswered).
+        let _ = board.send(BoardCmd::Thumbnail { user, have, reply }).await;
+        if let Ok(res) = rx.await {
             match res {
                 Ok(src) => live = Some(src),
                 Err(d) => return denied(d),
@@ -395,26 +392,20 @@ async fn thumbnail(
     {
         return denied(d);
     }
-    let (seq, svg) = match (live, stored) {
-        (Some(ThumbnailSource::Doc { seq, doc }), _) => match draw(&state, &id, seq, doc).await {
-            Some(svg) => (seq, svg),
-            None => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        },
-        (_, Some(stored)) => stored,
-        (_, None) => {
-            // Never drawn: draw what's in the DB.
-            let m = match board::load(store, &id, 0, 0).await {
-                Ok(m) => m,
-                Err(e) => {
-                    tracing::error!(board_id = %id, error = %e, "thumbnail load failed");
-                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                }
-            };
-            match draw(&state, &id, m.seq, m.doc).await {
-                Some(svg) => (m.seq, svg),
-                None => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    let drawn = match (live, stored) {
+        (Some(ThumbnailSource::Doc { seq, doc }), _) => draw(&state, &id, seq, doc).await,
+        (_, Some(stored)) => Some(stored),
+        // Never drawn: draw what's in the DB.
+        (_, None) => match board::load(store, &id, 0, 0).await {
+            Ok(m) => draw(&state, &id, m.seq, m.doc).await,
+            Err(e) => {
+                tracing::error!(board_id = %id, error = %e, "thumbnail load failed");
+                None
             }
-        }
+        },
+    };
+    let Some((seq, svg)) = drawn else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let etag = format!("\"{seq}\"");
     let mut res = if headers
@@ -437,20 +428,19 @@ async fn thumbnail(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
     );
-    if let Ok(v) = HeaderValue::from_str(&etag) {
-        h.insert(header::ETAG, v);
-    }
+    h.insert(header::ETAG, HeaderValue::from_str(&etag).expect("a quoted number"));
     res
 }
 
 /// Draw `doc` on a blocking thread and store it (a no-op if the board lost its owner
-/// meanwhile). None if the drawing task failed.
-async fn draw(state: &AppState, id: &str, seq: u64, doc: xtt_doc::Document) -> Option<Option<String>> {
-    let svg = tokio::task::spawn_blocking(move || crate::thumbnail::render(doc.visible_sorted())).await.ok()?;
+/// meanwhile): `(seq, svg)`. None if the drawing task failed (it panicked).
+async fn draw(state: &AppState, id: &str, seq: u64, doc: xtt_doc::Document) -> Option<(u64, Option<String>)> {
+    let render = move || crate::thumbnail::render(doc.visible_sorted());
+    let svg = tokio::task::spawn_blocking(render).await.ok()?;
     if let Err(e) = state.store().put_thumbnail(id, seq, svg.as_deref()).await {
         tracing::warn!(board_id = %id, error = %e, "thumbnail write failed");
     }
-    Some(svg)
+    Some((seq, svg))
 }
 
 /// `DELETE /api/boards/{id}` (owner) → 204. Closes every live connection (4403) and
@@ -467,9 +457,8 @@ async fn delete_board(Path(id): Path<String>, State(state): State<AppState>, Req
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         };
         let (reply, rx) = oneshot::channel();
-        if board.send(BoardCmd::Delete { reply }).await.is_err() {
-            continue;
-        }
+        // An actor that's stopping drops `reply` (with the command, or unanswered): retry.
+        let _ = board.send(BoardCmd::Delete { reply }).await;
         match rx.await {
             Ok(true) => {
                 tracing::info!(board_id = %id, user = s.user.id, "board deleted by owner");
@@ -489,29 +478,18 @@ async fn list_members(Path(id): Path<String>, State(state): State<AppState>, Req
         Ok(a) => a,
         Err(r) => return r.into_response(),
     };
-    let rows = sqlx::query(
+    let rows = sqlx::query_as::<_, (i64, String, i64)>(
         "SELECT u.id, u.display_name, m.added_at FROM board_members m JOIN users u ON u.id = m.user_id
           WHERE m.board_id = ? ORDER BY m.added_at, u.id",
     )
     .bind(&id)
     .fetch_all(state.store().pool())
     .await;
-    let rows = match rows {
-        Ok(r) => r,
-        Err(e) => return internal(e),
-    };
-    let members: Result<Vec<_>, sqlx::Error> = rows
-        .iter()
-        .map(|r| {
-            Ok(json!({
-                "id": r.try_get::<i64, _>(0)?,
-                "display_name": r.try_get::<String, _>(1)?,
-                "added_at": r.try_get::<i64, _>(2)?,
-            }))
-        })
-        .collect();
-    let members = match members {
-        Ok(m) => m,
+    let members: Vec<_> = match rows {
+        Ok(r) => r
+            .into_iter()
+            .map(|(id, name, added_at)| json!({ "id": id, "display_name": name, "added_at": added_at }))
+            .collect(),
         Err(e) => return internal(e),
     };
     Json(json!({
@@ -569,7 +547,7 @@ async fn list_invites(Path(id): Path<String>, State(state): State<AppState>, Req
     if let Err(r) = owned(&state, &id, s.user.id).await {
         return r.into_response();
     }
-    let rows = sqlx::query(
+    let rows = sqlx::query_as::<_, (Vec<u8>, i64, i64)>(
         "SELECT token_hash, created_at, expires_at FROM board_invites
           WHERE board_id = ? AND revoked = 0 AND expires_at > ? ORDER BY created_at DESC",
     )
@@ -577,24 +555,16 @@ async fn list_invites(Path(id): Path<String>, State(state): State<AppState>, Req
     .bind(now_secs())
     .fetch_all(state.store().pool())
     .await;
-    let rows = match rows {
-        Ok(r) => r,
+    let invites: Vec<_> = match rows {
+        Ok(r) => r
+            .into_iter()
+            .map(|(hash, created_at, expires_at)| {
+                json!({ "id": hex(&hash), "created_at": created_at, "expires_at": expires_at })
+            })
+            .collect(),
         Err(e) => return internal(e),
     };
-    let invites: Result<Vec<_>, sqlx::Error> = rows
-        .iter()
-        .map(|r| {
-            Ok(json!({
-                "id": hex(&r.try_get::<Vec<u8>, _>(0)?),
-                "created_at": r.try_get::<i64, _>(1)?,
-                "expires_at": r.try_get::<i64, _>(2)?,
-            }))
-        })
-        .collect();
-    match invites {
-        Ok(i) => Json(json!({ "invites": i })).into_response(),
-        Err(e) => internal(e),
-    }
+    Json(json!({ "invites": invites })).into_response()
 }
 
 /// `POST /api/boards/{id}/invites` (owner) → 201 `{id, url: "/i/{token}", created_at,
@@ -681,22 +651,16 @@ async fn accept_invite(
     };
     let pool = state.store().pool();
     let now = now_secs();
-    let row = sqlx::query(
+    let row = sqlx::query_as::<_, (String, i64, i64, i64)>(
         "SELECT i.board_id, i.expires_at, i.revoked, b.owner_id FROM board_invites i
            JOIN boards b ON b.board_id = i.board_id WHERE i.token_hash = ?",
     )
     .bind(&token.hash()[..])
     .fetch_optional(pool)
     .await;
-    let row = match row {
+    let (board_id, expires_at, revoked, owner) = match row {
         Ok(Some(r)) => r,
         Ok(None) => return error(StatusCode::NOT_FOUND, "invite_not_found"),
-        Err(e) => return internal(e),
-    };
-    let parsed: sqlx::Result<(String, i64, i64, i64)> =
-        (|| Ok((row.try_get(0)?, row.try_get(1)?, row.try_get(2)?, row.try_get(3)?)))();
-    let (board_id, expires_at, revoked, owner) = match parsed {
-        Ok(p) => p,
         Err(e) => return internal(e),
     };
     if revoked != 0 {

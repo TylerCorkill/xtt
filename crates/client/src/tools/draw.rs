@@ -33,7 +33,8 @@ impl LiveSync {
     fn update(&mut self, abs: &[Point], epsilon: f32) {
         if self.upto == 0 {
             self.points = simplify(abs, epsilon);
-        } else if abs.len() > self.upto {
+        } else {
+            // Called after each push, so `abs` always grew past `upto`.
             let seg = simplify(&abs[self.upto - 1..], epsilon);
             self.points.extend_from_slice(&seg[1..]);
         }
@@ -136,127 +137,124 @@ impl Tools {
         self.touch();
     }
 
-    pub(crate) fn draw_drag(&mut self, p: PointerInfo, ctx: &mut Ctx) {
-        let state = std::mem::replace(&mut self.state, State::Idle);
-        self.state = match state {
-            State::DrawShape { kind, start, start_screen, mut id } => {
-                if id.is_none() && dist(start_screen, p.screen) >= DRAG_THRESHOLD_PX {
-                    let nid = ElementId::new();
-                    let t0 = Transform { x: start.x, y: start.y, w: 0.0, h: 0.0, rotation: 0.0 };
-                    let fields = self.shape_fields(ctx.store, kind, t0);
-                    self.editor.begin();
-                    self.editor.create(ctx.store, nid, kind, fields);
-                    id = Some(nid);
-                }
-                if let Some(id) = id {
-                    let t = shape_rect(start, self.snap(p.world), p.mods.shift, p.mods.alt);
-                    self.editor.set(ctx.store, id, Field::Transform(t));
-                }
-                State::DrawShape { kind, start, start_screen, id }
-            }
-            State::DrawPath { kind, id, mut abs, start_binding, mut live } => {
-                let zoom = ctx.camera.zoom;
-                if kind == ElementKind::Freehand {
-                    let last = *abs.last().expect("points");
-                    // Skip sub-pixel jitter; simplification happens on commit.
-                    if dist(last, p.world) * zoom >= 1.0 {
-                        // O(1): the stroke stays in tool state and is drawn as the overlay
-                        // preview. Peers get a throttled, simplified copy.
-                        abs.push(p.world);
-                        self.touch();
-                        if p.time_ms - live.last_ms >= LIVE_STROKE_SYNC_MS {
-                            live.last_ms = p.time_ms;
-                            live.update(&abs, 1.0 / zoom);
-                            let (t, rel) = path_from_abs(&live.points, 0.0);
-                            self.editor.set(ctx.store, id, Field::Transform(t));
-                            self.editor.set(ctx.store, id, Field::Points(rel));
-                        }
-                    }
-                } else {
-                    let mut end = self.snap(p.world);
-                    if p.mods.shift {
-                        end = add(abs[0], snap_angle(sub(end, abs[0]), SNAP_STEP));
-                    }
-                    abs[1] = end;
-                    let el = ctx.store.doc.get(id).cloned();
-                    if kind == ElementKind::Arrow
-                        && let Some(mut el) = el
-                    {
-                        let end_binding = arrows::bind_target(ctx.store, end, BIND_DISTANCE_PX / zoom, Some(id));
-                        let b = xtt_doc::Bindings { start: start_binding, end: end_binding };
-                        self.editor.set(ctx.store, id, Field::Bindings(b));
-                        // Snap visual endpoints to bound outlines.
-                        el.bindings = b;
-                        let (t, rel) = path_from_abs(&abs, 0.0);
-                        el.transform = t;
-                        el.points = rel;
-                        let (t, rel) = arrows::routed(ctx.store, &el).unwrap_or((t, el.points.clone()));
-                        self.editor.set(ctx.store, id, Field::Transform(t));
-                        self.editor.set(ctx.store, id, Field::Points(rel));
-                    } else {
-                        let (t, rel) = path_from_abs(&abs, 0.0);
-                        self.editor.set(ctx.store, id, Field::Transform(t));
-                        self.editor.set(ctx.store, id, Field::Points(rel));
-                    }
-                }
-                State::DrawPath { kind, id, abs, start_binding, live }
-            }
-            other => other,
-        };
+    pub(crate) fn shape_drag(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+        let State::DrawShape { kind, start, start_screen, mut id } = self.state else { return };
+        if id.is_none() && dist(start_screen, p.screen) >= DRAG_THRESHOLD_PX {
+            let nid = ElementId::new();
+            let t0 = Transform { x: start.x, y: start.y, w: 0.0, h: 0.0, rotation: 0.0 };
+            let fields = self.shape_fields(ctx.store, kind, t0);
+            self.editor.begin();
+            self.editor.create(ctx.store, nid, kind, fields);
+            id = Some(nid);
+        }
+        if let Some(id) = id {
+            let t = shape_rect(start, self.snap(p.world), p.mods.shift, p.mods.alt);
+            self.editor.set(ctx.store, id, Field::Transform(t));
+        }
+        self.state = State::DrawShape { kind, start, start_screen, id };
     }
 
-    pub(crate) fn draw_up(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+    pub(crate) fn path_drag(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+        let State::DrawPath { kind, id, abs, start_binding, live } = &mut self.state else { return };
+        let (kind, id, start_binding) = (*kind, *id, *start_binding);
+        let (mut abs, mut live) = (std::mem::take(abs), std::mem::take(live));
         let zoom = ctx.camera.zoom;
-        let state = std::mem::replace(&mut self.state, State::Idle);
-        match state {
-            State::DrawShape { kind, start, id, .. } => {
-                let small = |e: &Element| e.transform.w * zoom < 8.0 && e.transform.h * zoom < 8.0;
-                let id = match id {
-                    // Click without drag → default-size element centred on the click (DESIGN.md §3).
-                    Some(id) if !ctx.store.doc.get(id).is_some_and(|e| !small(e)) => {
-                        let s = if kind == ElementKind::Sticky { STICKY_SIZE } else { DEFAULT_SHAPE_SIZE };
-                        let t = Transform { x: start.x - s / 2.0, y: start.y - s / 2.0, w: s, h: s, rotation: 0.0 };
-                        self.editor.set(ctx.store, id, Field::Transform(t));
-                        id
-                    }
-                    Some(id) => id,
-                    None => {
-                        let s = if kind == ElementKind::Sticky { STICKY_SIZE } else { DEFAULT_SHAPE_SIZE };
-                        let t = Transform { x: start.x - s / 2.0, y: start.y - s / 2.0, w: s, h: s, rotation: 0.0 };
-                        let nid = ElementId::new();
-                        let fields = self.shape_fields(ctx.store, kind, t);
-                        self.editor.begin();
-                        self.editor.create(ctx.store, nid, kind, fields);
-                        nid
-                    }
-                };
-                self.editor.commit();
-                self.after_create(id);
-                if kind == ElementKind::Sticky {
-                    self.edit_element(ctx.store, id);
-                }
-            }
-            State::DrawPath { kind, id, abs, .. } => {
-                if kind == ElementKind::Freehand {
-                    let mut abs = abs;
-                    if dist(*abs.last().expect("pts"), p.world) * zoom >= 1.0 {
-                        abs.push(p.world);
-                    }
-                    let simplified = simplify_to_cap(&abs, 0.5 / zoom, xtt_doc::validate::MAX_POINTS);
-                    let (t, rel) = path_from_abs(&simplified, 0.0);
+        if kind == ElementKind::Freehand {
+            let last = *abs.last().expect("points");
+            // Skip sub-pixel jitter; simplification happens on commit.
+            if dist(last, p.world) * zoom >= 1.0 {
+                // O(1): the stroke stays in tool state and is drawn as the overlay
+                // preview. Peers get a throttled, simplified copy.
+                abs.push(p.world);
+                self.touch();
+                if p.time_ms - live.last_ms >= LIVE_STROKE_SYNC_MS {
+                    live.last_ms = p.time_ms;
+                    live.update(&abs, 1.0 / zoom);
+                    let (t, rel) = path_from_abs(&live.points, 0.0);
                     self.editor.set(ctx.store, id, Field::Transform(t));
                     self.editor.set(ctx.store, id, Field::Points(rel));
-                    self.editor.commit();
-                    self.after_create(id);
-                } else if dist(abs[0], abs[1]) * zoom < 2.0 {
-                    self.editor.set(ctx.store, id, Field::Deleted(true));
-                    self.editor.discard();
-                } else {
-                    self.editor.commit();
-                    self.after_create(id);
                 }
             }
-            _ => {}
+        } else {
+            let mut end = self.snap(p.world);
+            if p.mods.shift {
+                end = add(abs[0], snap_angle(sub(end, abs[0]), SNAP_STEP));
+            }
+            abs[1] = end;
+            let el = ctx.store.doc.get(id).cloned();
+            if kind == ElementKind::Arrow
+                && let Some(mut el) = el
+            {
+                let end_binding = arrows::bind_target(ctx.store, end, BIND_DISTANCE_PX / zoom, Some(id));
+                let b = xtt_doc::Bindings { start: start_binding, end: end_binding };
+                self.editor.set(ctx.store, id, Field::Bindings(b));
+                // Snap visual endpoints to bound outlines.
+                el.bindings = b;
+                let (t, rel) = path_from_abs(&abs, 0.0);
+                el.transform = t;
+                el.points = rel;
+                let (t, rel) = arrows::routed(ctx.store, &el).unwrap_or((t, el.points.clone()));
+                self.editor.set(ctx.store, id, Field::Transform(t));
+                self.editor.set(ctx.store, id, Field::Points(rel));
+            } else {
+                let (t, rel) = path_from_abs(&abs, 0.0);
+                self.editor.set(ctx.store, id, Field::Transform(t));
+                self.editor.set(ctx.store, id, Field::Points(rel));
+            }
+        }
+        self.state = State::DrawPath { kind, id, abs, start_binding, live };
+    }
+
+    pub(crate) fn shape_up(&mut self, ctx: &mut Ctx) {
+        let zoom = ctx.camera.zoom;
+        let State::DrawShape { kind, start, id, .. } = std::mem::replace(&mut self.state, State::Idle) else { return };
+        let small = |e: &Element| e.transform.w * zoom < 8.0 && e.transform.h * zoom < 8.0;
+        let id = match id {
+            // Click without drag → default-size element centred on the click (DESIGN.md §3).
+            Some(id) if !ctx.store.doc.get(id).is_some_and(|e| !small(e)) => {
+                let s = if kind == ElementKind::Sticky { STICKY_SIZE } else { DEFAULT_SHAPE_SIZE };
+                let t = Transform { x: start.x - s / 2.0, y: start.y - s / 2.0, w: s, h: s, rotation: 0.0 };
+                self.editor.set(ctx.store, id, Field::Transform(t));
+                id
+            }
+            Some(id) => id,
+            None => {
+                let s = if kind == ElementKind::Sticky { STICKY_SIZE } else { DEFAULT_SHAPE_SIZE };
+                let t = Transform { x: start.x - s / 2.0, y: start.y - s / 2.0, w: s, h: s, rotation: 0.0 };
+                let nid = ElementId::new();
+                let fields = self.shape_fields(ctx.store, kind, t);
+                self.editor.begin();
+                self.editor.create(ctx.store, nid, kind, fields);
+                nid
+            }
+        };
+        self.editor.commit();
+        self.after_create(id);
+        if kind == ElementKind::Sticky {
+            self.edit_element(ctx.store, id);
+        }
+        self.touch();
+    }
+
+    pub(crate) fn path_up(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+        let zoom = ctx.camera.zoom;
+        let State::DrawPath { kind, id, mut abs, .. } = std::mem::replace(&mut self.state, State::Idle) else { return };
+        if kind == ElementKind::Freehand {
+            if dist(*abs.last().expect("pts"), p.world) * zoom >= 1.0 {
+                abs.push(p.world);
+            }
+            let simplified = simplify_to_cap(&abs, 0.5 / zoom, xtt_doc::validate::MAX_POINTS);
+            let (t, rel) = path_from_abs(&simplified, 0.0);
+            self.editor.set(ctx.store, id, Field::Transform(t));
+            self.editor.set(ctx.store, id, Field::Points(rel));
+            self.editor.commit();
+            self.after_create(id);
+        } else if dist(abs[0], abs[1]) * zoom < 2.0 {
+            self.editor.set(ctx.store, id, Field::Deleted(true));
+            self.editor.discard();
+        } else {
+            self.editor.commit();
+            self.after_create(id);
         }
         self.touch();
     }
@@ -299,29 +297,27 @@ impl Tools {
     }
 
     pub(crate) fn erase_drag(&mut self, p: PointerInfo, ctx: &mut Ctx) {
-        if let State::Erasing { last, hits } = &self.state {
-            let new_hits = self.erase_hits(ctx.store, ctx.camera, *last, p.world, hits);
-            let changed = new_hits.len() != hits.len();
-            self.state = State::Erasing { last: p.world, hits: new_hits };
-            if changed {
-                self.touch();
-            }
+        let State::Erasing { last, hits } = &self.state else { return };
+        let new_hits = self.erase_hits(ctx.store, ctx.camera, *last, p.world, hits);
+        let changed = new_hits.len() != hits.len();
+        self.state = State::Erasing { last: p.world, hits: new_hits };
+        if changed {
+            self.touch();
         }
     }
 
     pub(crate) fn erase_up(&mut self, ctx: &mut Ctx) {
-        if let State::Erasing { hits, .. } = std::mem::replace(&mut self.state, State::Idle) {
-            if !hits.is_empty() {
-                self.editor.begin();
-                for id in &hits {
-                    self.editor.set(ctx.store, *id, Field::Deleted(true));
-                }
-                self.editor.commit();
-                let hits: std::collections::HashSet<ElementId> = hits.into_iter().collect();
-                self.selection.retain(|s| !hits.contains(s));
+        let State::Erasing { hits, .. } = std::mem::replace(&mut self.state, State::Idle) else { return };
+        if !hits.is_empty() {
+            self.editor.begin();
+            for id in &hits {
+                self.editor.set(ctx.store, *id, Field::Deleted(true));
             }
-            self.touch();
+            self.editor.commit();
+            let hits: std::collections::HashSet<ElementId> = hits.into_iter().collect();
+            self.selection.retain(|s| !hits.contains(s));
         }
+        self.touch();
     }
 }
 

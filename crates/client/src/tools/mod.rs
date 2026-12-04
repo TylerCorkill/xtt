@@ -141,16 +141,6 @@ impl Tool {
     pub fn from_name(s: &str) -> Option<Tool> {
         Tool::ALL.into_iter().find(|t| t.name() == s)
     }
-    fn shape_kind(self) -> Option<ElementKind> {
-        match self {
-            Tool::Rectangle => Some(ElementKind::Rectangle),
-            Tool::RoundedRectangle => Some(ElementKind::RoundedRectangle),
-            Tool::Ellipse => Some(ElementKind::Ellipse),
-            Tool::Diamond => Some(ElementKind::Diamond),
-            Tool::Sticky => Some(ElementKind::Sticky),
-            _ => None,
-        }
-    }
 }
 
 // ───────────────────────────── input ─────────────────────────────
@@ -584,8 +574,6 @@ pub struct Tools {
     pub clipboard_fallback: Option<String>,
     /// Bumped on any change that affects the overlay or UI (selection, hover, tool…).
     pub version: u64,
-    /// Snap-to-grid size for moves/drawing when the grid is shown (world units).
-    pub grid_size: f32,
 }
 
 impl Tools {
@@ -611,7 +599,6 @@ impl Tools {
             requests: Vec::new(),
             clipboard_fallback: None,
             version: 1,
-            grid_size: 20.0,
         }
     }
 
@@ -862,8 +849,10 @@ impl Tools {
             self.touches.retain(|(id, _)| *id != p.pointer_id);
             self.touches.push((p.pointer_id, p.screen));
             if self.touches.len() >= 2 {
-                // Second finger: abort whatever the first finger started and pinch.
+                // Second finger: abort whatever the first finger started (a hand-tool pan
+                // too: it would outlive the pinch) and pinch.
                 self.cancel(ctx);
+                self.pan = None;
                 self.state = State::Pinch;
                 self.pinch_last = Some(self.pinch_metrics());
                 return;
@@ -873,22 +862,23 @@ impl Tools {
             // Clicking the canvas while editing: the textarea blur commits first.
             return;
         }
-        let pan_gesture = p.button == 1 || (p.button == 0 && (self.space_held || self.tool == Tool::Hand));
-        if pan_gesture {
-            self.pan = Some(Pan { last: p.screen });
-            self.touch();
+        if p.button == 1 || (p.button == 0 && self.space_held) {
+            self.start_pan(p.screen);
             return;
         }
         if p.button != 0 || !matches!(self.state, State::Idle) {
             return;
         }
+        let start = self.snap(p.world);
+        let shape = |kind| State::DrawShape { kind, start, start_screen: p.screen, id: None };
         match self.tool {
             Tool::Select => self.select_down(p, ctx),
-            Tool::Hand => {}
-            Tool::Rectangle | Tool::RoundedRectangle | Tool::Ellipse | Tool::Diamond | Tool::Sticky => {
-                let kind = self.tool.shape_kind().expect("shape tool");
-                self.state = State::DrawShape { kind, start: self.snap(p.world), start_screen: p.screen, id: None };
-            }
+            Tool::Hand => self.start_pan(p.screen),
+            Tool::Rectangle => self.state = shape(ElementKind::Rectangle),
+            Tool::RoundedRectangle => self.state = shape(ElementKind::RoundedRectangle),
+            Tool::Ellipse => self.state = shape(ElementKind::Ellipse),
+            Tool::Diamond => self.state = shape(ElementKind::Diamond),
+            Tool::Sticky => self.state = shape(ElementKind::Sticky),
             Tool::Line | Tool::Arrow | Tool::DoubleArrow | Tool::Pen => self.path_down(p, ctx),
             Tool::Text => self.text_tool_down(p, ctx),
             Tool::Eraser => {
@@ -899,23 +889,28 @@ impl Tools {
         }
     }
 
+    fn start_pan(&mut self, screen: Point) {
+        self.pan = Some(Pan { last: screen });
+        self.touch();
+    }
+
+    fn pinch_move(&mut self, ctx: &mut Ctx) {
+        let (mid, d) = self.pinch_metrics();
+        if let Some((lmid, ld)) = self.pinch_last
+            && ld > 0.0
+        {
+            ctx.camera.pan(mid.x - lmid.x, mid.y - lmid.y);
+            ctx.camera.zoom_at(mid, d / ld);
+        }
+        self.pinch_last = Some((mid, d));
+    }
+
     fn pointer_move(&mut self, p: PointerInfo, ctx: &mut Ctx) {
         let prev = self.last_pointer.replace(p);
         if p.is_touch
             && let Some(t) = self.touches.iter_mut().find(|(id, _)| *id == p.pointer_id)
         {
             t.1 = p.screen;
-        }
-        if matches!(self.state, State::Pinch) {
-            let (mid, d) = self.pinch_metrics();
-            if let Some((lmid, ld)) = self.pinch_last
-                && ld > 0.0
-            {
-                ctx.camera.pan(mid.x - lmid.x, mid.y - lmid.y);
-                ctx.camera.zoom_at(mid, d / ld);
-            }
-            self.pinch_last = Some((mid, d));
-            return;
         }
         if let Some(pan) = &mut self.pan {
             ctx.camera.pan(p.screen.x - pan.last.x, p.screen.y - pan.last.y);
@@ -940,9 +935,10 @@ impl Tools {
             | State::Marquee { .. }
             | State::Resizing { .. }
             | State::Rotating { .. } => self.select_drag(p, ctx),
-            State::DrawShape { .. } | State::DrawPath { .. } => self.draw_drag(p, ctx),
+            State::DrawShape { .. } => self.shape_drag(p, ctx),
+            State::DrawPath { .. } => self.path_drag(p, ctx),
             State::Erasing { .. } => self.erase_drag(p, ctx),
-            State::Pinch => {}
+            State::Pinch => self.pinch_move(ctx),
         }
     }
 
@@ -971,7 +967,8 @@ impl Tools {
             | State::Marquee { .. }
             | State::Resizing { .. }
             | State::Rotating { .. } => self.select_up(p, ctx),
-            State::DrawShape { .. } | State::DrawPath { .. } => self.draw_up(p, ctx),
+            State::DrawShape { .. } => self.shape_up(ctx),
+            State::DrawPath { .. } => self.path_up(p, ctx),
             State::Erasing { .. } => self.erase_up(ctx),
             _ => {}
         }
@@ -1105,6 +1102,8 @@ impl Tools {
                 self.state = State::Idle;
             }
             _ => {
+                // Always set: every gesture starts with a pointer down, and `PointerLeave`
+                // only clears it when idle.
                 if let Some(p) = self.last_pointer {
                     self.pointer_up(p, ctx);
                 }
@@ -1229,18 +1228,16 @@ impl Tools {
                     show_handles: false,
                 });
             }
-            if let Some(f) = self.selection_frame(store) {
-                overlay.selection.push(SelectionBox { id: None, rect: f.rect(), rotation: 0.0, show_handles: handles });
-            }
+            // The group frame (`selection_frame` of a multi-selection).
+            let rect = bounds_of(els.iter().copied()).unwrap_or_default();
+            overlay.selection.push(SelectionBox { id: None, rect, rotation: 0.0, show_handles: handles });
         }
         if let (State::Marquee { start, .. }, Some(p)) = (&self.state, self.last_pointer) {
             overlay.marquee = Some(rect_from_points(*start, p.world));
         }
+        // Not while erasing: the eraser previews its hits instead.
         if matches!(self.state, State::Idle) && self.hover.is_some_and(|h| !self.selection.contains(&h)) {
             overlay.hover = self.hover;
-        }
-        if let State::Erasing { .. } = self.state {
-            overlay.hover = None;
         }
     }
 

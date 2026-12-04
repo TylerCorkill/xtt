@@ -74,4 +74,18 @@ mod tests {
             .collect();
         assert_eq!(hashes.len(), ids.len());
     }
+
+    #[test]
+    fn other_keys_hash_their_whole_value() {
+        let h = |f: &dyn Fn(&mut IdHasher)| {
+            let mut s = IdHasher::default();
+            f(&mut s);
+            s.finish()
+        };
+        // Byte tails shorter than a word still count.
+        assert_ne!(h(&|s| s.write(b"abcdefghi")), h(&|s| s.write(b"abcdefghj")));
+        assert_ne!(h(&|s| s.write_usize(1)), h(&|s| s.write_usize(2)));
+        let set: IdSet<&str> = ["a", "ab", "abc", "abcdefghijk"].into_iter().collect();
+        assert!(set.contains("abc") && !set.contains("abcd"));
+    }
 }

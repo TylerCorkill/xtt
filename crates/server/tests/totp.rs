@@ -172,12 +172,18 @@ async fn enable_then_sign_in_with_second_factor() {
 
 /// Enable TOTP for `name`; returns (full session cookie, recovery codes).
 async fn enrolled(srv: &TestServer, name: &str) -> (String, Vec<String>) {
+    let (full, codes, _) = enrolled_with_secret(srv, name).await;
+    (full, codes)
+}
+
+/// [`enrolled`], plus the TOTP secret. The code for the current step is used up.
+async fn enrolled_with_secret(srv: &TestServer, name: &str) -> (String, Vec<String>, Vec<u8>) {
     let full = login(srv, name).await.set_cookie.unwrap();
     let setup = req(srv, "POST", "/api/me/totp/setup", Some(&full), None).await;
     let secret = totp_rs::Secret::try_from_base32(setup.json()["secret"].as_str().unwrap()).unwrap().to_vec();
     let enabled = code(srv, "/api/me/totp/enable", &full, &code_at(&secret, step_now())).await;
     let codes = serde_json::from_value(enabled.json()["recovery_codes"].clone()).unwrap();
-    (full, codes)
+    (full, codes, secret)
 }
 
 #[tokio::test]
@@ -228,5 +234,173 @@ async fn pending_session_left_over_after_disable_is_refused() {
     assert_eq!(code(&srv, "/api/me/totp/disable", &full, &recovery[0]).await.status, 204);
     let r = code(&srv, "/auth/2fa", &pending, &recovery[1]).await;
     assert_eq!((r.status, r.error().as_str()), (401, "not_signed_in"));
+    srv.stop().await;
+}
+
+fn secret_of(setup: &Resp) -> Vec<u8> {
+    totp_rs::Secret::try_from_base32(setup.json()["secret"].as_str().unwrap()).unwrap().to_vec()
+}
+
+/// Database failures while checking or changing TOTP answer 500. None of them counts as
+/// a wrong code.
+#[tokio::test]
+async fn storage_failures_answer_500() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(config(&db)).await;
+    let (full, recovery, secret) = enrolled_with_secret(&srv, "Ann").await;
+    let next = code_at(&secret, step_now() + 1);
+    let pending = login(&srv, "Ann").await.set_cookie.unwrap();
+
+    // Enabling again is refused before anything is checked.
+    let again = code(&srv, "/api/me/totp/enable", &full, &next).await;
+    assert_eq!((again.status, again.error().as_str()), (409, "totp_enabled"));
+
+    // Claiming the TOTP step, or the recovery code.
+    fail_on(&srv, "UPDATE", "totp").await;
+    assert_eq!(code(&srv, "/auth/2fa", &pending, &next).await.status, 500);
+    exec(&srv, "DROP TRIGGER fail_UPDATE_totp").await;
+    fail_on(&srv, "UPDATE", "recovery_codes").await;
+    let r = code(&srv, "/auth/2fa", &pending, &recovery[0]).await;
+    assert_eq!(r.status, 500);
+    exec(&srv, "DROP TRIGGER fail_UPDATE_recovery_codes").await;
+
+    // Swapping the pending session for a full one. The pending one goes first, so the
+    // failure leaves Ann signed out rather than half in.
+    fail_on(&srv, "INSERT", "sessions").await;
+    assert_eq!(code(&srv, "/auth/2fa", &pending, &next).await.status, 500);
+    exec(&srv, "DROP TRIGGER fail_INSERT_sessions").await;
+    let r = code(&srv, "/auth/2fa", &pending, &recovery[0]).await;
+    assert_eq!(r.status, 401);
+    let pending = login(&srv, "Ann").await.set_cookie.unwrap();
+
+    // Revoking the session after the last wrong code.
+    fail_on(&srv, "DELETE", "sessions").await;
+    for _ in 0..4 {
+        let r = code(&srv, "/auth/2fa", &pending, "000000").await;
+        assert_eq!(r.status, 403);
+    }
+    let r = code(&srv, "/auth/2fa", &pending, "000000").await;
+    assert_eq!(r.status, 500);
+    exec(&srv, "DROP TRIGGER fail_DELETE_sessions").await;
+
+    // Removing the TOTP (the recovery code is used up first).
+    fail_on(&srv, "DELETE", "totp").await;
+    let r = code(&srv, "/api/me/totp/disable", &full, &recovery[1]).await;
+    assert_eq!(r.status, 500);
+    exec(&srv, "DROP TRIGGER fail_DELETE_totp").await;
+
+    // No TOTP table at all.
+    break_table(&srv, "totp").await;
+    assert_eq!(login(&srv, "Ann").await.status, 500);
+    let setup = req(&srv, "POST", "/api/me/totp/setup", Some(&full), None).await;
+    assert_eq!(setup.status, 500);
+    let r = code(&srv, "/api/me/totp/enable", &full, &next).await;
+    assert_eq!(r.status, 500);
+    let r = code(&srv, "/api/me/totp/disable", &full, &recovery[2]).await;
+    assert_eq!(r.status, 500);
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn second_factor_lookup_failures() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(config(&db)).await;
+    let (full, recovery) = enrolled(&srv, "Bob").await;
+    let pending = login(&srv, "Bob").await.set_cookie.unwrap();
+
+    // The pending session outlived the TOTP, and can't be cleaned up.
+    let r = code(&srv, "/api/me/totp/disable", &full, &recovery[0]).await;
+    assert_eq!(r.status, 204);
+    fail_on(&srv, "DELETE", "sessions").await;
+    let r = code(&srv, "/auth/2fa", &pending, &recovery[1]).await;
+    assert_eq!(r.status, 500);
+    exec(&srv, "DROP TRIGGER fail_DELETE_sessions").await;
+
+    // A TOTP row that can't be read.
+    let (_, recovery) = enrolled(&srv, "Cy").await;
+    let pending = login(&srv, "Cy").await.set_cookie.unwrap();
+    break_table(&srv, "totp").await;
+    let r = code(&srv, "/auth/2fa", &pending, &recovery[0]).await;
+    assert_eq!(r.status, 500);
+
+    break_table(&srv, "sessions").await;
+    let r = code(&srv, "/auth/2fa", &pending, &recovery[0]).await;
+    assert_eq!(r.status, 500);
+    srv.stop().await;
+}
+
+/// Turning TOTP on: a code for no current step is refused, and a failed write of the
+/// recovery codes leaves it off.
+#[tokio::test]
+async fn enable_refuses_wrong_codes_and_rolls_back() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(config(&db)).await;
+    let full = login(&srv, "Di").await.set_cookie.unwrap();
+    let secret = secret_of(&req(&srv, "POST", "/api/me/totp/setup", Some(&full), None).await);
+    let now = step_now();
+    let valid: Vec<String> = (now - 2..=now + 2).map(|s| code_at(&secret, s)).collect();
+    let wrong = (0..1_000_000).map(|n| format!("{n:06}")).find(|c| !valid.contains(c)).unwrap();
+    let r = code(&srv, "/api/me/totp/enable", &full, &wrong).await;
+    assert_eq!((r.status, r.error().as_str()), (403, "invalid_code"));
+
+    fail_on(&srv, "INSERT", "recovery_codes").await;
+    let r = code(&srv, "/api/me/totp/enable", &full, &code_at(&secret, now)).await;
+    assert_eq!(r.status, 500);
+    let me = req(&srv, "GET", "/api/me", Some(&full), None).await;
+    assert_eq!(me.json()["totp"], false);
+    srv.stop().await;
+}
+
+/// Two enables racing: the one whose write lands second is told TOTP is already on.
+#[tokio::test]
+async fn enable_racing_another_enable() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(config(&db)).await;
+    let full = login(&srv, "Ed").await.set_cookie.unwrap();
+    let secret = secret_of(&req(&srv, "POST", "/api/me/totp/setup", Some(&full), None).await);
+
+    // Hold the write lock, so this enable reads the row (not on yet), then waits to write.
+    let mut lock = hold_write_lock(&srv).await;
+    let srv = std::sync::Arc::new(srv);
+    let racer = {
+        let (srv, full) = (srv.clone(), full.clone());
+        let c = code_at(&secret, step_now());
+        tokio::spawn(async move { code(&srv, "/api/me/totp/enable", &full, &c).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // The other enable commits first.
+    sqlx::query("UPDATE totp SET enabled = 1").execute(&mut *lock).await.unwrap();
+    release(lock).await;
+    let r = racer.await.unwrap();
+    assert_eq!((r.status, r.error().as_str()), (409, "totp_enabled"));
+    std::sync::Arc::into_inner(srv).unwrap().stop().await;
+}
+
+/// Without `XTT_SECRET_KEY`, or with a different one, stored secrets can't be opened:
+/// TOTP answers 500 rather than letting anyone through.
+#[tokio::test]
+async fn secrets_need_the_same_key() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start_with(config(&db)).await;
+    let (full, _, secret) = enrolled_with_secret(&srv, "Fay").await;
+    let gil = login(&srv, "Gil").await.set_cookie.unwrap();
+    let gil_secret = secret_of(&req(&srv, "POST", "/api/me/totp/setup", Some(&gil), None).await);
+    srv.stop().await;
+
+    let srv = TestServer::start_with(Config { secret_key: Some([8; 32]), ..config(&db) }).await;
+    let pending = login(&srv, "Fay").await.set_cookie.unwrap();
+    let next = code_at(&secret, step_now() + 1);
+    assert_eq!(code(&srv, "/auth/2fa", &pending, &next).await.status, 500);
+    let gil_code = code_at(&gil_secret, step_now());
+    let r = code(&srv, "/api/me/totp/enable", &gil, &gil_code).await;
+    assert_eq!(r.status, 500);
+    srv.stop().await;
+
+    // No sign-in method, so no key: existing sessions still work, TOTP doesn't.
+    let srv = TestServer::start(&db).await;
+    let setup = req(&srv, "POST", "/api/me/totp/setup", Some(&gil), None).await;
+    assert_eq!(setup.status, 500);
+    let r = code(&srv, "/api/me/totp/disable", &full, &next).await;
+    assert_eq!(r.status, 500);
     srv.stop().await;
 }

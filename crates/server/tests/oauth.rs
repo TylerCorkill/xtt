@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use xtt_server::Config;
-use xtt_server::config::{AppleConfig, OidcConfig, Secret};
+use xtt_server::config::{AppleConfig, GithubConfig, OidcConfig, Secret};
 
 const CLIENT_ID: &str = "mock-client";
 const CLIENT_SECRET: &str = "mock-secret";
@@ -123,11 +123,72 @@ async fn mock_jwks() -> Json<Value> {
     }]}))
 }
 
+/// GitHub's token endpoint. The code picks the answer: `gh-denied` an OAuth error,
+/// `gh-parse` a 200 that isn't a token, `gh-other` an empty 500; any other code is
+/// exchanged for an access token equal to it.
+async fn mock_gh_token(h: axum::http::HeaderMap, Form(f): Form<HashMap<String, String>>) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    // The client authenticates with HTTP Basic.
+    let basic = base64::engine::general_purpose::STANDARD.encode(format!("{CLIENT_ID}:{CLIENT_SECRET}"));
+    let auth = h.get("authorization").and_then(|v| v.to_str().ok());
+    if auth != Some(&format!("Basic {basic}")) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid_client" }))).into_response();
+    }
+    match f.get("code").map(String::as_str).unwrap_or_default() {
+        "gh-denied" => (StatusCode::BAD_REQUEST, Json(json!({ "error": "bad_verification_code" }))).into_response(),
+        "gh-parse" => Json(json!({ "unexpected": true })).into_response(),
+        "gh-other" => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        code => Json(json!({ "access_token": code, "token_type": "bearer" })).into_response(),
+    }
+}
+
+fn bearer(h: &axum::http::HeaderMap) -> String {
+    h.get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// GitHub's `/user`: `gh-ann` has a name, `gh-quiet` only a login, `gh-broken` fails, and
+/// `gh-junk` answers something that isn't a user.
+async fn mock_gh_user(h: axum::http::HeaderMap) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    match bearer(&h).as_str() {
+        "gh-ann" => Json(json!({ "id": 101, "login": "ann", "name": "Ann Hub" })).into_response(),
+        "gh-quiet" => Json(json!({ "id": 102, "login": "quiet", "name": "  " })).into_response(),
+        "gh-junk" => "not json".into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// GitHub's `/user/emails`: only `gh-ann` granted the scope.
+async fn mock_gh_emails(h: axum::http::HeaderMap) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    if bearer(&h) != "gh-ann" {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(json!([
+        { "email": "old@hub.example", "primary": false, "verified": true },
+        { "email": "ann@hub.example", "primary": true, "verified": true },
+    ]))
+    .into_response()
+}
+
 async fn start_mock() -> (Mock, SocketAddr) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mock: Mock = Arc::new(Mutex::new(MockState { issuer: format!("http://{addr}"), ..Default::default() }));
-    let app = Router::new().route("/token", post(mock_token)).route("/jwks", get(mock_jwks)).with_state(mock.clone());
+    let app = Router::new()
+        .route("/token", post(mock_token))
+        .route("/jwks", get(mock_jwks))
+        .route("/gh/token", post(mock_gh_token))
+        .route("/gh/api/user", get(mock_gh_user))
+        .route("/gh/api/user/emails", get(mock_gh_emails))
+        .with_state(mock.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (mock, addr)
 }
@@ -595,5 +656,208 @@ async fn disabled_or_unknown_providers_are_404() {
         req(&srv, "POST", "/auth/google/callback", None, Some(("application/x-www-form-urlencoded", "code=x&state=y")))
             .await;
     assert_eq!(r.status, 405);
+    srv.stop().await;
+}
+
+// ---- GitHub, provider failures, storage failures ----
+
+fn github(mock: SocketAddr) -> GithubConfig {
+    let base = format!("http://{mock}");
+    GithubConfig {
+        client_id: CLIENT_ID.into(),
+        client_secret: Secret(CLIENT_SECRET.into()),
+        auth_url: format!("{base}/gh/authorize"),
+        token_url: format!("{base}/gh/token"),
+        api_url: format!("{base}/gh/api/"),
+    }
+}
+
+/// `GET /auth/{provider}/start?{query}`; returns (flow cookie, state).
+async fn start_flow(srv: &TestServer, provider: &str, session: Option<&str>, query: &str) -> (String, String) {
+    let r = req(srv, "GET", &format!("/auth/{provider}/start?{query}"), session, None).await;
+    assert_eq!(r.status, 303, "{}", r.body);
+    let loc = url::Url::parse(r.location.as_deref().unwrap()).unwrap();
+    let state = loc.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+    (r.cookie("xtt_oauth").unwrap().to_string(), state)
+}
+
+/// A GitHub sign-in whose code (see `mock_gh_token`) is `code`.
+async fn github_login(srv: &TestServer, code: &str) -> Resp {
+    let (flow, state) = start_flow(srv, "github", None, "next=/b/gh").await;
+    req(srv, "GET", &format!("/auth/github/callback?code={code}&state={state}"), Some(&flow), None).await
+}
+
+#[tokio::test]
+async fn github_sign_in() {
+    let (_d, db) = temp_db();
+    let (_mock, maddr) = start_mock().await;
+    let srv = TestServer::start_with(Config { github: Some(github(maddr)), ..config(&db, maddr) }).await;
+
+    // Name and primary verified email.
+    let r = github_login(&srv, "gh-ann").await;
+    assert_eq!(r.location.as_deref(), Some("/b/gh"));
+    let v = me(&srv, r.session().unwrap()).await;
+    assert_eq!(v["user"]["display_name"], "Ann Hub");
+    assert_eq!(v["user"]["email"], "ann@hub.example");
+    // A blank name falls back to the login; a declined email scope leaves no email.
+    let r = github_login(&srv, "gh-quiet").await;
+    let v = me(&srv, r.session().unwrap()).await;
+    assert_eq!(v["user"]["display_name"], "quiet");
+    assert_eq!(v["user"]["email"], Value::Null);
+
+    // The token endpoint refuses, answers nonsense or fails; `/user` fails or is nonsense.
+    for code in ["gh-denied", "gh-parse", "gh-other", "gh-broken", "gh-junk"] {
+        let r = github_login(&srv, code).await;
+        assert_eq!(r.location.as_deref(), Some("/login#error=sign_in_failed"), "{code}");
+        assert!(r.session().is_none());
+    }
+    srv.stop().await;
+}
+
+/// Unreachable endpoints: GitHub's token endpoint, Google's JWKS.
+#[tokio::test]
+async fn unreachable_provider_endpoints() {
+    let (_d, db) = temp_db();
+    let (mock, maddr) = start_mock().await;
+    let mut cfg = config(&db, maddr);
+    cfg.github = Some(GithubConfig { token_url: "http://127.0.0.1:1/token".into(), ..github(maddr) });
+    cfg.google.as_mut().unwrap().jwks_url = format!("http://{maddr}/missing");
+    let srv = TestServer::start_with(cfg).await;
+
+    let r = github_login(&srv, "gh-ann").await;
+    assert_eq!(r.location.as_deref(), Some("/login#error=sign_in_failed"));
+    let s = begin(&srv, None, "").await;
+    grant(&mock, "c1", &s, "g-ann", None);
+    let r = callback(&srv, &s.flow_cookie, "c1", &s.state).await;
+    assert_eq!(r.location.as_deref(), Some("/login#error=sign_in_failed"));
+    // The JWKS is fetched first: the code was never spent.
+    assert_eq!(mock.lock().unwrap().token_calls, 0);
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn bad_start_requests() {
+    let (_d, db) = temp_db();
+    let (_mock, maddr) = start_mock().await;
+    let mut cfg = config(&db, maddr);
+    cfg.apple.as_mut().unwrap().oidc.auth_url = "not a url".into();
+    let srv = TestServer::start_with(cfg).await;
+    let r = req(&srv, "GET", "/auth/google/start?intent=steal", None, None).await;
+    assert_eq!(r.status, 400);
+    let r = req(&srv, "GET", "/auth/apple/start", None, None).await;
+    assert_eq!(r.status, 500);
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn callback_edge_cases() {
+    let (_d, db) = temp_db();
+    let (mock, maddr) = start_mock().await;
+    let srv = TestServer::start_with(Config { allow_signup: false, ..config(&db, maddr) }).await;
+    // A provider error other than a refusal, and a callback with neither code nor error.
+    for query in ["error=server_error&", ""] {
+        let s = begin(&srv, None, "").await;
+        let r =
+            req(&srv, "GET", &format!("/auth/google/callback?{query}state={}", s.state), Some(&s.flow_cookie), None)
+                .await;
+        assert_eq!(r.location.as_deref(), Some("/login#error=provider_error"));
+    }
+    // Signup is closed: an unknown identity is turned away.
+    let s = begin(&srv, None, "").await;
+    grant(&mock, "c1", &s, "g-new", None);
+    let r = callback(&srv, &s.flow_cookie, "c1", &s.state).await;
+    assert_eq!(r.location.as_deref(), Some("/login#error=signup_disabled"));
+    srv.stop().await;
+}
+
+/// An identity with no name and no verified email gets the provider's generic name.
+#[tokio::test]
+async fn nameless_identity() {
+    let (_d, db) = temp_db();
+    let (mock, maddr) = start_mock().await;
+    let srv = TestServer::start_with(config(&db, maddr)).await;
+    let s = begin(&srv, None, "").await;
+    mock.lock().unwrap().grants.insert(
+        "c1".into(),
+        Grant { sub: "g-anon".into(), nonce: s.nonce.clone(), challenge: s.challenge.clone(), name: None, email: None },
+    );
+    let r = callback(&srv, &s.flow_cookie, "c1", &s.state).await;
+    let v = me(&srv, r.session().unwrap()).await;
+    assert_eq!(v["user"]["display_name"], "Google user");
+    assert_eq!(v["user"]["email"], Value::Null);
+    srv.stop().await;
+}
+
+/// Each database step of a sign-in failing: 500, and no session.
+#[tokio::test]
+async fn sign_in_storage_failures() {
+    let (_d, db) = temp_db();
+    let (mock, maddr) = start_mock().await;
+    let srv = TestServer::start_with(config(&db, maddr)).await;
+    let old = dev_login(&srv, "Old").await;
+    let mut n = 0;
+    let mut attempt = |cookie: Option<String>| {
+        n += 1;
+        let (srv, mock) = (&srv, &mock);
+        async move {
+            let s = begin(srv, None, "").await;
+            let code = format!("c{n}");
+            grant(mock, &code, &s, "g-ann", None);
+            let cookies = match cookie {
+                Some(c) => format!("{}; {c}", s.flow_cookie),
+                None => s.flow_cookie.clone(),
+            };
+            let r = callback(srv, &cookies, &code, &s.state).await;
+            assert!(r.session().is_none());
+            r.status
+        }
+    };
+    // Replacing the browser's old session.
+    fail_on(&srv, "DELETE", "sessions").await;
+    assert_eq!(attempt(Some(old)).await, 500);
+    exec(&srv, "DROP TRIGGER fail_DELETE_sessions").await;
+    // Issuing the new one.
+    fail_on(&srv, "INSERT", "sessions").await;
+    assert_eq!(attempt(None).await, 500);
+    exec(&srv, "DROP TRIGGER fail_INSERT_sessions").await;
+    // Checking for TOTP.
+    break_table(&srv, "totp").await;
+    assert_eq!(attempt(None).await, 500);
+    // Finding or creating the user.
+    break_table(&srv, "identities").await;
+    assert_eq!(attempt(None).await, 500);
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn link_conflicts_and_storage_failures() {
+    let (_d, db) = temp_db();
+    let (mock, maddr) = start_mock().await;
+    let srv = TestServer::start_with(config(&db, maddr)).await;
+    let ann = dev_login(&srv, "Ann").await;
+    let link = |code: &'static str, sub: &'static str| {
+        let (srv, mock, ann) = (&srv, &mock, ann.clone());
+        async move {
+            let s = begin(srv, Some(&ann), "intent=link").await;
+            grant(mock, code, &s, sub, None);
+            callback(srv, &s.flow_cookie, code, &s.state).await
+        }
+    };
+    assert_eq!(link("c1", "g-ann").await.location.as_deref(), Some("/"));
+    // A second Google account for the same user.
+    let r = link("c2", "g-ann-2").await;
+    assert_eq!(r.location.as_deref(), Some("/account#error=provider_already_linked"));
+
+    break_table(&srv, "identities").await;
+    assert_eq!(link("c3", "g-ann-3").await.status, 500);
+    let r = req(&srv, "DELETE", "/api/me/identities/google", Some(&ann), None).await;
+    assert_eq!(r.status, 500);
+
+    // The session that began the link can't be looked up.
+    let s = begin(&srv, Some(&ann), "intent=link").await;
+    grant(&mock, "c4", &s, "g-ann-4", None);
+    break_table(&srv, "sessions").await;
+    let r = callback(&srv, &s.flow_cookie, "c4", &s.state).await;
+    assert_eq!(r.status, 500);
     srv.stop().await;
 }

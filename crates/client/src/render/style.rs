@@ -192,4 +192,15 @@ mod tests {
         // The design system's `--fill-default` (oklch(68% 0.016 262 / .15)).
         assert_eq!(color_to_hex(DEFAULT_FILL), "#9399a226");
     }
+
+    #[test]
+    fn pairs_mirror_steps_and_themes_have_backgrounds() {
+        let m: fn(&Ramp, u16) -> (Color, Color) = mirror;
+        assert_eq!(m(&RED, 600), (RED.get(600), RED.get(400)));
+        assert!(DARK_PAIRS.contains(&m(&BLUE, 200)));
+        assert_eq!((Theme::Light.background(), Theme::Dark.background()), (CANVAS_BG_LIGHT, CANVAS_BG_DARK));
+        assert!(Theme::Dark.background().lightness() < Theme::Light.background().lightness());
+        assert_eq!(dot_spacing(2.0), 8.0);
+        assert_eq!(dash_pattern(2.0), (11.0, 9.0));
+    }
 }

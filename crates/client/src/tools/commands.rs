@@ -34,7 +34,6 @@ pub enum Command {
     ZoomToSelection,
     ToggleGrid,
     ExportPng,
-    Deselect,
     Nudge(f32, f32),
     /// Edit the single selected text/sticky (Enter).
     EditSelected,
@@ -60,15 +59,15 @@ impl Command {
             "send-backward" => Command::SendBackward,
             "bring-to-front" => Command::BringToFront,
             "send-to-back" => Command::SendToBack,
-            "lock" | "toggle-lock" => Command::ToggleLock,
+            "toggle-lock" => Command::ToggleLock,
             "zoom-in" => Command::ZoomIn,
             "zoom-out" => Command::ZoomOut,
             "zoom-reset" => Command::ZoomReset,
-            "zoom-fit" | "zoom-to-fit" => Command::ZoomToFit,
+            "zoom-fit" => Command::ZoomToFit,
             "zoom-selection" => Command::ZoomToSelection,
-            "grid" | "toggle-grid" => Command::ToggleGrid,
-            "export" | "export-png" => Command::ExportPng,
-            "toggle-tool-lock" | "tool-lock" => Command::ToggleToolLock,
+            "toggle-grid" => Command::ToggleGrid,
+            "export-png" => Command::ExportPng,
+            "toggle-tool-lock" => Command::ToggleToolLock,
             _ => return None,
         })
     }
@@ -225,7 +224,6 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
             tools.touch();
         }
         Command::ExportPng => tools.request(UiRequest::ExportPng),
-        Command::Deselect => tools.select(Vec::new()),
         Command::Nudge(dx, dy) => {
             let els: Vec<(ElementId, Transform)> = tools
                 .selected_elements(ctx.store)
