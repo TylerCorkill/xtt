@@ -7,10 +7,8 @@
 //                 accounts.spec.ts needs it started with XTT_DEV_LOGIN=1 (and XTT_SECRET_KEY)
 //   XTT_E2E_PORT  port for the spawned server (default 8086)
 //   XTT_SERVER_BIN path to the server binary (default ../../target/debug/xtt-server)
-//   XTT_E2E_WEBGPU_ARGS extra Chromium flags for the webgpu project (space-separated), replacing
-//                 the Linux CI defaults
 //   XTT_E2E_REQUIRE_GPU fail, rather than skip, when the renderer can't start or the webgpu project
-//                 gets no WebGPU adapter (CI sets it)
+//                 gets no WebGPU adapter (`make e2e-ci` sets it)
 import { defineConfig, devices } from '@playwright/test';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -22,12 +20,6 @@ const baseURL = external ?? `http://127.0.0.1:${port}`;
 const root = path.resolve(__dirname, '../..');
 const bin = process.env.XTT_SERVER_BIN ?? path.join(root, 'target/debug/xtt-server');
 const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xtt-e2e-'));
-// Linux CI runners have no GPU: WebGPU runs on mesa's software Vulkan driver (lavapipe,
-// `mesa-vulkan-drivers`), which Chromium reaches through ANGLE's Vulkan backend.
-const linuxCi = !!process.env.CI && process.platform === 'linux';
-const webgpuCiArgs = process.env.XTT_E2E_WEBGPU_ARGS !== undefined
-  ? process.env.XTT_E2E_WEBGPU_ARGS.split(/\s+/).filter(Boolean)
-  : linuxCi ? ['--use-angle=vulkan', '--use-vulkan=native', '--enable-unsafe-swiftshader'] : [];
 
 export default defineConfig({
   testDir: './specs',
@@ -69,7 +61,7 @@ export default defineConfig({
         viewport: { width: 1280, height: 800 },
         // Headed-equivalent GPU path; headless shell has no WebGPU adapter on most hosts.
         channel: 'chromium',
-        launchOptions: { args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--ignore-gpu-blocklist', ...webgpuCiArgs] },
+        launchOptions: { args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--ignore-gpu-blocklist'] },
       },
       metadata: { backend: 'webgpu' },
     },

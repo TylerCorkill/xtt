@@ -91,11 +91,6 @@ jobs:
           cache-dependency-path: |
             frontend/package-lock.json
             tests/e2e/package-lock.json
-      - name: Software Vulkan (lavapipe) for WebGPU
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
-          vulkaninfo --summary || true
       - name: npm ci (tests/e2e)
         working-directory: tests/e2e
         run: |
@@ -108,8 +103,11 @@ jobs:
       - name: Install Chromium
         working-directory: tests/e2e
         run: npx playwright install --with-deps chromium
-      # web-release, server + xtt-seed, then the webgl2 and webgpu projects without perf.spec.ts.
+      # web-release, server + xtt-seed, then the webgl2 project without perf.spec.ts.
       # XTT_E2E_REQUIRE_GPU turns "renderer could not start" skips into failures.
+      # webgpu isn't run here: on lavapipe (and SwiftShader) Chromium gets a WebGPU adapter and
+      # boots, but frames after the first never reach screenshots, so the pixel checks fail.
+      # It runs in the nightly macOS job (#77).
       - name: make e2e-ci
         run: make e2e-ci
       - name: Upload Playwright report
@@ -151,45 +149,3 @@ jobs:
           cache-to: type=gha,mode=max
       - if: steps.changes.outputs.image != 'true'
         run: echo "No image inputs changed; docker build skipped."
-
-  # TEMPORARY: find Chromium flags that present WebGPU frames on lavapipe. Removed before merge.
-  webgpu-probe:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: nogpucomp, args: "--disable-gpu-compositing", xvfb: "" }
-          - { name: angle-vulkan-nogpucomp, args: "--use-angle=vulkan --disable-gpu-compositing", xvfb: "" }
-          - { name: swiftshader-nogpucomp, args: "--use-webgpu-adapter=swiftshader --enable-unsafe-swiftshader --disable-gpu-compositing", xvfb: "" }
-          - { name: angle-vulkan-graphite, args: "--use-angle=vulkan --enable-features=Vulkan,WebGPU,SkiaGraphite", xvfb: "" }
-          - { name: xvfb-nogpucomp, args: "--disable-gpu-compositing", xvfb: "xvfb-run -a" }
-    name: webgpu-probe (${{ matrix.name }})
-    steps:
-      - uses: actions/checkout@v7
-      - name: Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustup show active-toolchain
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: e2e-probe
-          save-if: ${{ matrix.name == 'nogpucomp' }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            tests/e2e/package-lock.json
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb
-      - run: cd tests/e2e && npm ci && npx playwright install --with-deps chromium
-      - run: make web && cargo build -p xtt-server
-      - name: probe
-        env:
-          XTT_E2E_WEBGPU_ARGS: ${{ matrix.args }}
-          XTT_E2E_REQUIRE_GPU: "1"
-        run: |
-          cd tests/e2e
-          ${{ matrix.xvfb }} npx playwright test --project=webgpu --retries=0 --workers=1 specs/collab.spec.ts specs/accounts.spec.ts
