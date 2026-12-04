@@ -223,6 +223,9 @@ impl Config {
         if let Some(v) = env_num("XTT_SHUTDOWN_DRAIN_SECS")? {
             c.shutdown_drain = Duration::from_secs(v);
         }
+        if let Some(v) = env_num("XTT_PEER_QUEUE_BYTES")? {
+            c.peer_queue_bytes = usize::try_from(v)?;
+        }
         if let Some(v) = env_num("XTT_CONN_IDLE_SECS")? {
             c.conn_idle_timeout = Duration::from_secs(v.max(1));
         }

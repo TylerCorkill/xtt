@@ -8,6 +8,7 @@ COVERAGE_MIN_LINES := 86
 COVERAGE_IGNORE :=
 # GPU benchmarks: #[ignore]d, they need a real GPU and never run in `cargo test`.
 COVERAGE_IGNORE += client/src/render/bench\.rs
+# (#72 adds client/src/render/headless\.rs here: test-only support for the headless wgpu tests.)
 # Any of html (target/llvm-cov/html) and lcov (target/llvm-cov/lcov.info); CI makes both.
 COVERAGE_FORMAT ?= html
 
@@ -19,8 +20,9 @@ WASM_DEV := wasm-pack build crates/client --dev --target web --out-dir $(PKG)
 WASM_RELEASE := wasm-pack build crates/client --profile wasm-release --target web --out-dir $(PKG)
 NPM_DEPS := frontend/node_modules/.package-lock.json
 E2E_DEPS := tests/e2e/node_modules/.package-lock.json
-# What CI's e2e job runs: Chromium on both backends; perf.spec.ts is a local probe, not a check.
-E2E_CI_ARGS := --project=webgl2 --project=webgpu --grep-invert 'perf\.spec'
+# What CI's e2e job runs: Chromium's WebGL2 backend (Linux runners can't present WebGPU frames,
+# see ci.yml); perf.spec.ts is a local probe, not a check. `make e2e` runs every project.
+E2E_CI_ARGS := --project=webgl2 --grep-invert 'perf\.spec'
 
 $(NPM_DEPS): frontend/package.json frontend/package-lock.json
 	cd frontend && npm ci
