@@ -8,6 +8,11 @@
 
 app = "xtt"
 primary_region = "iad"
+# On deploy/stop the server closes WebSockets (1012, clients reconnect), drains HTTP for up to
+# XTT_SHUTDOWN_DRAIN_SECS (5), snapshots every open board and checkpoints SQLite before
+# exiting. Give it room before Fly's SIGKILL.
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
 
 [build]
   dockerfile = "Dockerfile"

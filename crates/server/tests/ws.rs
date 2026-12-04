@@ -386,6 +386,25 @@ async fn shutdown_closes_connections_with_restart_code() {
 }
 
 #[tokio::test]
+async fn shutdown_does_not_wait_past_the_drain_timeout() {
+    use tokio::io::AsyncWriteExt;
+    let (_d, db) = temp_db();
+    let mut cfg = test_config(&db);
+    cfg.shutdown_drain = Duration::from_millis(300);
+    let srv = TestServer::start_with(cfg).await;
+    let (mut a, _) = join(&srv, "drain", 1, "A").await;
+    // A request whose headers never finish holds its connection open.
+    let mut stuck = tokio::net::TcpStream::connect(srv.addr).await.unwrap();
+    stuck.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let t = std::time::Instant::now();
+    srv.stop().await;
+    assert!(t.elapsed() < Duration::from_secs(3), "shutdown took {:?}", t.elapsed());
+    assert_eq!(a.expect_close().await, Some(1012));
+    drop(stuck);
+}
+
+#[tokio::test]
 async fn slow_consumer_is_dropped_without_stalling_others() {
     let (_d, db) = temp_db();
     let mut cfg = test_config(&db);

@@ -4987,6 +4987,7 @@ name = "xtt-integration-tests"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "libc",
  "postcard",
  "serde_json",
  "tempfile",

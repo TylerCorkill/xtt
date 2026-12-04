@@ -109,13 +109,51 @@ pub async fn build_app(config: Config) -> anyhow::Result<(Router, AppState)> {
     Ok((http::router(state.clone()), state))
 }
 
-/// Serve until `signal` resolves, then shut down gracefully (snapshot all boards).
+/// Bind `config.addr` and serve until `signal` resolves, then shut down gracefully. What the
+/// binary runs, with [`shutdown_signal`].
+pub async fn run(config: Config, signal: impl Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
+    let addr = config.addr;
+    tracing::info!(db = %config.db_path.display(), web = %config.web_dir.display(), "starting");
+    let (router, state) = build_app(config).await?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!("listening on http://{}", listener.local_addr()?);
+    serve(listener, router, state, signal).await
+}
+
+/// Resolves on SIGTERM (what Fly and most supervisors send) or Ctrl-C / SIGINT.
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => tracing::info!("SIGINT received"),
+        _ = term => tracing::info!("SIGTERM received"),
+    }
+}
+
+/// Serve until `signal` resolves, then shut down gracefully:
+/// 1. stop accepting, and tell every WebSocket to close (1012; clients reconnect);
+/// 2. let in-flight HTTP requests finish, for at most `config.shutdown_drain`;
+/// 3. have every board actor flush its pending writes and snapshot ([`AppState::shutdown`]);
+/// 4. close the DB (final WAL checkpoint).
 pub async fn serve(
     listener: tokio::net::TcpListener,
     router: Router,
     state: AppState,
     signal: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
+    use std::future::IntoFuture;
     let s = state.clone();
     // Many small WebSocket frames: disable Nagle so they aren't held back waiting on delayed ACKs.
     let listener = listener.tap_io(|tcp| {
@@ -123,13 +161,29 @@ pub async fn serve(
             tracing::warn!(error = %e, "failed to set TCP_NODELAY");
         }
     });
-    axum::serve(listener, router)
+    let (fired_tx, fired_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             signal.await;
             tracing::info!("shutdown signal received");
             s.begin_shutdown();
+            let _ = fired_tx.send(());
         })
-        .await?;
+        .into_future();
+    // Counts from the signal; never fires if the server stops on its own (an error).
+    let drain = state.config().shutdown_drain;
+    let drain_deadline = async move {
+        match fired_rx.await {
+            Ok(()) => tokio::time::sleep(drain).await,
+            Err(_) => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        r = server => r?,
+        () = drain_deadline => {
+            tracing::warn!(?drain, "HTTP connections still open after the drain timeout; closing them");
+        }
+    }
     state.shutdown().await;
     Ok(())
 }

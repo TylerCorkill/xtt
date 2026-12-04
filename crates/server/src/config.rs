@@ -48,6 +48,10 @@ pub struct Config {
     /// Presence is fanned out in one batch per board per tick (`XTT_PRESENCE_TICK_MS`).
     /// Matches the client's ~30 Hz presence throttle.
     pub presence_tick: Duration,
+    /// On shutdown, how long in-flight HTTP requests get to finish before the server stops
+    /// waiting and flushes the boards (`XTT_SHUTDOWN_DRAIN_SECS`). WebSockets don't wait for
+    /// it: they're told to close (1012) as soon as the signal arrives.
+    pub shutdown_drain: Duration,
     /// `XTT_PUBLIC_ORIGIN` (e.g. `https://xtt.me`, default unset): when set, other hosts are
     /// redirected or refused and WebSocket `Origin` must match. See `host.rs`.
     pub public_origin: Option<PublicOrigin>,
@@ -175,6 +179,7 @@ impl Default for Config {
             rate_per_sec: 60.0,
             rate_burst: 120.0,
             presence_tick: Duration::from_millis(33),
+            shutdown_drain: Duration::from_secs(5),
             public_origin: None,
             secret_key: None,
             auth_base_url: None,
@@ -214,6 +219,9 @@ impl Config {
         }
         if let Some(v) = env_num("XTT_PRESENCE_TICK_MS")? {
             c.presence_tick = Duration::from_millis(v.max(1));
+        }
+        if let Some(v) = env_num("XTT_SHUTDOWN_DRAIN_SECS")? {
+            c.shutdown_drain = Duration::from_secs(v);
         }
         if let Some(v) = env_num("XTT_PEER_QUEUE_BYTES")? {
             c.peer_queue_bytes = usize::try_from(v)?;
