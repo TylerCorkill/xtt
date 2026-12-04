@@ -550,28 +550,40 @@ impl Gpu {
         let cmd = self.encode(&scene, &view, w, h, 1.0, Target::Export);
         self.stats = saved_stats;
         self.invalidate();
+        let rgba = self.read_texture(&tex, w, h, Some(cmd));
+        Box::pin(async move { encode_png(&rgba.await?, w, h) })
+    }
 
+    /// Submit `before` (if any) and a copy of `tex` (`w`×`h`, in [`Self::format`]) into a
+    /// readback buffer. The future resolves to straight-alpha RGBA rows and doesn't borrow `self`.
+    pub fn read_texture(
+        &self,
+        tex: &wgpu::Texture,
+        w: u32,
+        h: u32,
+        before: Option<wgpu::CommandBuffer>,
+    ) -> impl Future<Output = Result<Vec<u8>, String>> + use<> {
         let row = align_to(w * 4, wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("xtt export readback"),
+            label: Some("xtt readback"),
             size: row as u64 * h as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        self.queue.submit([cmd, enc.finish()]);
+        self.queue.submit(before.into_iter().chain([enc.finish()]));
 
         let done: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>> = Arc::new(Mutex::new(None));
         let d2 = done.clone();
         buf.slice(..).map_async(wgpu::MapMode::Read, move |r| *d2.lock().unwrap() = Some(r));
         let device = self.device.clone();
         let bgra = matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-        Box::pin(async move {
+        async move {
             loop {
                 #[cfg(not(target_arch = "wasm32"))]
                 let _ = device.poll(wgpu::PollType::wait_indefinitely());
@@ -588,8 +600,8 @@ impl Gpu {
                 unpad_rows(&data, w, h, row, bgra)
             };
             buf.unmap();
-            encode_png(&rgba, w, h)
-        })
+            Ok(rgba)
+        }
     }
 }
 

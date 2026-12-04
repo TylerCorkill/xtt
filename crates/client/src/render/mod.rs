@@ -11,6 +11,8 @@
 //!   gpu.rs    — wgpu pipelines/buffers/encoding, offscreen PNG export
 //!   web.rs    — canvas surface, `create()`, resize/DPR, surface-loss recovery (wasm only)
 //!   demo.rs   — `render_demo()` debug entry point (wasm only)
+//!   headless.rs, gpu_tests.rs, bench.rs — native GPU tests: offscreen renders vs golden PNGs
+//!             (crates/client/tests/goldens/), rebuild triggers, the benchmark (tests only)
 
 pub mod frame;
 pub mod gpu;
@@ -20,6 +22,10 @@ pub mod text;
 pub mod tokens;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod bench;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod gpu_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod headless;
 #[cfg(target_arch = "wasm32")]
 mod demo;
 #[cfg(target_arch = "wasm32")]
@@ -89,9 +95,7 @@ pub trait SceneSource {
     /// Live element by id (overlay outlines).
     fn get(&self, id: ElementId) -> Option<&Element>;
     /// Changes whenever any element changes. None = unknown: content is rebuilt every frame.
-    fn content_version(&self) -> Option<u64> {
-        None
-    }
+    fn content_version(&self) -> Option<u64>;
 }
 
 /// A fixed list of elements (paint order) as a [`SceneSource`]: export, benchmarks, tests.
@@ -208,38 +212,20 @@ pub trait Renderer {
     /// Which backend actually initialized, e.g. "webgpu" or "webgl2" (shown in debug UI).
     fn backend_name(&self) -> &'static str;
     /// Last-frame statistics (frame time, draw calls, …).
-    fn stats(&self) -> RenderStats {
-        RenderStats::default()
-    }
+    fn stats(&self) -> RenderStats;
     /// True when the last frame was provisional (text rasterized at a snapped zoom, or path
     /// meshes from another zoom bucket) and another render would refine it.
-    fn needs_redraw(&self) -> bool {
-        false
-    }
+    fn needs_redraw(&self) -> bool;
     /// Render `elements` (paint order) covering world-space `bounds` at `scale` px per world
     /// unit into an offscreen texture and return PNG bytes, drawn in `theme` (its background and
     /// palette mapping).
-    fn export_png(&mut self, elements: &[&Element], bounds: Rect, scale: f32, theme: Theme) -> PngFuture {
-        let _ = (elements, bounds, scale, theme);
-        Box::pin(async { Err("export not supported by this renderer".to_string()) })
-    }
+    fn export_png(&mut self, elements: &[&Element], bounds: Rect, scale: f32, theme: Theme) -> PngFuture;
 }
 
 /// Create the renderer for `canvas`: WebGPU when `navigator.gpu` yields an adapter, else WebGL2.
 #[cfg(target_arch = "wasm32")]
 pub async fn create(canvas: web_sys::HtmlCanvasElement) -> Result<Box<dyn Renderer>, wasm_bindgen::JsValue> {
     web::WebRenderer::create(canvas).await.map(|r| Box::new(r) as Box<dyn Renderer>)
-}
-
-/// Convenience wrapper: PNG of `elements` within `bounds` (add your own padding) at `scale`.
-pub async fn export_png(
-    renderer: &mut dyn Renderer,
-    elements: &[&Element],
-    bounds: Rect,
-    scale: f32,
-    theme: Theme,
-) -> Result<Vec<u8>, String> {
-    renderer.export_png(elements, bounds, scale, theme).await
 }
 
 /// Union of element bounds (rotation + stroke included) plus `padding`, for export.
@@ -256,58 +242,6 @@ pub fn content_bounds(elements: &[&Element], padding: f32) -> Option<Rect> {
     Some(Rect { x: x0 - padding, y: y0 - padding, w: x1 - x0 + 2.0 * padding, h: y1 - y0 + 2.0 * padding })
 }
 
-/// Headless renderer (native or wasm) rendering into an offscreen texture: used by the native
-/// benchmark/tests. Not used by the app.
-pub struct Headless {
-    pub gpu: gpu::Gpu,
-    target: wgpu::Texture,
-    view: wgpu::TextureView,
-    w: u32,
-    h: u32,
-}
-
-impl Headless {
-    pub async fn new(w: u32, h: u32) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions::default())
-            .await
-            .map_err(|e| e.to_string())?;
-        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor::default()).await.map_err(|e| e.to_string())?;
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let samples = if adapter.get_texture_format_features(format).flags.sample_count_supported(4) { 4 } else { 1 };
-        let gpu = gpu::Gpu::new(device, queue, format, samples);
-        let (target, view) = Self::make_target(&gpu, w, h);
-        Ok(Self { gpu, target, view, w, h })
-    }
-
-    fn make_target(gpu: &gpu::Gpu, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
-        let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("headless target"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: gpu.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let v = t.create_view(&Default::default());
-        (t, v)
-    }
-
-    pub fn target(&self) -> &wgpu::Texture {
-        &self.target
-    }
-
-    /// Render and block until the GPU finished (native: true GPU frame time).
-    pub fn render_sync(&mut self, scene: &Scene) {
-        let cmd = self.gpu.encode(scene, &self.view, self.w, self.h, scene.camera.dpr, gpu::Target::Screen);
-        self.gpu.queue.submit([cmd]);
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
-    }
-}
 
 #[cfg(test)]
 mod tests {

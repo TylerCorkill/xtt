@@ -89,15 +89,11 @@ pub struct TextLayout {
 
 impl Default for TextLayout {
     fn default() -> Self {
-        Self::new()
+        Self { font_system: new_font_system(), entries: IdMap::default(), measure_cache: HashMap::new(), frame: 0, reshaped: 0 }
     }
 }
 
 impl TextLayout {
-    pub fn new() -> Self {
-        Self { font_system: new_font_system(), entries: IdMap::default(), measure_cache: HashMap::new(), frame: 0, reshaped: 0 }
-    }
-
     /// Start a content build: entries not shaped for 120 builds become evictable.
     pub fn begin_frame(&mut self) {
         self.frame += 1;
@@ -233,7 +229,7 @@ impl TextGpu {
         let multisample = wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false };
         let overlay = TextRenderer::new(&mut atlas, device, multisample, None);
         Self {
-            layout: TextLayout::new(),
+            layout: TextLayout::default(),
             swash: SwashCache::new(),
             viewport,
             atlas,
@@ -387,7 +383,7 @@ mod tests {
 
     #[test]
     fn wraps_to_width_and_caches() {
-        let mut l = TextLayout::new();
+        let mut l = TextLayout::default();
         let long = "the quick brown fox jumps over the lazy dog again and again";
         l.update(&[(item(1, long, Some(120.0)), long), (item(2, long, None), long)]);
         assert_eq!(l.reshaped, 2);
@@ -416,6 +412,8 @@ mod tests {
         assert_ne!(text_sig("a", 5, 20.0, None, Align::Left), text_sig("a", 6, 20.0, None, Align::Left));
         assert_ne!(text_sig("abcdefgh", 0, 1.0, None, Align::Left), text_sig("abcdefgh\0", 0, 1.0, None, Align::Left));
         assert_eq!(snap_scale(2.0), 2.0);
+        assert!(snap_scale(f32::NAN).is_nan());
+        assert_eq!(snap_scale(0.0), 0.0);
         assert!((snap_scale(1.1) - 1.0).abs() < 1e-6);
         assert!((snap_scale(1.2) - 2f32.powf(0.25)).abs() < 1e-6);
         let mut last = 0.0;
@@ -424,5 +422,29 @@ mod tests {
             assert!(s >= last && s <= i as f32 * 0.05 + 1e-6);
             last = s;
         }
+    }
+
+    #[test]
+    fn stale_entries_and_measurements_are_dropped() {
+        let mut l = TextLayout::default();
+        let texts: Vec<String> = (0..100).map(|i| format!("t{i}")).collect();
+        let items: Vec<(TextItem, &str)> = texts.iter().enumerate().map(|(i, t)| (item(i as u128, t, None), t.as_str())).collect();
+        l.update(&items);
+        // Many more entries than live items, but all recently used: kept.
+        l.update(&items[..1]);
+        assert!(l.height(99).is_some());
+        for _ in 0..120 {
+            l.update(&items[..1]);
+        }
+        assert!(l.height(99).is_none() && l.height(0).is_some());
+
+        // 600 distinct measurements: the cache is cleared once it passes 512.
+        for size in 10..16 {
+            for t in &texts {
+                l.measure(t, size as f32);
+            }
+        }
+        assert!(l.measure_cache.len() <= 512 + 1);
+        assert_eq!(l.measure("t1", 10.0), l.measure("t1", 10.0));
     }
 }

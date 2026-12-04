@@ -22,6 +22,7 @@ make e2e           # make web-release, then Playwright (tests/e2e) in webgpu + w
 - Ignored and bench tests:
   - `cargo test -p xtt-integration-tests --release --test soak -- --ignored --nocapture`
   - `cargo test -p xtt-client --release render::bench -- --ignored --nocapture` (needs a real GPU)
+- GPU tests (`render::gpu_tests`, plus `render::bench::bench_smoke`) render offscreen through a shared headless device (`render/headless.rs`: Metal locally, mesa lavapipe in CI) and compare with the golden PNGs in `crates/client/tests/goldens/` within a tolerance. Without an adapter they skip, unless `CI` is set. After an intended visual change, run `XTT_UPDATE_GOLDENS=1 cargo test -p xtt-client --lib render::gpu_tests` and look at the PNGs before committing. A mismatch writes `<name>.actual.png`/`.diff.png` to `target/golden-diffs/`. A backend that can't match within the tolerance gets its own goldens in `goldens/<backend>/` (e.g. `vulkan/`).
 - e2e against a server that's already running: set `XTT_E2E_URL=http://127.0.0.1:PORT`. Run one project with `npm run test:webgpu` from `tests/e2e`.
 - Server env vars:
   - `XTT_ADDR` (default `127.0.0.1:8080`)
