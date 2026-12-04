@@ -77,4 +77,44 @@ mod tests {
         let w2 = c.screen_to_world(anchor);
         assert!((w.x - w2.x).abs() < 1e-4 && (w.y - w2.y).abs() < 1e-4);
     }
+
+    use proptest::prelude::*;
+
+    fn camera() -> impl Strategy<Value = Camera> {
+        (-1e3f32..1e3, -1e3f32..1e3, MIN_ZOOM..MAX_ZOOM, 100f32..4000.0, 100f32..4000.0)
+            .prop_map(|(x, y, zoom, width, height)| Camera { x, y, zoom, width, height, dpr: 1.0 })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn screen_world_round_trip(c in camera(), sx in -2000f32..2000.0, sy in -2000f32..2000.0) {
+            let s = Point { x: sx, y: sy };
+            let back = c.world_to_screen(c.screen_to_world(s));
+            // f32 world coordinates: the error scales with their magnitude times the zoom.
+            let tol = 1e-5 * (c.x.abs() + c.y.abs() + 2e4) * c.zoom;
+            prop_assert!((back.x - sx).abs() < tol && (back.y - sy).abs() < tol, "{back:?}");
+        }
+
+        /// The view rect's corners land on the clip-space corners (y up).
+        #[test]
+        fn view_proj_maps_the_view_rect_to_clip_space(c in camera()) {
+            let m = c.view_proj();
+            let v = c.view_rect();
+            let clip = |x: f32, y: f32| (m[0][0] * x + m[3][0], m[1][1] * y + m[3][1]);
+            let (x0, y0) = clip(v.x, v.y);
+            let (x1, y1) = clip(v.x + v.w, v.y + v.h);
+            let tol = 1e-2;
+            prop_assert!((x0 + 1.0).abs() < tol && (y0 - 1.0).abs() < tol, "top-left {x0} {y0}");
+            prop_assert!((x1 - 1.0).abs() < tol && (y1 + 1.0).abs() < tol, "bottom-right {x1} {y1}");
+        }
+
+        #[test]
+        fn zoom_is_clamped(c in camera(), f in 0.001f32..1000.0) {
+            let mut c = c;
+            c.zoom_at(Point { x: 0.0, y: 0.0 }, f);
+            prop_assert!((MIN_ZOOM..=MAX_ZOOM).contains(&c.zoom));
+        }
+    }
 }

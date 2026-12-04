@@ -116,15 +116,6 @@ impl Net {
         self.engine.pending_ops()
     }
 
-    /// Our peer color from the last Welcome.
-    pub fn color(&self) -> Option<[u8; 4]> {
-        self.engine.color
-    }
-
-    pub fn board_id(&self) -> &str {
-        self.engine.board_id()
-    }
-
     /// Skip the backoff wait (e.g. on the browser `online` event or a "retry" click).
     pub fn reconnect_now(&mut self) {
         self.engine.reconnect_now(platform::now_ms());
@@ -138,10 +129,6 @@ impl Net {
     /// Server refused access to the board (close 4401 / 4403): show the access gate.
     pub fn denied(&self) -> Option<Denied> {
         self.engine.denied()
-    }
-
-    pub fn engine(&self) -> &SyncEngine {
-        &self.engine
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -217,11 +204,6 @@ pub fn resolve_board_id() -> String {
     id
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn resolve_board_id() -> String {
-    url::random_board_id(platform::random_u64)
-}
-
 #[cfg(target_arch = "wasm32")]
 mod platform {
     use super::url;
@@ -284,5 +266,22 @@ mod tests {
         assert_eq!(n.pending(), 0);
         assert!(n.poll().is_empty());
         assert_eq!(n.state, ConnState::Offline);
+    }
+
+    /// Without a socket everything queues: ops stay pending, nothing is refused.
+    #[test]
+    fn native_net_forwards_to_the_engine() {
+        let mut n = Net::connect("b", "me");
+        let mut doc = xtt_doc::Document::default();
+        let op = xtt_doc::ops::create(&mut doc, n.client_id, xtt_doc::ElementKind::Rectangle, vec![]);
+        n.send_ops(vec![op]);
+        assert_eq!(n.pending(), 1);
+        n.set_presence(Presence { cursor: Some([1.0, 2.0]), ..Default::default() });
+        n.rename("you");
+        n.reconnect_now();
+        n.poll();
+        assert_eq!(n.pending(), 1);
+        assert!(!n.needs_reload());
+        assert_eq!(n.denied(), None);
     }
 }
