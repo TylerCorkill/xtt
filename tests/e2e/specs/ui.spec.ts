@@ -205,7 +205,7 @@ test.describe('shortcuts, a11y, backend', () => {
   test('renderer backend matches project', async ({ alice, board }, info) => {
     await openBoard(alice, board);
     const backend = await alice.evaluate(() => document.body.dataset.backend);
-    if (info.project.name === 'webgl2') {
+    if (info.project.metadata.backend === 'webgl2') {
       expect(backend).toBe('webgl2');
       await expect(alice.locator('#notice-fallback')).toBeVisible();
     } else {

@@ -87,6 +87,18 @@ export default defineConfig({
       metadata: { backend: 'webgl2' },
     },
     {
+      // Firefox on WebGL2 (WebGPU pref off), nightly only: CI's PR job and `make e2e-ci` pick
+      // their projects with --project. The WebGPU-only specs are left out.
+      name: 'firefox',
+      testIgnore: [/safari\.spec\.ts/, /perf\.spec\.ts/],
+      use: {
+        ...devices['Desktop Firefox'],
+        viewport: { width: 1280, height: 800 },
+        launchOptions: { firefoxUserPrefs: { 'dom.webgpu.enabled': false } },
+      },
+      metadata: { backend: 'webgl2' },
+    },
+    {
       // Safari: WebKit's WebGPU. Only the Safari-gap specs for now.
       name: 'webkit',
       testMatch: /safari\.spec\.ts/,

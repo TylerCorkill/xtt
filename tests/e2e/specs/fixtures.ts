@@ -26,7 +26,7 @@ export async function prepContext(ctx: BrowserContext, name: string, info: TestI
   await ctx.addInitScript((n) => {
     try { localStorage.setItem('xtt:name', n); } catch {}
   }, name);
-  if (info.project.name === 'webgl2') {
+  if (info.project.metadata.backend === 'webgl2') {
     // Belt and braces: make sure the client sees no WebGPU at all.
     await ctx.addInitScript(() => {
       try { Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined, configurable: true }); } catch {}

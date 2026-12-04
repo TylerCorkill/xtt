@@ -57,7 +57,7 @@ lint: $(NPM_DEPS)
 	[ -f frontend/src/pkg/xtt_client.d.ts ] || $(WASM_DEV)
 	cd frontend && npm run check
 e2e: web-release $(E2E_DEPS)
-	cd tests/e2e && npx playwright test
+	cd tests/e2e && npx playwright test --project=webgpu --project=webgl2 --project=webkit
 e2e-ci: web-release $(E2E_DEPS)  ## the e2e job of .github/workflows/ci.yml
 	cargo build -p xtt-server -p xtt-integration-tests
 	cd tests/e2e && XTT_E2E_REQUIRE_GPU=1 npx playwright test $(E2E_CI_ARGS)

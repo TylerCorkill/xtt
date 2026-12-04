@@ -1,0 +1,336 @@
+name: Nightly
+
+# The slow and costly checks that don't gate a PR (#77): the soak, the perf probes, real-GPU
+# WebGPU and Safari on macOS, Firefox, and the wasm coverage report. A failing check opens (or
+# comments on) an issue `Nightly: <check> failing`, labelled `ci`; the first green run closes it.
+on:
+  schedule:
+    # 11:30 UTC = 03:30 PST / 04:30 PDT: always after Dependabot's 03:00 Pacific run.
+    - cron: "30 11 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  WASM_PACK_VERSION: 0.15.1 # same as ci.yml and the Dockerfile
+
+jobs:
+  # 20 clients × 30 s of random edits, then of growing pen strokes, against a release server.
+  # Fails past the docs/TEST_PLAN.md §6 budget (p99 fan-out under 50 ms; scripts/soak-check.sh).
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+      - name: Build
+        run: cargo test -p xtt-integration-tests --release --test soak --no-run
+      # One soak at a time (--test-threads=1), so the two runs don't share the machine.
+      - name: Soak
+        run: |
+          set -o pipefail
+          cargo test -p xtt-integration-tests --release --test soak -- --ignored --nocapture --test-threads=1 2>&1 | tee soak.log
+      - name: Latency vs budget
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          scripts/soak-check.sh soak.log | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The Playwright suite in Firefox on WebGL2 (the `firefox` project; WebGPU-only specs left out).
+  firefox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            tests/e2e/package-lock.json
+      - name: npm ci (tests/e2e)
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          echo "PLAYWRIGHT_VERSION=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-firefox-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+      - name: Install Firefox
+        working-directory: tests/e2e
+        run: npx playwright install --with-deps firefox
+      - name: Build (web-release, server, xtt-seed)
+        run: |
+          make web-release
+          cargo build -p xtt-server -p xtt-integration-tests
+      - name: Playwright (firefox)
+        working-directory: tests/e2e
+        run: npx playwright test --project=firefox
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-firefox
+          path: |
+            tests/e2e/playwright-report/
+            tests/e2e/test-results/
+          retention-days: 14
+
+  # A real GPU (Metal). macOS minutes bill at 10×, so everything that needs one shares a build:
+  # the webgpu project, the webkit project (Safari), the perf probes (fail only past their
+  # budgets) and the native wgpu bench. Each is its own step and its own check in `report`.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    outputs:
+      webgpu: ${{ steps.webgpu.outcome }}
+      webkit: ${{ steps.webkit.outcome }}
+      perf: ${{ steps.perf.outcome }}
+      bench: ${{ steps.bench.outcome }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            tests/e2e/package-lock.json
+      - name: npm ci (tests/e2e)
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          echo "PLAYWRIGHT_VERSION=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-chromium-webkit-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+      - name: Install Chromium and WebKit
+        working-directory: tests/e2e
+        run: npx playwright install chromium webkit
+      - name: Build (web-release, server, xtt-seed)
+        run: |
+          make web-release
+          cargo build -p xtt-server -p xtt-integration-tests
+
+      - name: Playwright (webgpu, Metal)
+        id: webgpu
+        continue-on-error: true
+        working-directory: tests/e2e
+        env:
+          XTT_E2E_REQUIRE_GPU: "1"
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/webgpu
+        run: npx playwright test --project=webgpu --grep-invert 'perf\.spec' --output=test-results/webgpu
+      - name: Playwright (webkit, Safari)
+        id: webkit
+        continue-on-error: true
+        working-directory: tests/e2e
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/webkit
+        run: npx playwright test --project=webkit --output=test-results/webkit
+      - name: Perf probes (webgpu, webgl2)
+        id: perf
+        continue-on-error: true
+        working-directory: tests/e2e
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: perf-report.json
+        run: npx playwright test specs/perf.spec.ts --project=webgpu --project=webgl2 --workers=1 --reporter=list,json --output=test-results/perf
+      - name: Perf summary
+        if: ${{ !cancelled() }}
+        working-directory: tests/e2e
+        run: node perf-summary.mjs perf-report.json >> "$GITHUB_STEP_SUMMARY"
+      - name: wgpu bench (native, Metal)
+        id: bench
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p xtt-client --release render::bench -- --ignored --nocapture --test-threads=1 2>&1 | tee bench.log
+          # Headless::new failing returns early with a pass: on this runner that's a failure.
+          if grep -q 'no GPU adapter' bench.log; then echo "::error::no Metal adapter for the bench"; exit 1; fi
+      - name: Bench summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### wgpu bench (native Metal, 5000 elements)"
+            echo
+            echo '```'
+            grep -E '^\[|no GPU adapter|panicked|test result' bench.log || echo "(no bench output)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Playwright report
+        if: ${{ !cancelled() && (steps.webgpu.outcome == 'failure' || steps.webkit.outcome == 'failure' || steps.perf.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-macos
+          path: |
+            tests/e2e/playwright-report/
+            tests/e2e/test-results/
+            tests/e2e/perf-report.json
+          retention-days: 14
+      - name: Fail if a check failed
+        if: ${{ steps.webgpu.outcome == 'failure' || steps.webkit.outcome == 'failure' || steps.perf.outcome == 'failure' || steps.bench.outcome == 'failure' }}
+        run: |
+          echo "webgpu=${{ steps.webgpu.outcome }} webkit=${{ steps.webkit.outcome }} perf=${{ steps.perf.outcome }} bench=${{ steps.bench.outcome }}"
+          exit 1
+
+  # Report-only: line coverage of the wasm client under the e2e suite (scripts/wasm-coverage.sh).
+  # Not a check: `report` ignores it and its test failures don't fail the job.
+  wasm-coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchains (rust-toolchain.toml, and nightly for -Cinstrument-coverage)
+        run: |
+          rustup toolchain install && rustup show active-toolchain
+          rustup toolchain install nightly --profile minimal --component llvm-tools-preview --target wasm32-unknown-unknown
+          clang --version
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            tests/e2e/package-lock.json
+      - name: Software Vulkan (lavapipe) for WebGPU
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+      - name: npm ci
+        run: |
+          (cd frontend && npm ci)
+          cd tests/e2e && npm ci
+          echo "PLAYWRIGHT_VERSION=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+      - name: Install Chromium
+        working-directory: tests/e2e
+        run: npx playwright install --with-deps chromium
+      - name: Coverage build
+        run: scripts/wasm-coverage.sh build
+      - name: e2e (chromium projects, profiles saved)
+        continue-on-error: true
+        run: scripts/wasm-coverage.sh e2e
+      - name: Report
+        run: |
+          scripts/wasm-coverage.sh report
+          {
+            echo "### wasm client coverage (e2e suite, report only)"
+            echo
+            echo '```'
+            cat target/wasm-coverage/report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: wasm-coverage
+          path: |
+            target/wasm-coverage/report.txt
+            target/wasm-coverage/lcov.info
+            target/wasm-coverage/html/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Opens, updates or closes one `Nightly: <check> failing` issue per check.
+  report:
+    needs: [soak, firefox, macos, wasm-coverage]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@v9
+        env:
+          SOAK: ${{ needs.soak.result }}
+          FIREFOX: ${{ needs.firefox.result }}
+          MACOS: ${{ needs.macos.result }}
+          WEBGPU: ${{ needs.macos.outputs.webgpu }}
+          WEBKIT: ${{ needs.macos.outputs.webkit }}
+          PERF: ${{ needs.macos.outputs.perf }}
+          BENCH: ${{ needs.macos.outputs.bench }}
+        with:
+          script: |
+            const env = process.env;
+            // A macOS step's outcome, or the job's result when it never got that far
+            // (setup failed: every macOS check is failing).
+            const mac = (step) => step || (env.MACOS === 'success' ? 'skipped' : env.MACOS);
+            const checks = {
+              soak: env.SOAK,
+              firefox: env.FIREFOX,
+              'macOS webgpu': mac(env.WEBGPU),
+              'macOS webkit (Safari)': mac(env.WEBKIT),
+              perf: mac(env.PERF),
+              'macOS wgpu bench': mac(env.BENCH),
+            };
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            // Testing the workflow from a PR must not touch real issues.
+            const dry = context.eventName === 'pull_request';
+            const { owner, repo } = context.repo;
+            if (!dry) {
+              try {
+                await github.rest.issues.createLabel({ owner, repo, name: 'ci', color: '1d76db', description: 'Continuous integration and workflows' });
+              } catch (e) {
+                if (e.status !== 422) throw e; // 422: it already exists
+              }
+            }
+            const open = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', labels: 'ci', per_page: 100 });
+            const lines = ['### Nightly checks', '', '| check | result | issue |', '|---|---|---|'];
+            for (const [name, result] of Object.entries(checks)) {
+              const title = `Nightly: ${name} failing`;
+              const issue = open.find((i) => i.title === title && !i.pull_request);
+              let action = '';
+              if (result === 'failure') {
+                if (issue) {
+                  action = `commented on #${issue.number}`;
+                  if (!dry) await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body: `Still failing in ${run}.` });
+                } else {
+                  action = 'opened';
+                  if (!dry) {
+                    const { data } = await github.rest.issues.create({
+                      owner, repo, title, labels: ['ci'],
+                      body: `The nightly \`${name}\` check failed in ${run}.\n\nThis issue gets a comment on every failing night and is closed by the first green one (\`.github/workflows/nightly.yml\`).`,
+                    });
+                    action = `opened #${data.number}`;
+                  }
+                }
+              } else if (result === 'success' && issue) {
+                action = `closed #${issue.number}`;
+                if (!dry) {
+                  await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body: `Green again in ${run}. Closing.` });
+                  await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: 'closed', state_reason: 'completed' });
+                }
+              }
+              // cancelled / skipped: no news, leave any issue as it is.
+              lines.push(`| ${name} | ${result || 'n/a'} | ${dry && action ? `(dry run) would have ${action}` : action} |`);
+              core.info(`${name}: ${result} ${action}`);
+            }
+            await core.summary.addRaw(lines.join('\n') + '\n').write();

@@ -165,6 +165,17 @@ async fn run(mode: Mode, clients_n: u64, secs: u64, hz: u64) {
         p(&acks, 0.95),
         p(&acks, 0.99),
     );
+    // One machine-readable line per run, for scripts/soak-check.sh (the nightly workflow).
+    let ms = |v: &[Duration], q| format!("{:.2}", percentile(v, q).as_secs_f64() * 1e3);
+    println!(
+        "SOAK_RESULT mode={} clients={clients_n} secs={secs} p50_ms={} p95_ms={} p99_ms={} max_ms={} ack_p99_ms={}",
+        mode.name(),
+        ms(&fanout, 0.5),
+        ms(&fanout, 0.95),
+        ms(&fanout, 0.99),
+        ms(&fanout, 1.0),
+        ms(&acks, 0.99),
+    );
     assert!(clients.iter().all(|c| !c.closed), "a client was disconnected during soak");
     assert_converged(&server, &board, &clients).await;
     assert!(percentile(&fanout, 0.99) < Duration::from_millis(200), "p99 remote-op latency over 200ms target");
