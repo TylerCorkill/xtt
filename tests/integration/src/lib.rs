@@ -1,7 +1,8 @@
 //! QA harness for black-box xtt-server tests.
 //!
 //! * [`TestServer`] spawns the real `xtt-server` binary on a free port with a temp SQLite DB
-//!   (env: `XTT_ADDR`, `XTT_DB`, `XTT_WEB_DIR`). Override the binary with `XTT_SERVER_BIN`.
+//!   (env: `XTT_ADDR`, `XTT_DB`, and `XTT_WEB_DIR` set to the stub pages in `fixtures/web/`,
+//!   so no `make web` is needed). Override the binary with `XTT_SERVER_BIN`.
 //! * [`Client`] is a minimal protocol client that keeps a materialized `xtt_doc::Document`
 //!   exactly like the real client is supposed to (optimistic local apply, pending queue, seq).
 //! * [`export`] fetches `/api/boards/{id}/export` and parses it (JSON array, JSON
@@ -29,6 +30,12 @@ pub const STEP: Duration = Duration::from_secs(5);
 
 pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+/// Committed stub pages named like the Astro build (`index.html`, `login.html`, …), so the
+/// server's static routes answer without `make web`; these tests never need the real client.
+pub fn fixture_web_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/web")
 }
 
 /// True when this test binary is an optimized build (`cargo test --release`). The server under
@@ -97,7 +104,7 @@ impl TestServer {
         let child = Command::new(server_bin())
             .env("XTT_ADDR", self.addr.to_string())
             .env("XTT_DB", self.db_path())
-            .env("XTT_WEB_DIR", workspace_root().join("web"))
+            .env("XTT_WEB_DIR", fixture_web_dir())
             .env("RUST_LOG", std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".into()))
             .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdout(Stdio::null())
