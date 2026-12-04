@@ -121,10 +121,10 @@ export const test = base.extend<Fixtures>({
     await use(ctx);
     await ctx.close();
   },
-  bobCtx: async ({ browser, browserType, launchOptions, channel, headless }, use, info) => {
+  bobCtx: async ({ browser, playwright, launchOptions, channel, headless }, use, info) => {
     // XTT_E2E_BROWSER_PER_USER: Bob gets his own browser (and GPU process) instead of a
     // second context in Alice's.
-    const own = process.env.XTT_E2E_BROWSER_PER_USER ? await browserType.launch({ ...launchOptions, channel, headless }) : null;
+    const own = process.env.XTT_E2E_BROWSER_PER_USER ? await playwright.chromium.launch({ ...launchOptions, channel, headless }) : null;
     const ctx = await (own ?? browser).newContext({ viewport: { width: 1280, height: 800 } });
     await prepContext(ctx, 'Bob', info);
     await use(ctx);
