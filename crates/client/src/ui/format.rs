@@ -42,6 +42,16 @@ pub fn initials(name: &str) -> String {
     }
 }
 
+/// Accessible name of a remote peer's avatar button. It starts with the initials the avatar
+/// shows (WCAG 2.5.3, label in name), then the name and what they're doing.
+pub fn peer_avatar_label(name: &str, tool: Option<&str>) -> String {
+    let who = match tool_activity(tool) {
+        Some(a) => format!("{name} · {a}"),
+        None => name.to_string(),
+    };
+    format!("{}: {who}. Jump to their view", initials(name))
+}
+
 pub fn zoom_label(zoom: f32) -> String {
     format!("{}%", (zoom * 100.0).round() as i32)
 }
@@ -318,4 +328,13 @@ mod tests {
         assert!(!style_groups(&[ElementKind::Rectangle], false).contains(&"font"));
         assert!(!style_groups(&[ElementKind::Arrow, ElementKind::Line], true).contains(&"font"));
     }
+
+    #[test]
+    fn peer_avatar_label_starts_with_the_visible_initials() {
+        assert_eq!(peer_avatar_label("Alice", None), "AL: Alice. Jump to their view");
+        let l = peer_avatar_label("Bob Smith", Some("pen"));
+        assert!(l.starts_with("BS: Bob Smith · "), "{l}");
+        assert!(l.ends_with(". Jump to their view"), "{l}");
+    }
+
 }

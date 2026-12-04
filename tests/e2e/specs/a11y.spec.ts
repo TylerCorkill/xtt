@@ -2,7 +2,7 @@
 // themes, failing on serious or critical violations; keyboard-only tool switching with a
 // visible focus ring (DESIGN.md §10).
 import AxeBuilder from '@axe-core/playwright';
-import { pageTest as test, expect, waitForBoard, devSignIn, type Page } from './fixtures';
+import { pageTest as test, test as usersTest, expect, waitForBoard, devSignIn, openBoard, type Page } from './fixtures';
 
 /** Run axe on the page as it is now; fail on serious/critical violations, listing them. */
 async function expectNoSeriousViolations(page: Page, what: string) {
@@ -74,6 +74,23 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(me.locator('#invite-join')).toBeVisible();
       await expectNoSeriousViolations(me, 'invite');
     });
+  });
+}
+
+// Two users on one board, so axe sees a remote peer's avatar (Rust fills its label).
+for (const theme of ['light', 'dark'] as const) {
+  usersTest(`axe (${theme}): board with a remote peer`, async ({ alice, bob, board }) => {
+    for (const p of [alice, bob]) {
+      await p.emulateMedia({ reducedMotion: 'reduce' });
+      await setTheme(p, theme);
+    }
+    await openBoard(alice, board);
+    await openBoard(bob, board);
+    const peer = alice.locator('#presence [data-client-id] [data-slot="button"]');
+    await expect(peer).toHaveCount(1);
+    await expect(peer).toHaveAttribute('aria-label', /^BO: Bob\b/);
+    await expect(peer.locator('[data-slot="initials"]')).toHaveText('BO');
+    await expectNoSeriousViolations(alice, 'board with a remote peer');
   });
 }
 

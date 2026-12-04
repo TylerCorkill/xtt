@@ -545,7 +545,7 @@ impl Ui {
                         None => p.name.clone(),
                     };
                     let _ = btn.set_attribute("title", &format!("{label} — click to jump to their view"));
-                    let _ = btn.set_attribute("aria-label", &format!("{label}. Jump to their view"));
+                    let _ = btn.set_attribute("aria-label", &peer_avatar_label(&p.name, p.tool.as_deref()));
                     if let Some(i) = &initials_el {
                         i.set_text_content(Some(&initials(&p.name)));
                     }
