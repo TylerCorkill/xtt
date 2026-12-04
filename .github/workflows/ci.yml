@@ -52,10 +52,50 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustup show active-toolchain
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools-preview
+          rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
-      - name: cargo test
-        run: cargo test --workspace --no-fail-fast
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # cargo test --workspace --no-fail-fast under cargo llvm-cov; fails under the Makefile's
+      # COVERAGE_MIN_LINES (the ratchet) or when a test fails.
+      - name: Tests with coverage (make coverage)
+        run: make coverage COVERAGE_FORMAT="html lcov"
+      - name: Coverage summary
+        if: ${{ !cancelled() && hashFiles('target/llvm-cov/summary.json') != '' }}
+        run: |
+          json=target/llvm-cov/summary.json
+          min=$(sed -n 's/^COVERAGE_MIN_LINES := //p' Makefile)
+          {
+            echo "## Rust coverage"
+            echo
+            echo "| | covered | total | % |"
+            echo "|---|---:|---:|---:|"
+            jq -r '.data[0].totals | to_entries[] | select(.key == "lines" or .key == "functions" or .key == "regions")
+              | "| \(.key) | \(.value.covered) | \(.value.count) | \(.value.percent * 100 | round / 100) |"' "$json"
+            echo
+            echo "Gate: lines ≥ ${min}% (\`COVERAGE_MIN_LINES\` in the Makefile)."
+            echo
+            echo "### 20 files with the lowest line coverage"
+            echo
+            echo "| file | lines | missed | % |"
+            echo "|---|---:|---:|---:|"
+            jq -r --arg root "$PWD/" '.data[0].files | sort_by(.summary.lines.percent) | .[:20][]
+              | "| \(.filename | ltrimstr($root)) | \(.summary.lines.count) | \(.summary.lines.count - .summary.lines.covered) | \(.summary.lines.percent * 100 | round / 100) |"' "$json"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage report
+        if: ${{ !cancelled() && hashFiles('target/llvm-cov/lcov.info') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: |
+            target/llvm-cov/lcov.info
+            target/llvm-cov/summary.json
+            target/llvm-cov/html/
+          retention-days: 14
 
   e2e:
     runs-on: ubuntu-latest
