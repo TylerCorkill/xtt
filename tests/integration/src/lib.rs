@@ -3,6 +3,8 @@
 //! * [`TestServer`] spawns the real `xtt-server` binary on a free port with a temp SQLite DB
 //!   (env: `XTT_ADDR`, `XTT_DB`, and `XTT_WEB_DIR` set to the stub pages in `fixtures/web/`,
 //!   so no `make web` is needed). Override the binary with `XTT_SERVER_BIN`.
+//!   It stops with SIGTERM (graceful: boards flushed, exit 0, coverage profile written), also
+//!   on drop; [`TestServer::crash`] SIGKILLs it instead.
 //! * [`Client`] is a minimal protocol client that keeps a materialized `xtt_doc::Document`
 //!   exactly like the real client is supposed to (optimistic local apply, pending queue, seq).
 //! * [`export`] fetches `/api/boards/{id}/export` and parses it (JSON array, JSON
@@ -12,7 +14,7 @@ use futures::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -126,16 +128,40 @@ impl TestServer {
         }
     }
 
-    /// SIGKILL (no graceful shutdown) — acked data must survive this.
-    pub async fn kill(&mut self) {
+    /// SIGTERM, then wait for the graceful shutdown (boards flushed, DB closed, coverage
+    /// written), SIGKILLing after [`STOP_TIMEOUT`]. The exit status, or None when the server
+    /// wasn't running.
+    pub async fn stop(&mut self) -> Option<ExitStatus> {
+        let mut c = self.child.take()?;
+        if terminate(&c) {
+            match tokio::time::timeout(STOP_TIMEOUT, c.wait()).await {
+                Ok(st) => return st.ok(),
+                Err(_) => eprintln!("xtt-server still running {STOP_TIMEOUT:?} after SIGTERM; SIGKILL\n{}", self.log()),
+            }
+        }
+        let _ = c.kill().await;
+        c.wait().await.ok()
+    }
+
+    /// SIGKILL (no graceful shutdown), to simulate a crash: acked data must survive this.
+    pub async fn crash(&mut self) {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill().await;
             let _ = c.wait().await;
         }
     }
 
+    /// Graceful stop (asserting a clean exit), then start again on the same port and DB.
     pub async fn restart(&mut self) {
-        self.kill().await;
+        if let Some(st) = self.stop().await {
+            assert!(st.success(), "xtt-server exited with {st} on SIGTERM\n{}", self.log());
+        }
+        self.spawn().await;
+    }
+
+    /// [`crash`](Self::crash), then start again on the same port and DB.
+    pub async fn crash_restart(&mut self) {
+        self.crash().await;
         self.spawn().await;
     }
 
@@ -146,6 +172,41 @@ impl TestServer {
     pub fn ws_url(&self, board: &str) -> String {
         format!("ws://{}/ws/{}", self.addr, board)
     }
+}
+
+/// How long a SIGTERMed server gets to exit before it is SIGKILLed.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Dropping a running server stops it gracefully too (blocking, up to [`STOP_TIMEOUT`]), so an
+/// instrumented binary writes its coverage profile.
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        let Some(mut c) = self.child.take() else { return };
+        if terminate(&c) {
+            let deadline = Instant::now() + STOP_TIMEOUT;
+            while Instant::now() < deadline {
+                if !matches!(c.try_wait(), Ok(None)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let _ = c.start_kill();
+    }
+}
+
+/// Send SIGTERM. False when the child is already gone.
+#[cfg(unix)]
+fn terminate(c: &Child) -> bool {
+    let Some(pid) = c.id() else { return false };
+    // SAFETY: plain syscall on our own child's pid (not yet reaped, since `id()` is Some).
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) == 0 }
+}
+
+/// No SIGTERM off unix: the caller falls back to killing.
+#[cfg(not(unix))]
+fn terminate(_: &Child) -> bool {
+    false
 }
 
 /// Minimal HTTP/1.1 GET → (status, content-type, body).

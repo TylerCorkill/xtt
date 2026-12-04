@@ -1,4 +1,4 @@
-//! P0: acked data survives SIGKILL + restart; seq never goes backwards; presence is not persisted.
+//! P0: acked data survives SIGKILL (crash) and SIGTERM (graceful) restarts; seq never goes backwards; presence is not persisted.
 use std::time::Duration;
 use xtt_doc::*;
 use xtt_integration_tests::*;
@@ -18,7 +18,7 @@ async fn server_restart_preserves_board() {
     let before = export(server.addr, &board).await;
     let seq_before = a.seq;
     let off = a.disconnect();
-    server.restart().await; // SIGKILL — no graceful flush
+    server.crash_restart().await; // SIGKILL — no graceful flush
     let after = export(server.addr, &board).await;
     if let Some(d) = diff(&before, &after) {
         panic!("board changed across restart: {d}");
@@ -30,6 +30,35 @@ async fn server_restart_preserves_board() {
     a.wait_acked().await;
     assert!(a.seq > seq_before, "new batch after restart reused an old seq");
     assert_converged(&server, &board, &[a]).await;
+}
+
+#[tokio::test]
+async fn sigterm_flushes_acked_data_and_exits_zero() {
+    let mut server = TestServer::start().await;
+    let board = unique_board("sigterm");
+    let mut rng = Rng::from_env();
+    let mut a = Client::join(&server, &board, 1).await;
+    for _ in 0..40 {
+        let ops = random_batch(&mut a, &mut rng);
+        a.send_ops(ops);
+    }
+    a.wait_acked().await;
+    let before = export(server.addr, &board).await;
+    let seq_before = a.seq;
+    // `a` stays connected: an open WebSocket must not hold the shutdown up.
+    let t = std::time::Instant::now();
+    let status = server.stop().await.expect("server was running");
+    assert_eq!(status.code(), Some(0), "SIGTERM exit status {status}\n{}", server.log());
+    assert!(t.elapsed() < Duration::from_secs(5), "graceful shutdown took {:?}", t.elapsed());
+    a.pump_for(Duration::from_secs(1)).await;
+    assert!(a.closed, "WebSocket still open after the server exited");
+    server.restart().await;
+    let after = export(server.addr, &board).await;
+    if let Some(d) = diff(&before, &after) {
+        panic!("board changed across a graceful restart: {d}");
+    }
+    let b = Client::join(&server, &board, 2).await;
+    assert_eq!(b.seq, seq_before, "seq changed across a graceful restart");
 }
 
 #[tokio::test]
@@ -46,7 +75,7 @@ async fn rounded_rectangle_syncs_and_survives_restart_and_snapshot() {
     assert_eq!(b.doc.get(id).unwrap().kind, ElementKind::RoundedRectangle);
     let off = a.disconnect();
     drop(b);
-    server.restart().await;
+    server.crash_restart().await;
     let a = off.reconnect().await;
     assert_eq!(a.doc.get(id).map(|e| e.kind), Some(ElementKind::RoundedRectangle));
     let fresh = Client::join(&server, &board, 3).await;
@@ -83,7 +112,7 @@ async fn arrowheads_sync_and_survive_restart_and_snapshot() {
     .await;
     let off = a.disconnect();
     drop(b);
-    server.restart().await;
+    server.crash_restart().await;
     let a = off.reconnect().await;
     assert_eq!(a.doc.get(double).map(|e| e.arrowheads), Some(Arrowheads::START));
     let fresh = Client::join(&server, &board, 3).await;
@@ -117,7 +146,7 @@ async fn many_batches_survive_restart_past_snapshot_threshold() {
     }
     let off_b = b.disconnect();
     drop(a);
-    server.restart().await;
+    server.crash_restart().await;
     let after = export(server.addr, &board).await;
     if let Some(d) = diff(&before, &after) {
         panic!("board changed across restart (snapshot+truncate path): {d}");
@@ -164,7 +193,7 @@ async fn presence_is_relayed_but_not_persisted() {
     let d = Client::join(&server, &board, 4).await;
     assert!(!d.welcome_peers.iter().any(|p| p.client_id == 1), "departed peer still listed");
     drop((b, c, d));
-    server.restart().await;
+    server.crash_restart().await;
     let e = Client::join(&server, &board, 5).await;
     assert!(e.welcome_peers.is_empty(), "presence/peers survived restart: {:?}", e.welcome_peers);
     assert!(export(server.addr, &board).await.is_empty());
