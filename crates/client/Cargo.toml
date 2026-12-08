@@ -29,7 +29,7 @@ web-sys = { version = "0.3.107", features = [
 # --- store/net (Eng 2) ---
 rstar = "0.14"
 # --- render (Eng 3) ---
-wgpu = { version = "30.0.2", features = ["webgl"] }
+wgpu = { version = "31.0.1", features = ["webgl"] }
 glyphon = "0.12"
 lyon = "1.0.19"
 bytemuck = { version = "1.25", features = ["derive"] }
