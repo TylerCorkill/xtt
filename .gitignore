@@ -4,7 +4,8 @@
 node_modules/
 /tests/e2e/test-results/
 /tests/e2e/playwright-report/
-.claude/
+.claude/*
+!.claude/skills/
 .idea/
 # Built by `make web` (frontend/ → astro build); the server serves it (XTT_WEB_DIR).
 /web/
