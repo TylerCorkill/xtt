@@ -2,6 +2,7 @@
 
 Real-time collaborative whiteboard (Excalidraw/tldraw scope). Rust everywhere:
 native server, wasm32 client rendering with WebGPU (via `wgpu`, WebGL2 fallback).
+Decisions and their reasons are recorded as ADRs in [`arch/`](arch/README.md).
 
 ```
  Browser (wasm32)                                     Server (tokio)
