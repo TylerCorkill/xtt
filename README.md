@@ -31,4 +31,4 @@ make e2e            # Playwright, two browser contexts per board (WebGPU + WebGL
 - `docs/TEST_PLAN.md` — QA plan; `docs/notes/bugs.md` — bug tracker; `docs/notes/*` — team notes
 
 ## License
-xtt is licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE).
+xtt is licensed under the GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later). See [LICENSE](LICENSE).

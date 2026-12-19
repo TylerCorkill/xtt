@@ -1,7 +1,7 @@
 {
   "name": "xtt-e2e",
   "private": true,
-  "license": "AGPL-3.0-only",
+  "license": "AGPL-3.0-or-later",
   "description": "QA-owned browser e2e for xtt (Playwright). Run via `make e2e` from repo root.",
   "scripts": {
     "test": "playwright test",

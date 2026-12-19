@@ -6,7 +6,7 @@ members = ["crates/protocol", "crates/doc", "crates/server", "crates/client", "t
 edition = "2024"
 rust-version = "1.100"
 version = "0.1.0"
-license = "AGPL-3.0-only"
+license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
 serde = { version = "1.0.229", features = ["derive", "rc"] }
