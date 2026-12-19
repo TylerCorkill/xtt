@@ -3,6 +3,7 @@ name = "xtt-doc"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
+license.workspace = true
 
 [features]
 # Exposes `xtt_doc::testing` (proptest strategies) for other crates' tests.

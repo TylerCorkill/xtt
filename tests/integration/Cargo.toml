@@ -4,6 +4,7 @@ description = "QA-owned black-box tests: spawn the real xtt-server binary and ta
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]
