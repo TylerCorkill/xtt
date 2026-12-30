@@ -12,6 +12,10 @@ updates:
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
+    ignore:
+      # glyphon 0.12 needs wgpu 30; drop this once a glyphon release supports a newer one.
+      - dependency-name: wgpu
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directories: [/frontend, /tests/e2e]
@@ -25,6 +29,10 @@ updates:
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
+    ignore:
+      # @astrojs/check only accepts TypeScript 5 or 6; drop this once it supports 7.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker
     directory: /
