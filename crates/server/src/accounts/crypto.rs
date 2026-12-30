@@ -36,7 +36,7 @@ impl Sealer {
         let ct = self
             .0
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 Payload {
                     msg: plaintext,
                     aad,
@@ -59,8 +59,9 @@ impl Sealer {
             return None;
         }
         let (nonce, ct) = raw.split_at(NONCE_LEN);
+        let nonce = Nonce::try_from(nonce).ok()?;
         self.0
-            .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad })
+            .decrypt(&nonce, Payload { msg: ct, aad })
             .ok()
     }
 }
