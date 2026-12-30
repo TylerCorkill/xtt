@@ -16,6 +16,7 @@ pub mod commands;
 pub mod draw;
 pub mod edit;
 pub mod geom;
+pub mod router;
 pub mod select;
 #[cfg(test)]
 mod tests;
