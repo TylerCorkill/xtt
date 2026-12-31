@@ -3,6 +3,16 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import AccountChip from '../components/AccountChip.astro';
 import DialogHead from '../components/DialogHead.astro';
 import Icon from '../components/Icon.astro';
+
+// The arrowhead pickers: each end's `data-style` suffix, its name and the head it starts with.
+const headEnds = [['start', 'Start', 'none'], ['end', 'End', 'arrow']] as const;
+// The choices, in the order of `ui/format.rs`.
+const heads = [
+  ['none', 'No head'], ['arrow', 'Arrow'], ['filled-triangle', 'Filled triangle'], ['open-triangle', 'Open triangle'],
+  ['filled-diamond', 'Filled diamond'], ['open-diamond', 'Open diamond'], ['circle', 'Circle'], ['bar', 'Bar'],
+  ['exactly-one', 'Exactly one'], ['zero-or-one', 'Zero or one'], ['one-or-many', 'One or many'],
+  ['zero-or-many', 'Zero or many'],
+];
 ---
 <BaseLayout title="xtt — whiteboard" noindex={false} viewport="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" body={{ 'data-boot': 'loading', 'data-tool': 'select' }}>
 <Fragment slot="head">
@@ -177,11 +187,19 @@ import Icon from '../components/Icon.astro';
       <div class="style-group" data-group="arrowheads" role="group" aria-labelledby="lbl-arrowheads">
         <h3 class="style-label" id="lbl-arrowheads">Arrowheads</h3>
         <div class="segmented">
-          <button type="button" class="seg" data-style="arrowheads" data-value="none" aria-pressed="false" aria-label="No arrowheads" title="None"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/></svg></button>
-          <button type="button" class="seg" data-style="arrowheads" data-value="start" aria-pressed="false" aria-label="Start arrowhead" title="Start"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="M9 7l-5 5 5 5"/></svg></button>
-          <button type="button" class="seg" data-style="arrowheads" data-value="end" aria-pressed="true" aria-label="End arrowhead" title="End"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="M15 7l5 5-5 5"/></svg></button>
-          <button type="button" class="seg" data-style="arrowheads" data-value="both" aria-pressed="false" aria-label="Both arrowheads" title="Both"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="M9 7l-5 5 5 5"/><path d="M15 7l5 5-5 5"/></svg></button>
+          {headEnds.map(([end, label, initial]) => (
+            <button type="button" class="seg seg--head" data-head-end={end} data-value={initial} popovertarget={`head-menu-${end}`} aria-haspopup="true" aria-expanded="false" aria-label={`${label} head`} title={`${label} head`}>
+              <span aria-hidden="true">{label}</span><Icon name={`head-${initial}`} class={`head-icon head-icon--${end}`} />
+            </button>
+          ))}
         </div>
+        {headEnds.map(([end, label, initial]) => (
+          <div class="head-menu island" id={`head-menu-${end}`} popover="auto" role="group" aria-label={`${label} head`}>
+            {heads.map(([value, name]) => (
+              <button type="button" class="seg" data-style={`head-${end}`} data-value={value} aria-pressed={value === initial ? 'true' : 'false'} aria-label={name} title={name}><Icon name={`head-${value}`} class={`head-icon head-icon--${end}`} /></button>
+            ))}
+          </div>
+        ))}
       </div>
 
       <div class="style-group" data-group="path" role="group" aria-label="Path" hidden>

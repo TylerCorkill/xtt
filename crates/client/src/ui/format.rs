@@ -4,7 +4,7 @@ use crate::net::{ConnState, Denied};
 use crate::tools::Tool;
 use std::fmt::Write as _;
 use xtt_doc::shapes::ShapeDef;
-use xtt_doc::{Arrowheads, Color, Element, ElementKind, Field, Routing, StrokeStyle};
+use xtt_doc::{Arrowhead, Color, Element, ElementKind, Field, Routing, StrokeStyle};
 
 /// `#rrggbbaa` / `#rrggbb` → Color.
 pub fn parse_hex_color(s: &str) -> Option<Color> {
@@ -132,25 +132,49 @@ pub fn style_field(style: &str, value: &str) -> Option<Field> {
             "elbow" => Routing::Elbow,
             _ => return None,
         }),
-        "arrowheads" => Field::Arrowheads(match value {
-            "none" => Arrowheads::NONE,
-            "start" => Arrowheads::START,
-            "end" => Arrowheads::END,
-            "both" => Arrowheads::BOTH,
-            _ => return None,
-        }),
         _ => return None,
     })
 }
 
-/// `data-value` of the arrowheads segment showing `a`.
-pub fn arrowheads_value(a: Arrowheads) -> &'static str {
-    match a {
-        Arrowheads::NONE => "none",
-        Arrowheads::START => "start",
-        Arrowheads::BOTH => "both",
-        _ => "end",
-    }
+/// `data-value` and name of each arrowhead, in the order the style panel offers them.
+const HEADS: [(Arrowhead, &str, &str); 12] = [
+    (Arrowhead::None, "none", "No head"),
+    (Arrowhead::Arrow, "arrow", "Arrow"),
+    (Arrowhead::FilledTriangle, "filled-triangle", "Filled triangle"),
+    (Arrowhead::OpenTriangle, "open-triangle", "Open triangle"),
+    (Arrowhead::FilledDiamond, "filled-diamond", "Filled diamond"),
+    (Arrowhead::OpenDiamond, "open-diamond", "Open diamond"),
+    (Arrowhead::Circle, "circle", "Circle"),
+    (Arrowhead::Bar, "bar", "Bar"),
+    (Arrowhead::ExactlyOne, "exactly-one", "Exactly one"),
+    (Arrowhead::ZeroOrOne, "zero-or-one", "Zero or one"),
+    (Arrowhead::OneOrMany, "one-or-many", "One or many"),
+    (Arrowhead::ZeroOrMany, "zero-or-many", "Zero or many"),
+];
+
+/// Which end of an arrow a `data-style` of `head-start` or `head-end` sets (true: the start,
+/// the first point), and the head its `data-value` names.
+pub fn head_choice(style: &str, value: &str) -> Option<(bool, Arrowhead)> {
+    let start = match style {
+        "head-start" => true,
+        "head-end" => false,
+        _ => return None,
+    };
+    HEADS.iter().find(|h| h.1 == value).map(|h| (start, h.0))
+}
+
+fn head_entry(head: Arrowhead) -> &'static (Arrowhead, &'static str, &'static str) {
+    HEADS.iter().find(|h| h.0 == head).unwrap_or(&HEADS[0])
+}
+
+/// `data-value` of the choice showing `head`.
+pub fn head_value(head: Arrowhead) -> &'static str {
+    head_entry(head).1
+}
+
+/// The name of `head` on screen.
+pub fn head_name(head: Arrowhead) -> &'static str {
+    head_entry(head).2
 }
 
 /// `data-value` of the arrow type segment showing `r`.
@@ -302,13 +326,18 @@ mod tests {
     }
 
     #[test]
-    fn arrowheads_style() {
-        for (v, a) in [("none", Arrowheads::NONE), ("start", Arrowheads::START), ("end", Arrowheads::END), ("both", Arrowheads::BOTH)] {
-            assert_eq!(style_field("arrowheads", v), Some(Field::Arrowheads(a)));
-            assert_eq!(arrowheads_value(a), v);
+    fn arrowhead_choices() {
+        for head in Arrowhead::ALL {
+            let v = head_value(head);
+            assert_eq!(head_choice("head-start", v), Some((true, head)));
+            assert_eq!(head_choice("head-end", v), Some((false, head)));
+            assert!(!head_name(head).is_empty());
         }
-        assert_eq!(style_field("arrowheads", "left"), None);
-        // Only for selected arrows: not for the tool alone, nor for other kinds.
+        assert_eq!(HEADS.map(|h| h.0), Arrowhead::ALL, "offered in the ticket's order");
+        assert_eq!((head_value(Arrowhead::ZeroOrOne), head_name(Arrowhead::None)), ("zero-or-one", "No head"));
+        assert_eq!(head_choice("head-end", "left"), None);
+        assert_eq!(head_choice("width", "none"), None);
+        assert_eq!(style_field("head-end", "none"), None, "an end is not a whole field");
         assert!(style_groups(&[ElementKind::Arrow], true, false).contains(&"arrowheads"));
         assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true, false).contains(&"arrowheads"));
         assert!(!style_groups(&[ElementKind::Arrow], false, false).contains(&"arrowheads"));

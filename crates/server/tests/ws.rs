@@ -333,23 +333,26 @@ async fn acked_ops_survive_a_crash() {
 async fn version_mismatch_is_rejected() {
     let (_d, db) = temp_db();
     let srv = TestServer::start(&db).await;
-    let mut c = srv.connect("b").await;
-    c.send(&ClientMsg::Hello {
-        version: PROTOCOL_VERSION + 1,
-        board_id: "b".into(),
-        client_id: 1,
-        name: "x".into(),
-        last_seq: None,
-    })
-    .await;
-    match c.recv().await {
-        ServerMsg::Error {
-            code: ErrorCode::VersionMismatch,
-            ..
-        } => {}
-        m => panic!("expected VersionMismatch, got {m:?}"),
+    // A tab left open from before the last protocol change, and one from after the next.
+    for version in [PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1] {
+        let mut c = srv.connect("b").await;
+        c.send(&ClientMsg::Hello {
+            version,
+            board_id: "b".into(),
+            client_id: 1,
+            name: "x".into(),
+            last_seq: None,
+        })
+        .await;
+        match c.recv().await {
+            ServerMsg::Error {
+                code: ErrorCode::VersionMismatch,
+                ..
+            } => {}
+            m => panic!("expected VersionMismatch, got {m:?}"),
+        }
+        assert_eq!(c.expect_close().await, Some(4001));
     }
-    assert_eq!(c.expect_close().await, Some(4001));
     srv.stop().await;
 }
 

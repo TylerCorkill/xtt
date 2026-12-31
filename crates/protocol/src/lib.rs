@@ -17,6 +17,8 @@
 //!    `Element` stamps pack 14 fields. Older clients are refused and reload.
 //!  * 5 — `Field::{Routing, Waypoints, Anchors, Shape}` and `ElementKind::Shape`: `Element`
 //!    stamps pack 18 fields. Older clients are refused and reload.
+//!  * 6 — ten more [`xtt_doc::Arrowhead`] variants (UML and database heads). Snapshots are
+//!    unchanged, but an older client can't decode the new heads: it is refused and reloads.
 //!
 //! OWNER: Eng 2. Changes here must be announced to Eng 1 (server) and QA.
 
@@ -25,7 +27,7 @@ use serde::{Deserialize, Serialize};
 pub mod frame;
 pub use xtt_doc::{ClientId, Element, ElementId, Op};
 
-pub const PROTOCOL_VERSION: u16 = 5;
+pub const PROTOCOL_VERSION: u16 = 6;
 /// Server rejects client frames larger than this.
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 /// Client accepts server frames up to this size (a `Welcome` snapshot of a big board

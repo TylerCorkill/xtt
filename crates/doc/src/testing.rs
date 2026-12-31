@@ -80,7 +80,7 @@ pub fn arb_anchor() -> impl Strategy<Value = Point> {
 }
 
 pub fn arb_arrowhead() -> impl Strategy<Value = Arrowhead> {
-    prop_oneof![Just(Arrowhead::None), Just(Arrowhead::Arrow)]
+    proptest::sample::select(Arrowhead::ALL.to_vec())
 }
 
 pub fn arb_stamp() -> impl Strategy<Value = Stamp> {

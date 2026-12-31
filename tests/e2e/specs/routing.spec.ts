@@ -171,8 +171,8 @@ test.describe('arrow type', () => {
       for (const [width, height] of [[1280, 800], [700, 900], [375, 812]]) {
         await page.setViewportSize({ width, height });
         const buttons = page.locator('#style-panel .segmented .seg:visible');
-        // Width, dash, arrow type, arrowheads, font, layers and actions.
-        await expect(buttons).toHaveCount(3 + 3 + 2 + 4 + 4 + 4 + 2);
+        // Width, dash, arrow type, arrowhead ends, font, layers and actions.
+        await expect(buttons).toHaveCount(3 + 3 + 2 + 2 + 4 + 4 + 2);
         for (const b of await buttons.all()) {
           const box = (await b.boundingBox())!;
           const name = `${await b.getAttribute('aria-label')} at ${width}px`;
