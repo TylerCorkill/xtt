@@ -147,6 +147,11 @@ impl Tools {
                 start: e.bindings.start.and_then(|s| ids.get(&s).copied()),
                 end: e.bindings.end.and_then(|s| ids.get(&s).copied()),
             };
+            // A pin goes with its binding.
+            let anchors = Anchors {
+                start: e.anchors.start.filter(|_| e.bindings.start.is_none() || bindings.start.is_some()),
+                end: e.anchors.end.filter(|_| e.bindings.end.is_none() || bindings.end.is_some()),
+            };
             let t = Transform { x: e.transform.x + offset.x, y: e.transform.y + offset.y, ..e.transform };
             // Bends are board positions, so they move too. Ones the server would refuse are
             // dropped, and the arrow still pastes.
@@ -170,7 +175,7 @@ impl Tools {
                 Field::Arrowheads(e.arrowheads),
                 Field::Routing(e.routing),
                 bends,
-                Field::Anchors(e.anchors),
+                Field::Anchors(anchors),
                 Field::Shape(e.shape),
             ];
             self.editor.create(ctx.store, id, e.kind, fields);

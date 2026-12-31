@@ -43,6 +43,37 @@ pub fn anchor_at(kind: ElementKind, t: &Transform, p: Point, zoom: f32) -> Optio
     Some(pt((q.x / t.w + 0.5).clamp(0.0, 1.0), (q.y / t.h + 0.5).clamp(0.0, 1.0)))
 }
 
+/// `anchor` as it is routed: a rounded rectangle's corner radius follows its shorter side and
+/// is capped, so after a resize a saved spot can be off the outline. It goes back onto it along
+/// the line from the centre; the saved value stays as it is.
+pub fn settle(kind: ElementKind, t: &Transform, anchor: Point) -> Point {
+    let t = normalized(*t);
+    if kind != ElementKind::RoundedRectangle || t.w < ON || t.h < ON {
+        return anchor;
+    }
+    let (a, b) = (t.w / 2.0, t.h / 2.0);
+    let q = pt((anchor.x - 0.5) * t.w, (anchor.y - 0.5) * t.h);
+    let (x, y) = (q.x.abs(), q.y.abs());
+    if x < ON && y < ON {
+        return anchor;
+    }
+    let r = round_rect_radius(t.w, t.h).min(a).min(b);
+    // How far along the line from the centre through `q` the outline is.
+    let s = if x > ON && y * a / x <= b - r {
+        a / x
+    } else if y > ON && x * b / y <= a - r {
+        b / y
+    } else {
+        let (i, j) = (a - r, b - r);
+        let (len, dot) = (x * x + y * y, x * i + y * j);
+        (dot + (dot * dot - len * (i * i + j * j - r * r)).max(0.0).sqrt()) / len
+    };
+    if ((s - 1.0) * x.hypot(y)).abs() < ON {
+        return anchor;
+    }
+    pt(0.5 + q.x * s / t.w, 0.5 + q.y * s / t.h)
+}
+
 /// Where the pin `anchor` is on the board.
 pub fn point(t: &Transform, anchor: Point) -> Point {
     let t = normalized(*t);
@@ -97,6 +128,6 @@ pub fn direction(kind: ElementKind, t: &Transform, anchor: Point) -> Point {
 
 /// The router's end for an arrow attached to `shape`, pinned or not.
 pub fn end_of(shape: &Element, anchor: Option<Point>) -> End {
-    let pin = anchor.filter(|_| pinnable(shape.kind));
+    let pin = anchor.filter(|_| pinnable(shape.kind)).map(|a| settle(shape.kind, &shape.transform, a));
     End::Shape { kind: shape.kind, transform: shape.transform, pin }
 }

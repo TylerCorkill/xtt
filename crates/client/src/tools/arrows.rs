@@ -108,7 +108,8 @@ pub fn clear_route(
 /// The pins of `arrow`'s ends that count: those on a live shape that takes one.
 pub(crate) fn pins_of(store: &Store, arrow: &Element) -> [Option<Point>; 2] {
     let at = |id: Option<ElementId>, anchor: Option<Point>| {
-        anchor.filter(|_| live(store, id).is_some_and(|s| pins::pinnable(s.kind)))
+        let shape = live(store, id).filter(|s| pins::pinnable(s.kind))?;
+        anchor.map(|a| pins::settle(shape.kind, &shape.transform, a))
     };
     [at(arrow.bindings.start, arrow.anchors.start), at(arrow.bindings.end, arrow.anchors.end)]
 }
@@ -308,8 +309,32 @@ pub(crate) fn place_bends(
     let bindings = Bindings { start: keep(origin.bindings.start), end: keep(origin.bindings.end) };
     attach(&mut tools.editor, ctx.store, origin.id, bindings, origin.anchors);
     tools.editor.carry(origin.id);
-    let (t, points) = path_from_abs(path, 0.0);
+    // A pinned end goes to its pin, which scaling or turning the path needn't have done.
+    let mut kept = origin.clone();
+    kept.bindings = bindings;
+    let pins = pins_of(ctx.store, &kept);
+    let shapes = [bindings.start, bindings.end].map(|id| live(ctx.store, id).map(|s| (s.kind, s.transform)));
+    let (mut path, mut bends) = (path.to_vec(), bends);
+    for i in 0..2 {
+        let (Some(anchor), Some(shape)) = (pins[i], shapes[i]) else { continue };
+        let tip = path[if i == 0 { 0 } else { path.len() - 1 }];
+        if !bends.is_empty() && !bends::near(tip, pins::point(&shape.1, anchor)) {
+            (path, bends) = bends::reend(&path, &bends, i, tip, Some(shape), shapes[1 - i], pins);
+        }
+    }
+    let (t, points) = path_from_abs(&path, 0.0);
     write_path(&mut tools.editor, ctx.store, origin.id, t, points, bends);
+}
+
+/// A straight arrow that is being resized or rotated keeps an end on its shape only if the
+/// shape is in `selected` too; otherwise the end is detached and its pin cleared, as dragging
+/// does.
+pub(crate) fn keep_selected(tools: &mut Tools, ctx: &mut Ctx, origin: &Element, selected: &HashSet<ElementId>) {
+    let keep = |id: Option<ElementId>| id.filter(|id| selected.contains(id));
+    let bindings = Bindings { start: keep(origin.bindings.start), end: keep(origin.bindings.end) };
+    if bindings != origin.bindings {
+        attach(&mut tools.editor, ctx.store, origin.id, bindings, origin.anchors);
+    }
 }
 
 /// Merge the corners a resize or rotation has left on top of each other or in a straight line.
@@ -475,7 +500,12 @@ pub fn update_bound_arrows(tools: &mut Tools, ctx: &mut Ctx, moved: &[ElementId]
     let limit = tools.obstacle_limit();
     let mut ids: HashSet<ElementId> = HashSet::new();
     for id in moved {
-        ids.extend(ctx.store.arrows_bound_to(*id));
+        // Deleting a shape leaves a straight arrow's points alone: only an elbow arrow is
+        // routed again from where its end was.
+        let gone = ctx.store.doc.get_live(*id).is_none();
+        ids.extend(
+            ctx.store.arrows_bound_to(*id).filter(|a| !gone || ctx.store.doc.get_live(*a).is_some_and(is_elbow)),
+        );
     }
     for &(id, keep) in restored {
         if keep {

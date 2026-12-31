@@ -344,6 +344,7 @@ pub(crate) fn resize_elements(
     from_center: bool,
 ) {
     let map = resize_map(frame, handle, p, keep_aspect, from_center);
+    detach_straight(tools, ctx, origins);
     for e in origins.iter().filter(|e| !arrows::is_elbow(e)) {
         let (t, pts) = resized(e, frame, &map);
         tools.editor.set(ctx.store, e.id, Field::Transform(t));
@@ -422,7 +423,19 @@ pub fn resized(e: &Element, frame: &Frame, map: &ScaleMap) -> (Transform, Option
     }
 }
 
+fn detach_straight(tools: &mut Tools, ctx: &mut Ctx, origins: &[Element]) {
+    let straight = |e: &&Element| e.kind == ElementKind::Arrow && !arrows::is_elbow(e);
+    if !origins.iter().any(|e| straight(&e)) {
+        return;
+    }
+    let selected = origins.iter().map(|e| e.id).collect();
+    for e in origins.iter().filter(straight) {
+        arrows::keep_selected(tools, ctx, e, &selected);
+    }
+}
+
 pub(crate) fn rotate_elements(tools: &mut Tools, ctx: &mut Ctx, frame: &Frame, origins: &[Element], delta: f32) {
+    detach_straight(tools, ctx, origins);
     for e in origins.iter().filter(|e| !arrows::is_elbow(e)) {
         let t = e.transform;
         let c = rotate_about(center(&t), frame.c, delta);

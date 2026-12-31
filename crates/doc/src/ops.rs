@@ -163,6 +163,13 @@ pub fn duplicate(
                     Field::Waypoints(bends.into_iter().map(|p| Point { x: p.x + offset.x, y: p.y + offset.y }).collect())
                 }
                 Field::Z(_) => Field::Z(z.clone()),
+                Field::Anchors(mut a) => {
+                    // A pin goes with its binding.
+                    let copied = |s: Option<ElementId>| s.is_none_or(|s| map.contains_key(&s));
+                    a.start = a.start.filter(|_| copied(e.bindings.start));
+                    a.end = a.end.filter(|_| copied(e.bindings.end));
+                    Field::Anchors(a)
+                }
                 Field::Bindings(mut b) => {
                     b.start = b.start.and_then(|s| map.get(&s).copied());
                     b.end = b.end.and_then(|s| map.get(&s).copied());
