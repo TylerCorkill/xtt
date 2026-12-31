@@ -72,6 +72,10 @@ An entry can also say, all without any stored field:
   shape, a quarter turn from it at any angle ([ADR 0040](arch/0040-turned-titles-as-glyph-outlines.md)).
   `shape_text::turned_title` is its frame, which the renderer (glyph outlines, `render/turned.rs`)
   and thumbnails read; it is edited in an upright box centred on the band.
+* `line_areas`: in place of one label, each typed line has its own area, one line, cut off at
+  its edge: stacked areas (a text input's label and placeholder) or equal columns of a row with
+  dividers down the shape (a data grid). `shape_text::line_boxes` and `column_dividers` place
+  them for the renderer and thumbnails, and the editor takes them as raw lines.
 
 Settings for entries that don't follow the general rules:
 * **Points only** (`pins_only`, such as the logic gates): arrows attach only at `pins`. An end

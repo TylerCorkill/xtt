@@ -15,6 +15,7 @@
 
 use crate::tools::pins;
 use super::paths::{self, Mesh, PathCache};
+use super::lines;
 use super::sections;
 use super::turned::{self, Outline};
 use super::style::*;
@@ -26,6 +27,7 @@ use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
 use std::borrow::Cow;
 use std::rc::Rc;
+use xtt_doc::shape_text::line_boxes;
 use xtt_doc::geom::{LabelAlign, arrow_label, label_box, one_line, outside_label_area, round_rect_radius};
 use xtt_doc::shapes::{self, Band, Label};
 use xtt_doc::{Color, Element, ElementId, ElementKind, StrokeStyle};
@@ -277,6 +279,12 @@ pub fn label_rect(el: &Element) -> Option<Rect> {
     }
     if el.kind == ElementKind::Arrow && el.text.trim().is_empty() {
         return None;
+    }
+    if shapes::of(el).is_some_and(|d| d.line_areas.is_some()) {
+        return line_boxes(el)
+            .into_iter()
+            .map(|b| Rect { x: b.origin.x, y: b.origin.y, w: b.size.x, h: b.size.y })
+            .reduce(rect_union);
     }
     // A turned title is a mesh inside its shape.
     if turned::is_turned(el) {
@@ -639,6 +647,8 @@ pub fn build_content(
                     sections::dividers(&mut out.mesh, e, theme, paths::tol_of_bucket(tol_bucket));
                     turned::title(&mut out.mesh, e, v, tol_bucket, theme, cache, text);
                 }
+                // A grid's columns stay while its text is edited.
+                lines::dividers(&mut out.mesh, e, theme, paths::tol_of_bucket(tol_bucket));
             }
         }
         for &i in members {
@@ -651,6 +661,8 @@ pub fn build_content(
             {
                 if shapes::has_sections(e) {
                     sections::texts(e, v, theme, text, &mut out.texts, &mut out.mesh);
+                } else if shapes::of(e).is_some_and(|d| d.line_areas.is_some()) {
+                    lines::texts(e, v, theme, text, &mut out.texts);
                 } else if let Some(t) = text_item(e, v, theme) {
                     let drawn = drawn_text(e, &t);
                     text.shape(&t, &drawn);

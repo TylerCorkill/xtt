@@ -13,12 +13,16 @@ mod fixed;
 mod flowchart;
 mod geometry;
 mod hardware;
+mod process;
 mod search;
 mod uml;
+mod wireframe;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod process_tests;
 
 pub use geometry::{Attachment, Geometry, MIN_TOLERANCE, Path, Rect};
 pub use search::search;
@@ -32,7 +36,7 @@ pub const LABEL_BELOW_WIDTH: f32 = 160.0;
 /// Every pack, in the order menus and search list them. When a pack is added, it keeps the
 /// mock's order: flowchart, UML, databases, systems and cloud, networks and security,
 /// hardware, theory, process and wireframe.
-pub const PACKS: &[Pack] = &[flowchart::PACK, uml::PACK, hardware::PACK];
+pub const PACKS: &[Pack] = &[flowchart::PACK, uml::PACK, hardware::PACK, process::PACK];
 
 /// A group of shapes.
 #[derive(Debug)]
@@ -109,6 +113,28 @@ impl Sections {
     pub const LEFT: Sections = Sections { first: LabelAlign::Start, rest: LabelAlign::Start };
 }
 
+/// A shape whose text is one typed line to an area, each cut off at its area's edge (see
+/// [`crate::shape_text::line_boxes`]). Lines never wrap and the shape never grows for them.
+/// The areas are in the entry's coordinates and stretch like the label area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineAreas {
+    /// The `n`th line in the `n`th area. Further lines are kept but not drawn.
+    Stacked(&'static [Rect]),
+    /// Each line heads a column: `row` is shared into equal parts, one a line, each with
+    /// `pad` clear at both sides, and dividers run down the shape between them.
+    Columns { row: Rect, pad: f32 },
+}
+
+/// The pins at the middle of each side of a `w` x `h` box.
+const fn sides(w: f32, h: f32) -> [Pin; 4] {
+    [
+        Pin { x: w / 2.0, y: 0.0, side: Side::Top },
+        Pin { x: w, y: h / 2.0, side: Side::Right },
+        Pin { x: w / 2.0, y: h, side: Side::Bottom },
+        Pin { x: 0.0, y: h / 2.0, side: Side::Left },
+    ]
+}
+
 /// What kind of band a shape's label area is (see [`ShapeDef::band`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Band {
@@ -130,7 +156,7 @@ pub enum Band {
 
 /// One catalogue entry. Write it as `ShapeDef { id: …, ..ShapeDef::DEFAULT }`, so a new
 /// setting doesn't touch the packs that don't use it.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ShapeDef {
     /// Such as `flow.database`. Passes [`crate::validate::shape_id`].
     pub id: &'static str,
@@ -185,6 +211,9 @@ pub struct ShapeDef {
     pub sections: Option<Sections>,
     /// The text a new element starts with.
     pub starting_text: &'static str,
+    /// Each typed line has its own area, in place of one label (the label area is then where
+    /// the text is clicked and edited).
+    pub line_areas: Option<LineAreas>,
     /// Underline every line of the label or, with `sections`, the last line of the first
     /// section.
     pub underline: bool,
@@ -220,6 +249,7 @@ impl ShapeDef {
         own_label_sizing: false,
         sections: None,
         starting_text: "",
+        line_areas: None,
         underline: false,
         frame: false,
     };

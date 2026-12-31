@@ -292,6 +292,7 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
                 out.push_str("/>");
             }
             section_dividers(out, e, fit);
+            lines::dividers(out, e, fit);
             out.push_str("</g>");
         }
         ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Shape => {
@@ -385,6 +386,10 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
     }
     if shapes::has_sections(e) {
         section_text(out, e, fit);
+        return true;
+    }
+    if shapes::of(e).is_some_and(|d| d.line_areas.is_some()) {
+        lines::texts(out, e, fit);
         return true;
     }
     if shapes::of(e).is_some_and(|d| d.label_turned) {
@@ -753,9 +758,12 @@ fn points_d(out: &mut String, pts: &[Point]) {
     }
 }
 
+mod lines;
 mod turned;
 #[cfg(test)]
 mod turned_tests;
+#[cfg(test)]
+mod process_tests;
 #[cfg(test)]
 mod option_tests;
 #[cfg(test)]
@@ -948,7 +956,9 @@ mod tests {
                 let fit = Fit::new(std::iter::once(&e)).unwrap();
                 let g = def.geometry(Rect::from(&e.transform), fit.world(0.5)).unwrap();
                 let svg = render(std::slice::from_ref(&e)).unwrap();
-                let outline = format!(r##"<path d="{}" fill="#ff0000" class="i""##, d_of(&g.outline));
+                // An outline that isn't all stroked (the end event's) is filled on its own.
+                let stroked = if g.edges.is_some() { "/>" } else { r#" class="i""# };
+                let outline = format!(r##"<path d="{}" fill="#ff0000"{stroked}"##, d_of(&g.outline));
                 // A shape made only of lines, such as Ground, has nothing to fill.
                 assert!(g.outline.is_empty() || svg.contains(&outline), "{} {w} {h}: {svg}", def.id);
                 if !g.lines.is_empty() {

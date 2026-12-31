@@ -1486,7 +1486,8 @@ impl Tools {
             color: e.stroke_color,
             text: e.text.clone(),
             align: CENTRED,
-            sections: shapes::has_sections(e),
+            // Lines with areas of their own are typed like sections: raw, one under another.
+            sections: shapes::has_sections(e) || shapes::of(e).is_some_and(|d| d.line_areas.is_some()),
             one_line: false,
         };
         // The renderer draws labels upright, so the editor isn't rotated either.

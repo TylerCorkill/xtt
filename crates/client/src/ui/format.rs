@@ -312,6 +312,9 @@ fn section_lines(def: &ShapeDef) -> String {
     for y in xtt_doc::geom::section_layout(&e).map(|l| l.dividers).unwrap_or_default() {
         let _ = write!(out, "M0 {}L{} {}", num_value(y), num_value(def.width), num_value(y));
     }
+    for (a, b) in xtt_doc::shape_text::column_dividers(&e) {
+        let _ = write!(out, "M{} {}L{} {}", num_value(a.x), num_value(a.y), num_value(b.x), num_value(b.y));
+    }
     out
 }
 

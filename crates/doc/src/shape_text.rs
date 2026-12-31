@@ -1,8 +1,9 @@
 //! Where a library shape puts text that isn't one upright block: a title turned along its
-//! band. The board, thumbnails and hit testing all read it from here.
+//! band, or each typed line in an area of its own. The board, thumbnails and hit testing all
+//! read it from here.
 
-use crate::geom::{LABEL_PADDING, rotate};
-use crate::shapes::{self, Rect};
+use crate::geom::{LABEL_PADDING, rotate, upright};
+use crate::shapes::{self, LineAreas, Rect};
 use crate::{Element, Point};
 use std::f32::consts::FRAC_PI_2;
 
@@ -42,6 +43,66 @@ pub fn turned_title(el: &Element) -> Option<TurnedTitle> {
         length,
         thickness: area.w,
     })
+}
+
+/// No grid has more columns than this, however many lines are typed.
+const MAX_COLUMNS: usize = 64;
+
+/// One typed line in its own area: the line is left-aligned, centred from top to bottom and
+/// cut off at the box, which stays upright.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineBox<'a> {
+    /// Which typed line, from 0.
+    pub line: usize,
+    pub text: &'a str,
+    pub origin: Point,
+    pub size: Point,
+}
+
+/// The lines of `el` that are drawn, for an entry with [`shapes::ShapeDef::line_areas`].
+/// Empty lines and lines past the last area are left out.
+pub fn line_boxes(el: &Element) -> Vec<LineBox<'_>> {
+    let Some(def) = shapes::of(el) else { return Vec::new() };
+    let Some(areas) = def.line_areas else { return Vec::new() };
+    let bx = Rect::from(&el.transform);
+    let columns = el.text.split('\n').take(MAX_COLUMNS).count();
+    el.text
+        .split('\n')
+        .enumerate()
+        .map_while(|(i, text)| {
+            let area = match areas {
+                LineAreas::Stacked(rects) => def.area_in(bx, *rects.get(i)?)?,
+                LineAreas::Columns { row, pad } => {
+                    let row = def.area_in(bx, row)?;
+                    let w = row.w / columns as f32;
+                    (i < columns).then_some(())?;
+                    Rect { x: row.x + w * i as f32 + pad, y: row.y, w: (w - 2.0 * pad).max(0.0), h: row.h }
+                }
+            };
+            Some((i, text, area))
+        })
+        .filter(|(_, text, a)| !text.trim().is_empty() && a.w > 0.0 && a.h > 0.0)
+        .map(|(line, text, area)| {
+            let (origin, size) = upright(el, area, Point { x: area.w, y: area.h });
+            LineBox { line, text, origin, size }
+        })
+        .collect()
+}
+
+/// The dividers between the columns of `el`, down the whole shape and turned with it.
+pub fn column_dividers(el: &Element) -> Vec<(Point, Point)> {
+    let Some(def) = shapes::of(el) else { return Vec::new() };
+    let Some(LineAreas::Columns { row, .. }) = def.line_areas else { return Vec::new() };
+    let bx = Rect::from(&el.transform);
+    let Some((row, bx)) = def.area_in(bx, row).zip(bx.normalised()) else { return Vec::new() };
+    let columns = el.text.split('\n').take(MAX_COLUMNS).count();
+    let at = |x: f32, y: f32| rotate(Point { x, y }, el.center(), el.transform.rotation);
+    (1..columns)
+        .map(|i| {
+            let x = row.x + row.w * i as f32 / columns as f32;
+            (at(x, bx.y), at(x, bx.y + bx.h))
+        })
+        .collect()
 }
 
 #[cfg(test)]
