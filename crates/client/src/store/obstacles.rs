@@ -1,7 +1,7 @@
 //! What an elbow arrow has to go around, found through the spatial index.
 //!
 //! Obstacles are shapes and sticky notes, by their upright box (rotation counted, stroke and
-//! shadow not), except a shape that surrounds one of the arrow's ends. A path crosses a box
+//! shadow not), except a frame and a shape that surrounds one of the arrow's ends. A path crosses a box
 //! only by going more than [`TOLERANCE`] inside it: touching or running along an edge doesn't
 //! count. Neither query sorts by paint order; both answer in element id order.
 
@@ -9,7 +9,7 @@ use super::{Store, rect_aabb};
 use crate::tools::geom::{element_aabb, transform_aabb};
 use crate::tools::pins;
 use crate::tools::router::End;
-use xtt_doc::{Element, ElementId, ElementKind, Point, Routing};
+use xtt_doc::{Element, ElementId, ElementKind, Point, Routing, shapes};
 use xtt_protocol::Rect;
 
 /// Slack for "inside" and "contains", so that rounding doesn't turn a shared edge into either
@@ -17,7 +17,7 @@ use xtt_protocol::Rect;
 const TOLERANCE: f64 = 0.01;
 
 /// The box of `e` if it is something arrows go around: a live shape or sticky note with
-/// finite geometry. Sizes are never negative. This is the rule before looking at any
+/// finite geometry, and not a frame. Sizes are never negative. This is the rule before looking at any
 /// particular arrow; [`obstacle_for`] adds the arrow's ends.
 pub fn obstacle_box(e: &Element) -> Option<Rect> {
     let solid = matches!(
@@ -30,7 +30,7 @@ pub fn obstacle_box(e: &Element) -> Option<Rect> {
             | ElementKind::Shape
     );
     let t = &e.transform;
-    if !solid || !e.is_live() || ![t.x, t.y, t.w, t.h, t.rotation].iter().all(|v| v.is_finite()) {
+    if !solid || shapes::is_frame(e) || !e.is_live() || ![t.x, t.y, t.w, t.h, t.rotation].iter().all(|v| v.is_finite()) {
         return None;
     }
     let r = upright(element_aabb(e));
@@ -573,6 +573,35 @@ mod tests {
                 }
                 prop_assert_eq!(s.elbow_arrows_crossing(id), want);
             }
+        }
+    }
+
+    #[test]
+    fn a_frame_is_never_in_the_way() {
+        let mut s = Store::default();
+        let library = |s: &mut Store, id: &str, extra: Vec<Field>| {
+            let mut fields = vec![Field::Transform(tf(100.0, 100.0, 200.0, 100.0)), Field::Shape(id.into())];
+            fields.extend(extra);
+            add(s, ElementKind::Shape, fields)
+        };
+        let frames = [
+            library(&mut s, "test.frame", vec![]),
+            library(&mut s, "test.frame", vec![Field::FillColor(Color([1, 2, 3, 255]))]),
+            library(&mut s, "test.frame", vec![Field::Locked(true)]),
+            library(&mut s, "test.frame", vec![Field::Transform(Transform { rotation: 0.6, ..tf(100.0, 100.0, 200.0, 100.0) })]),
+        ];
+        let solid = library(&mut s, "flow.process", vec![]);
+        let path = [pt(0.0, 150.0), pt(500.0, 150.0)];
+        let ends = free(path[0], path[1]);
+        for margin in [0.0, 16.0] {
+            let found: Vec<ElementId> =
+                s.obstacles_crossed(&path, margin, [None, None], &ends).into_iter().map(|f| f.0).collect();
+            assert_eq!(found, [solid], "{margin}");
+        }
+        let a = arrow(&mut s, Routing::Elbow, &path, Bindings::default());
+        assert_eq!(s.elbow_arrows_crossing(solid), [a]);
+        for frame in frames {
+            assert_eq!(s.elbow_arrows_crossing(frame), []);
         }
     }
 }

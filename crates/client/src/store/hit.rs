@@ -6,6 +6,7 @@ use xtt_doc::geom::{
     round_rect_radius, sd_round_box,
 };
 use xtt_doc::shapes::{self, Geometry, Path, Rect, ShapeDef};
+use xtt_doc::title::title_area;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use xtt_doc::{Arrowhead, Element, ElementKind, Point, Routing};
@@ -34,7 +35,8 @@ fn dist_to_box_outline(p: Point, x0: f32, x1: f32, y0: f32, y1: f32) -> f32 {
 /// * Library shapes: filled ones anywhere inside the outline's contours, and everyone within
 ///   reach of the outline or the extra lines (see [`hit_shape`]).
 /// * Text / Sticky: anywhere inside the box (expanded by `tolerance`).
-/// * A shape's or arrow's label: anywhere inside its [`label_box`], filled or not.
+/// * A shape's or arrow's label: anywhere inside its [`label_box`], filled or not. A frame's
+///   instead: anywhere inside its [`title_area`], empty or not.
 pub fn hit_element(e: &Element, p: Point, tolerance: f32) -> bool {
     !e.deleted && HitTest::new(e, tolerance).hit(p)
 }
@@ -60,9 +62,9 @@ pub fn hit_segment(e: &Element, a: Point, b: Point, tolerance: f32) -> bool {
 }
 
 /// Whether world point `p` lies inside a labelable shape, filled or not (double-clicking
-/// inside an empty rectangle edits its label).
+/// inside an empty rectangle edits its label). Never a frame, whose inside is empty board.
 pub fn inside_shape(e: &Element, p: Point) -> bool {
-    e.kind.has_label() && !e.deleted && HitTest::new(e, 0.0).hit_body(p, true)
+    e.kind.has_label() && !e.deleted && !shapes::is_frame(e) && HitTest::new(e, 0.0).hit_body(p, true)
 }
 
 /// One element's hit test, keeping what it builds for the next point.
@@ -89,6 +91,9 @@ impl<'a> HitTest<'a> {
     fn in_label(&self, p: Point) -> bool {
         let e = self.e;
         let label = self.label.get_or_init(|| {
+            if shapes::is_frame(e) {
+                return title_area(e);
+            }
             let shown = !e.text.is_empty() && (e.kind != ElementKind::Arrow || !e.text.trim().is_empty());
             if shown { label_box(e) } else { None }
         });

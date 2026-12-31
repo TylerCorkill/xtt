@@ -49,7 +49,7 @@ impl LiveSync {
 /// pointer is now more than `tol` outside of; a start shape never left takes neither end.
 fn drawn_bindings(store: &Store, from: &mut [(ElementId, bool)], end: Point, tol: f32) -> Bindings {
     for (id, left) in from.iter_mut() {
-        *left = *left || !store.doc.get_live(*id).is_some_and(|e| hit_element(e, end, tol));
+        *left = *left || !store.doc.get_live(*id).is_some_and(|e| arrows::attaches_at(e, end, tol));
     }
     let start = from.first().filter(|(_, left)| *left).map(|(id, _)| *id);
     let end = arrows::bind_target(store, end, tol, None).filter(|t| !from.contains(&(*t, false)));
@@ -327,7 +327,7 @@ impl Tools {
         let tol = HIT_TOLERANCE_PX / ctx.camera.zoom;
         // Clicking text, a sticky, an arrow or a shape (inside it, filled or not) edits its
         // text/label.
-        if let Some(id) = self.hit(ctx.store, p.world, tol).or_else(|| ctx.store.shape_at(p.world))
+        if let Some(id) = self.text_target(ctx.store, p.world, tol)
             && Self::is_editable_text(ctx.store, id)
         {
             self.edit_element(ctx.store, id);

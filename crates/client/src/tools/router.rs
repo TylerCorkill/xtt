@@ -242,6 +242,11 @@ pub fn route(start: End, end: End, same_shape: bool) -> Vec<Point> {
     if same_shape && matches!(start, End::Shape { .. }) {
         return if pinned(&start) || pinned(&end) { pinned_loop(&start, &end) } else { self_loop(&start) };
     }
+    if container(&start, &end).is_some() {
+        return around(start, end, &[]).unwrap_or_else(|| {
+            if pinned(&start) || pinned(&end) { pinned_overlap(&start, &end) } else { overlapped(&start, &end) }
+        });
+    }
     let shapes = [&start, &end].map(|e| matches!(e, End::Shape { .. }));
     let (gx, gy) = gaps(a, b);
     let gap = gx.max(gy);
@@ -274,17 +279,83 @@ pub fn route(start: End, end: End, same_shape: bool) -> Vec<Point> {
 /// box keeps [`MARGIN`] around it, shrunk where a neighbour or a free end is closer, and
 /// boxes that touch or overlap leave no way between them. `None` when there is no route or
 /// an end is not finite. Obstacles that are not finite are skipped. Both ends on one shape
-/// (a self-loop) is [`route`]'s job.
+/// (a self-loop) is [`route`]'s job. A frame holding the other end is not a box: it is left
+/// and entered from inside.
 pub fn route_around(start: End, end: End, obstacles: &[Rect]) -> Option<Vec<Point>> {
     count_routing();
+    around(start, end, obstacles)
+}
+
+/// Which end is a frame with the other end inside it (the larger one, of two frames).
+fn container(start: &End, end: &End) -> Option<usize> {
+    let within = |a: Edges, b: Edges| {
+        const SLACK: f32 = 0.01;
+        a.x0 >= b.x0 - SLACK && a.y0 >= b.y0 - SLACK && a.x1 <= b.x1 + SLACK && a.y1 <= b.y1 + SLACK
+    };
+    let holds = |frame: &End, other: &End| {
+        matches!(frame, End::Shape { form, .. } if form.def.is_some_and(|d| d.frame))
+            && within(upright(other), upright(frame))
+            && !within(upright(frame), upright(other))
+    };
+    if holds(start, end) {
+        Some(0)
+    } else if holds(end, start) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// The ports of a frame that holds the other end: its usual tips, left inwards. Where a box
+/// is close ahead, the run and that box's wall both stop halfway to it.
+fn inward_ports(frame: &End, boxes: &[Edges], walls: &mut [Edges]) -> Vec<Port> {
+    let mut ports = open(frame, upright(frame));
+    for port in &mut ports {
+        let dir = port.dir ^ 1;
+        let tip = port.tip;
+        // How far ahead of the tip `b` begins, if it is in the way.
+        let ahead = |b: &Edges| {
+            let (across, lo, hi) = if dir < 2 { (tip.x, b.x0, b.x1) } else { (tip.y, b.y0, b.y1) };
+            let d = match dir {
+                DOWN => b.y0 - tip.y,
+                UP => tip.y - b.y1,
+                RIGHT => b.x0 - tip.x,
+                _ => tip.x - b.x1,
+            };
+            (across > lo && across < hi && (0.0..2.0 * MARGIN).contains(&d)).then_some(d)
+        };
+        let run = boxes.iter().filter_map(ahead).fold(MARGIN, |run, d| run.min(d / 2.0));
+        let stub = match dir {
+            DOWN => pt(tip.x, tip.y + run),
+            UP => pt(tip.x, tip.y - run),
+            RIGHT => pt(tip.x + run, tip.y),
+            _ => pt(tip.x - run, tip.y),
+        };
+        for (b, w) in boxes.iter().zip(walls.iter_mut()) {
+            if ahead(b).is_some() {
+                match dir {
+                    DOWN => w.y0 = w.y0.max(stub.y),
+                    UP => w.y1 = w.y1.min(stub.y),
+                    RIGHT => w.x0 = w.x0.max(stub.x),
+                    _ => w.x1 = w.x1.min(stub.x),
+                }
+            }
+        }
+        *port = Port { tip, stub, dir };
+    }
+    ports
+}
+
+fn around(start: End, end: End, obstacles: &[Rect]) -> Option<Vec<Point>> {
     let (a, b) = (upright(&start), upright(&end));
     if !usable(a) || !usable(b) {
         return None;
     }
     // The boxes to stay out of; an end shape's own is known by its index, not its numbers.
     let mut boxes = Vec::with_capacity(obstacles.len() + 2);
-    let own = [(&start, a), (&end, b)].map(|(end, edges)| {
-        matches!(end, End::Shape { .. }).then(|| {
+    let holder = container(&start, &end);
+    let own = [(&start, a, 0), (&end, b, 1)].map(|(end, edges, i)| {
+        (matches!(end, End::Shape { .. }) && holder != Some(i)).then(|| {
             boxes.push(edges);
             boxes.len() - 1
         })
@@ -294,13 +365,18 @@ pub fn route_around(start: End, end: End, obstacles: &[Rect]) -> Option<Vec<Poin
         End::Free(p) => Some(*p),
         End::Shape { .. } => None,
     });
-    let walls = clearances(&boxes, free.into_iter().flatten());
-    let open_ports = |end: &End, own: Option<usize>| -> Vec<Port> {
+    let mut walls = clearances(&boxes, free.into_iter().flatten());
+    let inward = holder.map(|i| inward_ports([&start, &end][i], &boxes, &mut walls));
+    let open_ports = |end: &End, own: Option<usize>, i: usize| -> Vec<Port> {
         let wall = own.map_or_else(|| upright(end), |i| walls[i]);
         let clear = |p: &Port| walls.iter().enumerate().all(|(i, w)| Some(i) == own || !w.crossed_by(p.tip, p.stub));
-        open(end, wall).into_iter().filter(clear).collect()
+        let ports = match &inward {
+            Some(inward) if holder == Some(i) => inward.clone(),
+            _ => open(end, wall),
+        };
+        ports.into_iter().filter(clear).collect()
     };
-    search(&open_ports(&start, own[0]), &open_ports(&end, own[1]), &walls, halfway(a, b))
+    search(&open_ports(&start, own[0], 0), &open_ports(&end, own[1], 1), &walls, halfway(a, b))
 }
 
 /// Each box grown by its margin on every side. Two boxes closer than two margins meet halfway,

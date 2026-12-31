@@ -147,6 +147,10 @@ pub struct ShapeDef {
     /// Underline every line of the label or, with `sections`, the last line of the first
     /// section.
     pub underline: bool,
+    /// A container, such as a cloud region or a trust boundary. Elbow arrows run through it,
+    /// their ends attach to it only near its outline, and only its title area edits its
+    /// label ([`crate::title::title_area`]).
+    pub frame: bool,
 }
 
 impl ShapeDef {
@@ -170,6 +174,7 @@ impl ShapeDef {
         sections: None,
         starting_text: "",
         underline: false,
+        frame: false,
     };
 }
 
@@ -191,6 +196,11 @@ pub fn get(id: &str) -> Option<&'static ShapeDef> {
 /// and can't be rotated.
 pub fn has_sections(el: &Element) -> bool {
     of(el).is_some_and(|d| d.sections.is_some())
+}
+
+/// Whether `el` is drawn as an entry marked [`ShapeDef::frame`].
+pub fn is_frame(el: &Element) -> bool {
+    of(el).is_some_and(|d| d.frame)
 }
 
 /// The entry `el` is drawn as: `None` unless it is a `Shape` with a known id.

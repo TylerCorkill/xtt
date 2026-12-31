@@ -194,6 +194,17 @@ registration, production checklist) is `docs/AUTH.md`.
   arrows, arrows with waypoints and self-loops are never routed around anything. Undo, redo and
   Escape put saved paths back without routing, unless someone else has since moved an attached
   shape.
+* A **frame** is a library shape that holds other things, such as a cloud region or a trust
+  boundary. A pack marks one with `frame: true` on its `ShapeDef`; it is the entry's, not the
+  element's, so nothing about it is stored (a filled, locked or rotated one is still a frame).
+  Arrows pass it because `store::obstacle_box` answers `None` for it. An end attaches to it only
+  within `BIND_DISTANCE_PX` of its outline, from either side (`arrows::attaches_at`); farther
+  inside, the end is free or takes what is there. As one of an arrow's own ends it is an ordinary
+  end shape, except when the other end is inside it: the router then leaves and enters it from
+  inside, still going around the shapes in it (`router::container`). Only its title area hits
+  when unfilled and edits its label; a double-click elsewhere inside acts as on an empty board.
+  `xtt_doc::title::title_area` alone decides where that is: the drawn text, or one line's height
+  where the text would start.
 * Dragging a segment saves the path's corners in `Waypoints` (board positions, start to end; empty
   means automatic). Such a hand-placed arrow is never routed again: `tools/bends.rs` moves only the
   end whose shape changed and slides the bend next to it, working from the path and shapes as the

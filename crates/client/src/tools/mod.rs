@@ -37,6 +37,7 @@ use geom::*;
 use crate::render::text::TextLayout;
 use xtt_doc::geom::{LabelAlign, arrow_label, height_for_label, label_box};
 use xtt_doc::shapes::{self, Label};
+use xtt_doc::title::title_area;
 use xtt_doc::{Arrowhead, Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
@@ -1301,6 +1302,16 @@ impl Tools {
     /// on their outline, filled ones anywhere inside).
     pub fn hit(&self, store: &Store, p: Point, tol: f32) -> Option<ElementId> {
         store.hit_test(p, tol)
+    }
+
+    /// What a double-click or the Text tool at `p` edits: the topmost hit, or a shape it is
+    /// inside. A frame counts only in its title area; elsewhere it isn't there.
+    pub(crate) fn text_target(&self, store: &Store, p: Point, tol: f32) -> Option<ElementId> {
+        let counts = |id: &ElementId| {
+            let Some(e) = store.doc.get_live(*id).filter(|e| shapes::is_frame(e)) else { return true };
+            title_area(e).is_some_and(|(o, s)| (o.x..=o.x + s.x).contains(&p.x) && (o.y..=o.y + s.y).contains(&p.y))
+        };
+        store.hit_test_all(p, tol).into_iter().find(counts).or_else(|| store.shape_at(p))
     }
 
     /// Selection frame (oriented for a single element, axis-aligned for groups).

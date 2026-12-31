@@ -75,7 +75,11 @@ fn every_outline_is_hit_within_reach_and_missed_beyond() {
                                 assert!(hit_element(&full, w, TOL), "{} filled inside {q:?}", def.id);
                             }
                             // A detail is filled whether or not the shape is.
-                            if !g.details.iter().any(|c| point_in_polygon(q, &c.points)) {
+                            // A frame's title area is hit too.
+                            let titled = xtt_doc::title::title_area(&e).is_some_and(|(o, s)| {
+                                (o.x..=o.x + s.x).contains(&w.x) && (o.y..=o.y + s.y).contains(&w.y)
+                            });
+                            if !titled && !g.details.iter().any(|c| point_in_polygon(q, &c.points)) {
                                 assert_eq!(hit_element(&e, w, TOL), hit, "{} unfilled {q:?}", def.id);
                             }
                         }
