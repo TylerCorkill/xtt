@@ -619,6 +619,23 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
         }
     }
 
+    for [a, b] in &ov.segments {
+        // The slack is for float error at exactly the minimum length.
+        if (a.x - b.x).hypot(a.y - b.y) * zoom < SEGMENT_HANDLE_MIN_PX - 1e-3 {
+            continue;
+        }
+        let r = SEGMENT_HANDLE_PX * 0.5 / zoom;
+        out.shapes.push(ShapeInstance {
+            center: [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5],
+            half: [r, r],
+            params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
+            kind: KIND_ELLIPSE,
+            fill: pal.handle_fill.0,
+            stroke: accent.0,
+            _pad: 0,
+        });
+    }
+
     // Remote cursors: arrow glyph (path pipe) + pill (shape pipe) + name (text pipe).
     let inv = 1.0 / zoom;
     for rc in &ov.remote_cursors {
@@ -943,6 +960,24 @@ mod tests {
         let hp = handle_positions(&rotated, 1.0);
         // top-left corner rotated 90° about center (50,25) → (75,-25)
         assert!((hp[0][0] - 75.0).abs() < 1e-3 && (hp[0][1] + 25.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn segment_handles_are_constant_screen_size_and_skip_short_segments() {
+        let p = |x, y| Point { x, y };
+        let ov = Overlay { segments: vec![[p(0.0, 0.0), p(100.0, 0.0)], [p(100.0, 0.0), p(100.0, 8.0)]], ..Default::default() };
+        for (zoom, dots) in [(1.0, 1), (4.0, 2)] {
+            let cam = Camera { zoom, width: 800.0, height: 600.0, ..Default::default() };
+            let scene = Scene { camera: &cam, source: &SliceSource::new(&[]), overlay: &ov, background: Color([0; 4]) };
+            let mut f = FrameData::default();
+            build_frame(&scene, &mut PathCache::default(), &mut EstimateText, &mut f);
+            assert_eq!(f.overlay.shapes.len(), dots, "{zoom}");
+            let s = &f.overlay.shapes[0];
+            assert_eq!(s.center, [50.0, 0.0]);
+            assert_eq!(s.half, [SEGMENT_HANDLE_PX * 0.5 / zoom; 2]);
+            assert_eq!(s.kind, KIND_ELLIPSE);
+            assert_eq!(s.params[1], SELECTION_STROKE_PX / zoom);
+        }
     }
 
     #[test]

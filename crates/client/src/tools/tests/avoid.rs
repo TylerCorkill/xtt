@@ -282,7 +282,7 @@ fn an_arrow_dragged_alone_across_a_shape_keeps_its_points() {
     let (mut h, _, _, arrow) = pair();
     let c = h.add(220.0, 200.0, 60.0, 100.0);
     let points = h.el(arrow).points;
-    h.click_select(&[arrow]);
+    h.click_select(&[]);
     h.drag((200.0, 50.0), (200.0, 250.0), NONE);
     assert_eq!(h.el(arrow).points, points);
     assert!(crosses(&h.path(arrow), h.t_of(c)));

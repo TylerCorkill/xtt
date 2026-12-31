@@ -26,9 +26,11 @@ struct ClipElement {
     /// Absent from clipboards copied before arrowheads existed: an end head.
     #[serde(default)]
     arrowheads: Arrowheads,
-    /// The next three default the same way. `waypoints` are not carried yet.
+    /// The next four default the same way.
     #[serde(default)]
     routing: Routing,
+    #[serde(default)]
+    waypoints: Vec<Point>,
     #[serde(default)]
     anchors: Anchors,
     #[serde(default)]
@@ -71,6 +73,7 @@ impl Tools {
                     bindings: e.bindings,
                     arrowheads: e.arrowheads,
                     routing: e.routing,
+                    waypoints: e.waypoints.clone(),
                     anchors: e.anchors,
                     shape: e.shape.clone(),
                 })
@@ -145,6 +148,12 @@ impl Tools {
                 end: e.bindings.end.and_then(|s| ids.get(&s).copied()),
             };
             let t = Transform { x: e.transform.x + offset.x, y: e.transform.y + offset.y, ..e.transform };
+            // Bends are board positions, so they move too. Ones the server would refuse are
+            // dropped, and the arrow still pastes.
+            let bends = e.waypoints.iter().map(|p| pt(p.x + offset.x, p.y + offset.y)).collect();
+            let bends = Some(Field::Waypoints(bends))
+                .filter(|f| f.validate().is_ok())
+                .unwrap_or_else(|| Field::Waypoints(Vec::new()));
             let fields = vec![
                 Field::Transform(t),
                 Field::Points(e.points),
@@ -160,6 +169,7 @@ impl Tools {
                 Field::Bindings(bindings),
                 Field::Arrowheads(e.arrowheads),
                 Field::Routing(e.routing),
+                bends,
                 Field::Anchors(e.anchors),
                 Field::Shape(e.shape),
             ];
