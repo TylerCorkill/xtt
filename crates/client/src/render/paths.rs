@@ -604,8 +604,12 @@ fn tessellate_shape(mesh: &mut Mesh, def: &ShapeDef, el: &Element, tol: f32, the
     fill_contours(mesh, &g.outline, with_opacity(theme.color(el.fill_color), el.opacity), tol);
     let sw = el.stroke_width;
     if sw > 0.0 {
-        for path in g.stroked().iter().chain(&g.lines) {
+        for path in g.stroked() {
             stroke_contour(mesh, path, el.stroke_style, sw, stroke, tol);
+        }
+        let style = if def.dashed_lines { StrokeStyle::Dashed } else { el.stroke_style };
+        for path in &g.lines {
+            stroke_contour(mesh, path, style, sw, stroke, tol);
         }
         for path in &g.heavy {
             stroke_contour(mesh, path, el.stroke_style, 2.0 * sw, stroke, tol);
@@ -614,12 +618,14 @@ fn tessellate_shape(mesh: &mut Mesh, def: &ShapeDef, el: &Element, tol: f32, the
     fill_contours(mesh, &g.details, stroke, tol);
 }
 
-/// A shape's divider from `a` to `b`, in its outline's colour, width and line style.
-pub(crate) fn divider(mesh: &mut Mesh, el: &Element, a: Point, b: Point, theme: Theme, tol: f32) {
+/// A rule inside a shape (a divider, a column), in its outline's colour and width.
+pub(crate) fn rule(mesh: &mut Mesh, el: &Element, points: Vec<Point>, style: StrokeStyle, theme: Theme, tol: f32) {
     if el.stroke_width > 0.0 {
         let color = with_opacity(theme.color(el.stroke_color), el.opacity);
-        let path = shapes::Path { points: vec![a, b], closed: false };
-        stroke_contour(mesh, &path, el.stroke_style, el.stroke_width, color, tol);
+        // The layout is upright; on a turned shape the rule turns with the outline.
+        let turn = |p: Point| xtt_doc::geom::rotate(p, el.center(), el.transform.rotation);
+        let path = shapes::Path { points: points.into_iter().map(turn).collect(), closed: false };
+        stroke_contour(mesh, &path, style, el.stroke_width, color, tol);
     }
 }
 
@@ -693,6 +699,10 @@ pub fn geometry_key(el: &Element, theme: Theme) -> u64 {
     h.add(u32::from_le_bytes(el.stroke_color.0) as u64);
     h.add(u32::from_le_bytes(el.fill_color.0) as u64);
     h.add(el.stroke_style as u64);
+    // A lifeline's head follows its text.
+    if let Some(def) = shapes::of(el).filter(|d| d.lifeline) {
+        h.f(def.height);
+    }
     h.add(el.shape.len() as u64);
     for b in el.shape.bytes() {
         h.add(b as u64);

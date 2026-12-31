@@ -89,7 +89,8 @@ fn assert_outside_farthest_crossing(e: &Element, u: Point) {
 
 #[test]
 fn a_straight_arrow_stops_4_units_outside_every_shape() {
-    for d in shapes::all().filter(|d| !d.pins_only && !d.outline.is_empty()) {
+    // A lifeline's centre is on its line, which rays near it graze.
+    for d in shapes::all().filter(|d| !d.pins_only && !d.outline.is_empty() && !d.lifeline) {
         for rotation in TURNS {
             let e = shape_el(d.id, t(20.0, 40.0, d.width, d.height, rotation));
             for u in around() {

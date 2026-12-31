@@ -279,7 +279,7 @@ pub fn label_rect(el: &Element) -> Option<Rect> {
     let fs = el.font_size.max(0.1);
     let lines: f32 = el.text.split('\n').map(|l| (l.chars().count() as f32 * fs * 0.55 / s.x).ceil().max(1.0)).sum();
     let h = (lines * fs * LINE_HEIGHT).max(s.y);
-    let y = if top_anchored(el).is_some() { o.y } else { o.y + (s.y - h) * 0.5 };
+    let y = if top_anchored(el).is_some() || shapes::of(el).is_some_and(|d| d.label_top) { o.y } else { o.y + (s.y - h) * 0.5 };
     Some(Rect { x: o.x, y, w: s.x, h })
 }
 
@@ -496,6 +496,9 @@ fn push_arrow_text(el: &Element, version: u64, theme: Theme, text: &mut dyn Text
     }
 }
 
+/// Half the width of a box for centred text that must not wrap.
+const UNWRAPPED: f32 = 5.0e4;
+
 /// Text item for a Text/Sticky element or a shape's label. `version` is its store version
 /// (0 = unknown).
 fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
@@ -524,11 +527,17 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
             let (align, vcenter) = match top_anchored(el) {
                 Some(Label::TopLeft(_)) => (Align::Left, None),
                 Some(_) => (Align::Center, None),
+                None if def.is_some_and(|d| d.label_top) => (Align::Center, None),
                 None if def.is_some_and(|d| d.label_left) => (Align::Left, Some(s.y)),
                 None => (Align::Center, Some(s.y)),
             };
             line = band.then_some(s.x);
-            (o.x, o.y, (!band).then_some(s.x), align, vcenter, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
+            // A lifeline's text never wraps: it is centred in a box far wider than it.
+            let (x, width) = match def {
+                Some(d) if d.lifeline => (o.x + s.x / 2.0 - UNWRAPPED, 2.0 * UNWRAPPED),
+                _ => (o.x, s.x),
+            };
+            (x, o.y, (!band).then_some(width), align, vcenter, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
         }
     };
     let sig = text_sig(&el.text, version, el.font_size, wrap, align);

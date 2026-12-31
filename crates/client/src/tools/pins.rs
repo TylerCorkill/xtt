@@ -75,10 +75,12 @@ pub fn anchor_at(form: impl Into<Form>, t: &Transform, p: Point, zoom: f32) -> O
         let away = |a: &Point| dist(point(&t, *a), p);
         return dot_anchors(form, &t).into_iter().min_by(|a, b| away(a).total_cmp(&away(b)));
     }
-    let probe = form.probe(t);
     let on = bends::closest((form, t), p);
+    // Lifelines and activation bars always pin: their middle is no place to aim at.
+    let level = form.def.is_some_and(|d| d.level_pins);
+    let probe = form.probe(t);
     let limit = (PIN_INSIDE_PX / zoom).min(t.w.min(t.h) / 4.0);
-    if hit_element(&probe, p, 1e-3) && dist(p, on) > limit + 1e-3 {
+    if !level && hit_element(&probe, p, 1e-3) && dist(p, on) > limit + 1e-3 {
         return None;
     }
     let c = center(&t);
@@ -303,6 +305,10 @@ pub fn point(t: &Transform, anchor: Point) -> Point {
 
 /// The way out of a library shape at the pin, unturned: a catalogue point faces its side.
 fn library_normal(def: &ShapeDef, t: &Transform, anchor: Point) -> Option<Point> {
+    // A lifeline's line has two ways out; a tie goes right.
+    if super::lifelines::on_stem(def, t, anchor) {
+        return Some(pt(1.0, 0.0));
+    }
     let at_pin = |i: &usize| {
         let a = pin_anchor(def, t, *i);
         (a.x - anchor.x).abs() <= 1e-3 && (a.y - anchor.y).abs() <= 1e-3

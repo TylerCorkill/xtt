@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::render::frame::TextSink;
-use xtt_doc::geom::{is_divider, sections_size};
-use xtt_doc::shapes::ShapeDef;
+use xtt_doc::geom::{section_lines, sections_size};
+use xtt_doc::shapes::{LIFELINE_HEAD, ShapeDef, head_height};
 
 /// A placement that would land on another element's centre moves this far.
 const PLACE_STEP: f32 = 16.0;
@@ -55,6 +55,13 @@ impl Tools {
     /// The entry's default size; with sections, larger where its starting text needs it in
     /// the current style.
     fn placed_size(&mut self, def: &'static ShapeDef) -> (f32, f32) {
+        if def.lifeline {
+            // Its head follows the font size; the line keeps its length.
+            let mut e = Element::new(ElementId::new(), ElementKind::Shape);
+            e.shape = def.id.into();
+            (e.font_size, e.stroke_width) = (self.style.font_size, self.style.stroke_width);
+            return (def.width, def.height + head_height(&e) - LIFELINE_HEAD);
+        }
         if def.sections.is_none() {
             return (def.width, def.height);
         }
@@ -69,8 +76,9 @@ impl Tools {
     /// The box that shows all of `e`'s sections, its lines measured in the board's font.
     fn sections_need(&mut self, e: &Element) -> Point {
         let fonts = self.fonts.get_or_insert_with(Default::default);
-        let lines = e.text.split('\n').filter(|l| !is_divider(l));
-        let widest = lines.map(|l| fonts.measure(l, e.font_size)).fold(0.0, f32::max);
+        // A table's names start past its key column.
+        let lines = section_lines(e).into_iter();
+        let widest = lines.map(|(l, indent)| fonts.measure(l, e.font_size) + indent).fold(0.0, f32::max);
         sections_size(e, widest)
     }
 

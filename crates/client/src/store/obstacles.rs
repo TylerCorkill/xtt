@@ -1,7 +1,7 @@
 //! What an elbow arrow has to go around, found through the spatial index.
 //!
 //! Obstacles are shapes and sticky notes, by their upright box (rotation counted, stroke and
-//! shadow not), except a frame and a shape that surrounds one of the arrow's ends. A path crosses a box
+//! shadow not), except a frame, a shape arrows cross (a lifeline, say) and a shape that surrounds one of the arrow's ends. A path crosses a box
 //! only by going more than [`TOLERANCE`] inside it: touching or running along an edge doesn't
 //! count. Neither query sorts by paint order; both answer in element id order.
 
@@ -30,7 +30,8 @@ pub fn obstacle_box(e: &Element) -> Option<Rect> {
             | ElementKind::Shape
     );
     let t = &e.transform;
-    if !solid || shapes::is_frame(e) || !e.is_live() || ![t.x, t.y, t.w, t.h, t.rotation].iter().all(|v| v.is_finite()) {
+    let crossed = shapes::of(e).is_some_and(|d| d.crossable);
+    if !solid || crossed || shapes::is_frame(e) || !e.is_live() || ![t.x, t.y, t.w, t.h, t.rotation].iter().all(|v| v.is_finite()) {
         return None;
     }
     let r = upright(element_aabb(e));
@@ -109,7 +110,9 @@ impl Store {
             None => End::Free(arrow.local_to_world(p)),
         };
         let (b, a) = (arrow.bindings, arrow.anchors);
-        Some([end(b.start, a.start, first), end(b.end, a.end, last)])
+        let mut ends = [end(b.start, a.start, first), end(b.end, a.end, last)];
+        crate::tools::lifelines::orient(&mut ends);
+        Some(ends)
     }
 
     /// The obstacles whose box touches `area`, with their boxes. `own` and `ends` are as for

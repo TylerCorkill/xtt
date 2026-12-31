@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn nothing_for_spaces_plurals_or_nonsense() {
-        for query in ["", "   ", "databases", "zzz"] {
+        for query in ["", "   ", "cylinders", "zzz"] {
             assert!(names(query).is_empty(), "{query}");
         }
     }

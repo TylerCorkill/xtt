@@ -10,6 +10,7 @@
 //! [`route`] looks at the two ends only and always answers; [`route_around`] also goes
 //! round a list of boxes, and can find that there is no way.
 
+use super::lifelines::stem_loop;
 use super::geom::{Form, center, outline_point, pt, transform_aabb};
 use super::pins;
 use std::cmp::Reverse;
@@ -238,6 +239,9 @@ pub fn route(start: End, end: End, same_shape: bool) -> Vec<Point> {
     let (a, b) = (upright(&start), upright(&end));
     if !usable(a) || !usable(b) {
         return vec![pt(a.x0, a.y0), pt(b.x0, b.y0)];
+    }
+    if same_shape && let Some(path) = stem_loop(&start, &end) {
+        return path;
     }
     if same_shape && matches!(start, End::Shape { .. }) {
         return if pinned(&start) || pinned(&end) { pinned_loop(&start, &end) } else { self_loop(&start) };

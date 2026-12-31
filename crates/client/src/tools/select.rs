@@ -367,6 +367,7 @@ pub(crate) fn resize_elements(
             tools.editor.set(ctx.store, e.id, Field::FontSize((e.font_size * map.sy.abs()).max(1.0)));
         }
     }
+    tools.keep_levels(ctx, origins);
     // Bends scale by the same rule as points.
     let scaled = |p: Point| add(frame.c, rotate(map.apply(rotate(sub(p, frame.c), -frame.rot)), frame.rot));
     let selected = origins.iter().map(|e| e.id).collect();

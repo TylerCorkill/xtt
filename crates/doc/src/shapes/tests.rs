@@ -30,7 +30,7 @@ fn entries_are_well_formed() {
         assert_eq!(validate::shape_id(s.id), Ok(()), "{}", s.id);
         assert!(!s.name.is_empty(), "{}", s.id);
         assert!(s.width > 0.0 && s.height > 0.0 && s.width.is_finite() && s.height.is_finite(), "{}", s.id);
-        assert!(!s.outline.is_empty() || !s.lines.is_empty(), "{}", s.id);
+        assert!(!s.outline.is_empty() || !s.lines.is_empty() || !s.heavy.is_empty(), "{}", s.id);
         for segs in [s.outline, s.edges.unwrap_or(&[]), s.lines, s.heavy, s.details] {
             assert!(segs.first().is_none_or(|f| matches!(f, Seg::Move(..))), "{}", s.id);
             for seg in segs {
@@ -91,7 +91,7 @@ fn everything_stays_in_place_at_any_size() {
             }
             for a in s.attachments(bx) {
                 let near =
-                    g.outline.iter().chain(&g.lines).map(|p| distance_to(p, a.point)).fold(f32::INFINITY, f32::min);
+                    g.outline.iter().chain(&g.lines).chain(&g.heavy).map(|p| distance_to(p, a.point)).fold(f32::INFINITY, f32::min);
                 assert!(near <= eps, "{} {w}x{h} {a:?} is {near} off", s.id);
             }
         }
