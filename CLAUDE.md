@@ -63,6 +63,8 @@ Event list (add each new event here):
 | Name | Data | When it fires |
 |---|---|---|
 | page view | none | A page loads, or its cleaned path changes |
+| `signin-start` | `provider`: `github`, `google`, `apple` or `dev` | A provider button on `/login` is used, or the dev form is submitted |
+| `signin-done` | `provider` | A signed-in user is next seen in that tab, within 20 minutes of the start and after any two-factor code (`scripts/signin-stats.ts`) |
 
 ## Architecture
 

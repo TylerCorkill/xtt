@@ -2,6 +2,7 @@
  * POSTs /api/invites/{token}/accept. */
 import { api, errorCode, type AuthConfig } from './auth';
 import { byId } from './dom';
+import { finishSignin } from './signin-stats';
 
 const join = byId<HTMLButtonElement>('invite-join');
 const m = /^\/i\/([A-Za-z0-9_-]+)$/.exec(location.pathname);
@@ -24,6 +25,7 @@ if (!token) {
     if (!res.ok) throw new Error('status ' + res.status);
     const user = res.data.user;
     if (!user) return toLogin();
+    finishSignin();
     byId('invite-msg').textContent = 'Join as ' + user.display_name +
       ' to open and edit this board. You’ll be able to come back any time, without the link.';
     join.hidden = false;
