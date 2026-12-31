@@ -64,7 +64,6 @@ pub fn tool_activity(tool: Option<&str>) -> Option<&'static str> {
         Tool::Text => "writing",
         Tool::Sticky => "adding stickies",
         Tool::Eraser => "erasing",
-        Tool::Shape => "drawing shapes",
     })
 }
 
@@ -245,7 +244,6 @@ pub fn tool_label(t: Tool) -> &'static str {
         Tool::RoundedRectangle => "Rounded rectangle",
         Tool::Arrow => "Arrow",
         Tool::DoubleArrow => "Double arrow",
-        Tool::Shape => "Shapes",
         _ => t.name(),
     }
 }
@@ -262,7 +260,6 @@ pub fn tool_kind(t: Tool) -> Option<ElementKind> {
         Tool::Pen => ElementKind::Freehand,
         Tool::Text => ElementKind::Text,
         Tool::Sticky => ElementKind::Sticky,
-        Tool::Shape => ElementKind::Shape,
         _ => return None,
     })
 }

@@ -14,7 +14,7 @@ test('label an arrow with the mouse, change it by keyboard, and keep it over a r
   await expect(editor).toBeVisible();
   await expect(editor).toHaveAttribute('data-kind', 'label');
   await alice.keyboard.type('places');
-  await alice.mouse.click(900, 650); // click away
+  await alice.mouse.click(900, 600); // click away, above the WebGL2 notice
   await expect(editor).toBeHidden();
   await labelled('places');
 

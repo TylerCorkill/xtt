@@ -7,7 +7,7 @@
 import './board-ui';
 import './account';
 import './share-owner';
-import './shape-menu';
+import './shapes-panel';
 import init from '../pkg/xtt_client.js';
 
 init().catch((e: unknown) => { console.error(e); window.__xttFatal(e); });

@@ -63,9 +63,6 @@ const heads = [
       <button type="button" class="tool" data-tool="rectangle" data-tool-group="rect" data-shortcut="R" aria-pressed="false" aria-label="Rectangle" aria-keyshortcuts="R 2" aria-haspopup="menu" aria-expanded="false" aria-controls="rect-menu"><Icon name="rectangle" /><span class="tool-key">2</span></button>
       <button type="button" class="tool" data-tool="ellipse" data-shortcut="O" aria-pressed="false" aria-label="Ellipse" aria-keyshortcuts="O 3" title="Ellipse — O"><Icon name="ellipse" /><span class="tool-key">3</span></button>
       <button type="button" class="tool" data-tool="diamond" data-shortcut="D" aria-pressed="false" aria-label="Diamond" aria-keyshortcuts="D 4" title="Diamond — D"><Icon name="diamond" /><span class="tool-key">4</span></button>
-      {/* Library shapes: opens #shape-menu (scripts/shape-menu.ts). Rust fills the menu from the
-           catalogue and enables the button. */}
-      <button type="button" class="tool" id="btn-shapes" data-tool="shape" aria-pressed="false" aria-label="Shapes" aria-haspopup="menu" aria-expanded="false" aria-controls="shape-menu" title="Shapes" disabled><Icon name="shapes" /></button>
       <button type="button" class="tool" data-tool="line" data-shortcut="L" aria-pressed="false" aria-label="Line" aria-keyshortcuts="L 5" title="Line — L"><Icon name="line" /><span class="tool-key">5</span></button>
       {/* Arrow variants share one button the same way: A / 6 cycles them, hovering opens #arrow-menu. */}
       <button type="button" class="tool" data-tool="arrow" data-tool-group="arrow" data-shortcut="A" aria-pressed="false" aria-label="Arrow" aria-keyshortcuts="A 6" aria-haspopup="menu" aria-expanded="false" aria-controls="arrow-menu"><Icon name="arrow" /><span class="tool-key">6</span></button>
@@ -83,7 +80,6 @@ const heads = [
     <button type="button" class="tool" role="menuitemradio" aria-checked="true" data-tool="rectangle" aria-label="Rectangle" title="Rectangle — R"><Icon name="rectangle" /></button>
     <button type="button" class="tool" role="menuitemradio" aria-checked="false" data-tool="rounded-rectangle" aria-label="Rounded rectangle" title="Rounded rectangle — R R"><Icon name="rounded-rectangle" /></button>
   </div>
-  <div id="shape-menu" class="menu island shape-menu" role="menu" aria-label="Shapes" hidden></div>
   <div id="arrow-menu" class="menu island tool-menu" role="menu" aria-label="Arrows" hidden>
     <button type="button" class="tool" role="menuitemradio" aria-checked="true" data-tool="arrow" aria-label="Arrow" title="Arrow — A"><Icon name="arrow" /></button>
     <button type="button" class="tool" role="menuitemradio" aria-checked="false" data-tool="double-arrow" aria-label="Double arrow" title="Double arrow — A A"><Icon name="double-arrow" /></button>
@@ -271,6 +267,42 @@ const heads = [
     </div>
   </div>
 
+  {/* Library shapes: the button, and the panel it (or /) opens. Rust fills #shapes-packs from
+       the catalogue; scripts/shapes-panel.ts does the rest. */}
+  <button type="button" id="btn-insert" class="island" aria-haspopup="dialog" aria-expanded="false" aria-controls="shapes-panel" aria-keyshortcuts="/" disabled>
+    <Icon name="shapes" /><span>Insert shape</span><kbd aria-hidden="true">/</kbd>
+  </button>
+  <section id="shapes-panel" class="island" role="dialog" aria-label="Insert a shape" tabindex="-1" hidden>
+    <div class="shapes-title">
+      <h2>Insert a shape</h2>
+      <button type="button" id="shapes-close" class="icon-btn" aria-label="Close"><Icon name="close" /></button>
+    </div>
+    <div class="shapes-search">
+      <Icon name="search" />
+      <input id="shapes-search" type="text" role="combobox" aria-label="Search shapes" placeholder="Search shapes" aria-controls="shapes-results" aria-expanded="false" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go">
+      <button type="button" id="shapes-clear" class="icon-btn" aria-label="Clear search" hidden><Icon name="close" /></button>
+    </div>
+    <div id="shapes-scroll">
+      <div id="shapes-browse">
+        <div id="shapes-recent" hidden>
+          <h3 id="shapes-recent-title">Recent</h3>
+          <div id="shapes-recent-grid" class="shapes-grid" role="grid" aria-labelledby="shapes-recent-title"></div>
+        </div>
+        <div id="shapes-packs"></div>
+      </div>
+      <div id="shapes-found" hidden>
+        <p id="shapes-count" aria-hidden="true"></p>
+        <div id="shapes-results" role="listbox" aria-label="Search results"></div>
+      </div>
+      <div id="shapes-none" hidden>
+        <p class="shapes-none-title">No shapes found</p>
+        <p class="muted">Try another name, such as “database” or “decision”.</p>
+        <button type="button" id="shapes-none-clear" class="btn">Clear search</button>
+      </div>
+    </div>
+    <p id="shapes-hint"></p>
+  </section>
+
   {/* Notices */}
   <div id="notice-fallback" class="notice island" role="status" hidden>
     <Icon name="warning" />
@@ -322,6 +354,7 @@ const heads = [
         <dt>Pen</dt><dd><kbd>P</kbd> <kbd>7</kbd></dd>
         <dt>Text</dt><dd><kbd>T</kbd> <kbd>8</kbd></dd>
         <dt>Sticky note</dt><dd><kbd>S</kbd> <kbd>9</kbd></dd>
+        <dt>Insert a shape</dt><dd><kbd>/</kbd></dd>
         <dt>Eraser</dt><dd><kbd>E</kbd> <kbd>0</kbd></dd>
         <dt>Keep tool active</dt><dd><kbd>Q</kbd></dd>
       </dl>
@@ -362,6 +395,13 @@ const heads = [
         <dt>Toggle grid</dt><dd><kbd>G</kbd></dd>
         <dt>Export PNG</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Shift</kbd> <kbd>E</kbd></dd>
         <dt>This help</dt><dd><kbd>?</kbd></dd>
+      </dl>
+      <h3>Shapes panel</h3>
+      <dl class="keys">
+        <dt>Move between shapes and packs</dt><dd><kbd>←↑→↓</kbd></dd>
+        <dt>First / last shape in a row</dt><dd><kbd>Home</kbd> <kbd>End</kbd></dd>
+        <dt>Place shape / open or close pack</dt><dd><kbd>Enter</kbd> <kbd>Space</kbd></dd>
+        <dt>Clear search / close</dt><dd><kbd>Esc</kbd></dd>
       </dl>
       <h3>While drawing</h3>
       <dl class="keys">

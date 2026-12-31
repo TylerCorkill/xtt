@@ -158,6 +158,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "flow.database",
         name: "Database",
+        words: "cylinder sql storage",
         width: 104.0,
         height: 100.0,
         outline: &[
