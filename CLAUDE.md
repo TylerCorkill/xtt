@@ -57,6 +57,7 @@ make e2e           # make web-release, then Playwright (tests/e2e) in webgpu + w
 - `umami-scrub.js` is the tracker's `data-before-send`: it cuts every address and referrer down to `/board`, `/invite`, `/login`, `/account` or `/boards` plus `utm_*`, and drops repeated views. Board ids, invite tokens, `next` and search text never leave the page. It doesn't clean event data or the title, so keep ids and names out of both.
 - Events: `track(name, data?)` from `scripts/analytics.ts`. It never throws, waits for the tracker if it is still loading (up to 20 calls) and does nothing without the tag. Call it right before navigating, with no wait.
 - e2e: `make e2e` builds with a dummy id, and `playwright.config.ts` gives every browser context an empty script in place of the tracker (`specs/umami-stub.ts`). `stubUmami(context)`, before the context's first page, records what would be sent.
+- `XTT_UMAMI_LIVE=1` (opt-in) runs `specs/umami-live.spec.ts`, the real `c.js` against the local build; run it after each Umami upgrade (`docs/RELEASE.md`, Tracking).
 
 Event list (add each new event here):
 
