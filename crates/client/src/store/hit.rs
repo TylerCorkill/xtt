@@ -26,12 +26,13 @@ fn dist_to_box_outline(p: Point, x0: f32, x1: f32, y0: f32, y1: f32) -> f32 {
 ///   only within `tolerance + stroke_width/2` of the outline.
 /// * Line / Arrow / Freehand: distance to the polyline (arrowheads get a little extra reach).
 /// * Text / Sticky: anywhere inside the box (expanded by `tolerance`).
-/// * A shape's label: anywhere inside its [`label_box`], even when the shape has no fill.
+/// * A shape's or arrow's label: anywhere inside its [`label_box`], filled or not.
 pub fn hit_element(e: &Element, p: Point, tolerance: f32) -> bool {
     if e.deleted {
         return false;
     }
     if !e.text.is_empty()
+        && (e.kind != ElementKind::Arrow || !e.text.trim().is_empty())
         && let Some((o, s)) = label_box(e)
         && (o.x..=o.x + s.x).contains(&p.x)
         && (o.y..=o.y + s.y).contains(&p.y)

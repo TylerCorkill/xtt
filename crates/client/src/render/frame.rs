@@ -21,7 +21,7 @@ use super::{Scene, SelectionBox};
 use crate::idmap::{IdMap, IdSet};
 use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
-use xtt_doc::geom::{label_box, round_rect_radius};
+use xtt_doc::geom::{LabelAlign, arrow_label, label_box, round_rect_radius};
 use xtt_doc::{Color, Element, ElementId, ElementKind, StrokeStyle};
 use xtt_protocol::Rect;
 
@@ -51,6 +51,7 @@ pub struct ShapeInstance {
 pub enum Align {
     Left,
     Center,
+    Right,
 }
 
 /// A text to draw. The string itself isn't copied: it was handed to [`TextSink::shape`] while
@@ -210,7 +211,14 @@ pub fn element_aabb(el: &Element) -> Rect {
 /// Estimated world extent of a shape's label: its [`label_box`], grown (about the centre,
 /// as the renderer centres it) to the estimated height of the wrapped text.
 pub fn label_rect(el: &Element) -> Option<Rect> {
+    if el.kind == ElementKind::Arrow && el.text.trim().is_empty() {
+        return None;
+    }
     let (o, s) = label_box(el)?;
+    // An arrow's box already fits its wrapped lines.
+    if el.kind == ElementKind::Arrow {
+        return Some(Rect { x: o.x, y: o.y, w: s.x, h: s.y });
+    }
     let fs = el.font_size.max(0.1);
     let lines: f32 = el.text.split('\n').map(|l| (l.chars().count() as f32 * fs * 0.55 / s.x).ceil().max(1.0)).sum();
     let h = (lines * fs * LINE_HEIGHT).max(s.y);
@@ -392,6 +400,42 @@ fn shape_instance(el: &Element, theme: Theme) -> ShapeInstance {
     }
 }
 
+/// Text item for an arrow's label, and its wrapped lines: the box and breaks come from
+/// `xtt-doc`, so the board, hit testing and the editor agree.
+fn arrow_text(el: &Element, version: u64, theme: Theme) -> Option<(TextItem, String)> {
+    if el.text.trim().is_empty() {
+        return None;
+    }
+    let l = arrow_label(el)?;
+    let align = match l.align_x {
+        LabelAlign::Start => Align::Left,
+        LabelAlign::Middle => Align::Center,
+        LabelAlign::End => Align::Right,
+    };
+    let text = l.lines.join("\n");
+    let wrap = Some(l.size.x);
+    let item = TextItem {
+        key: el.id.0.as_u128(),
+        sig: text_sig(&text, version, el.font_size, wrap, align),
+        x: l.origin.x,
+        y: l.origin.y,
+        font_size: el.font_size,
+        wrap,
+        align,
+        vcenter: None,
+        color: paths::with_opacity(theme.color(el.stroke_color), el.opacity),
+    };
+    Some((item, text))
+}
+
+/// Shape and queue the label of arrow `el`, if it has one.
+fn push_arrow_text(el: &Element, version: u64, theme: Theme, text: &mut dyn TextSink, out: &mut Vec<TextItem>) {
+    if let Some((item, lines)) = arrow_text(el, version, theme) {
+        text.shape(&item, &lines);
+        out.push(item);
+    }
+}
+
 /// Text item for a Text/Sticky element or a shape's label. `version` is its store version
 /// (0 = unknown).
 fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
@@ -508,6 +552,9 @@ pub fn build_content(
         }
         for &i in members {
             let (e, v) = els[i];
+            if e.kind == ElementKind::Arrow && ov.editing_text != Some(e.id) {
+                push_arrow_text(e, v, theme, text, &mut out.texts);
+            }
             if (matches!(e.kind, ElementKind::Text | ElementKind::Sticky) || (e.kind.has_label() && !e.text.is_empty()))
                 && ov.editing_text != Some(e.id)
                 && let Some(t) = text_item(e, v, theme)
@@ -541,6 +588,10 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
             Pipe::Path => {
                 let (bucket, _) = paths::tolerance_for_zoom(zoom * cam.dpr.max(0.5));
                 out.mesh.extend(cache.get_live(p, bucket, ov.theme));
+                // An arrow previewed in pick mode keeps its label.
+                if p.kind == ElementKind::Arrow {
+                    push_arrow_text(p, 0, ov.theme, text, &mut out.texts);
+                }
             }
             Pipe::Text => {
                 if let Some(t) = text_item(p, 0, ov.theme) {
@@ -979,6 +1030,37 @@ mod tests {
         // The label is hidden while it's being edited.
         let f = build(&[r.clone()], &Overlay { editing_text: Some(r.id), ..Default::default() });
         assert!(f.content.texts.is_empty());
+    }
+
+    #[test]
+    fn arrow_labels_are_upright_text_aligned_toward_the_line() {
+        let mut a = el(ElementKind::Arrow, 0.0, 0.0);
+        a.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 0.0, y: 200.0 }];
+        a.stroke_color = Color([200, 10, 10, 255]);
+        a.opacity = 0.5;
+        let plain = build(&[a.clone()], &Overlay::default());
+        a.text = "  \n ".into();
+        let blank = build(&[a.clone()], &Overlay::default());
+        assert!(blank.content.texts.is_empty());
+        assert_eq!((blank.content.layers.len(), blank.content.mesh.verts.len()), (plain.content.layers.len(), plain.content.mesh.verts.len()));
+        assert_eq!(element_aabb(&a), element_aabb(&Element { text: String::new(), ..a.clone() }));
+
+        a.text = "yes".into();
+        let f = build(&[a.clone()], &Overlay::default());
+        let [t] = &f.content.texts[..] else { panic!("one text") };
+        let (o, s) = label_box(&a).unwrap();
+        assert_eq!((t.x, t.y, t.wrap, t.vcenter, t.align), (o.x, o.y, Some(s.x), None, Align::Left));
+        let want = paths::with_opacity(Theme::Light.color(a.stroke_color), 0.5);
+        assert_eq!(t.color, want);
+        assert!(contains(&element_aabb(&a), &Rect { x: o.x, y: o.y, w: s.x, h: s.y }));
+        let f = build(&[a.clone()], &Overlay { editing_text: Some(a.id), ..Default::default() });
+        assert!(f.content.texts.is_empty(), "hidden while edited");
+        // A previewed arrow keeps it.
+        let f = build(&[a.clone()], &Overlay { preview: Some(a.clone()), ..Default::default() });
+        assert_eq!((f.content.texts.len(), f.overlay.texts.len()), (0, 1));
+        // A plain line has none.
+        a.kind = ElementKind::Line;
+        assert!(build(&[a], &Overlay::default()).content.texts.is_empty());
     }
 
     #[test]

@@ -172,10 +172,10 @@ pub fn num_value(v: f32) -> String {
 }
 
 /// Style-panel groups relevant to these element kinds (DESIGN.md: `font` only for
-/// text/sticky and selected shapes, for their label; `fill` not for line/arrow/pen/text). `layers`/`actions` need a selection, and
+/// text/sticky, selected shapes and selected labelled arrows, for their label; `fill` not for line/arrow/pen/text). `layers`/`actions` need a selection, and
 /// so do `routing` and `arrowheads` (selected arrows; new arrows are elbow, and the arrow
 /// tool's variant decides their heads).
-pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static str> {
+pub fn style_groups(kinds: &[ElementKind], has_selection: bool, labelled_arrow: bool) -> Vec<&'static str> {
     let mut g = Vec::new();
     let all = |f: fn(ElementKind) -> bool| !kinds.is_empty() && kinds.iter().all(|k| f(*k));
     let any = |f: fn(ElementKind) -> bool| kinds.iter().any(|k| f(*k));
@@ -198,7 +198,9 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
         g.push("arrowheads");
     }
     // Selected shapes size their label (drawing a shape doesn't need the control).
-    if any(|k| matches!(k, ElementKind::Text | ElementKind::Sticky)) || (has_selection && any(ElementKind::has_label)) {
+    if any(|k| matches!(k, ElementKind::Text | ElementKind::Sticky))
+        || (has_selection && (any(ElementKind::has_label) || labelled_arrow))
+    {
         g.push("font");
     }
     g.push("opacity");
@@ -273,10 +275,10 @@ mod tests {
         }
         assert_eq!(style_field("arrowheads", "left"), None);
         // Only for selected arrows: not for the tool alone, nor for other kinds.
-        assert!(style_groups(&[ElementKind::Arrow], true).contains(&"arrowheads"));
-        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true).contains(&"arrowheads"));
-        assert!(!style_groups(&[ElementKind::Arrow], false).contains(&"arrowheads"));
-        assert!(!style_groups(&[ElementKind::Line], true).contains(&"arrowheads"));
+        assert!(style_groups(&[ElementKind::Arrow], true, false).contains(&"arrowheads"));
+        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true, false).contains(&"arrowheads"));
+        assert!(!style_groups(&[ElementKind::Arrow], false, false).contains(&"arrowheads"));
+        assert!(!style_groups(&[ElementKind::Line], true, false).contains(&"arrowheads"));
     }
 
     #[test]
@@ -287,10 +289,10 @@ mod tests {
         }
         assert_eq!(style_field("routing", "curved"), None);
         // Only for a selection that has an arrow: not for the arrow tool alone.
-        assert!(style_groups(&[ElementKind::Arrow], true).contains(&"routing"));
-        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true).contains(&"routing"));
-        assert!(!style_groups(&[ElementKind::Arrow], false).contains(&"routing"));
-        assert!(!style_groups(&[ElementKind::Line], true).contains(&"routing"));
+        assert!(style_groups(&[ElementKind::Arrow], true, false).contains(&"routing"));
+        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true, false).contains(&"routing"));
+        assert!(!style_groups(&[ElementKind::Arrow], false, false).contains(&"routing"));
+        assert!(!style_groups(&[ElementKind::Line], true, false).contains(&"routing"));
     }
 
     #[test]
@@ -375,19 +377,21 @@ mod tests {
 
     #[test]
     fn groups() {
-        let g = style_groups(&[ElementKind::Text], false);
+        let g = style_groups(&[ElementKind::Text], false, false);
         assert!(g.contains(&"font") && !g.contains(&"fill") && !g.contains(&"width"));
-        let g = style_groups(&[ElementKind::Rectangle], true);
+        let g = style_groups(&[ElementKind::Rectangle], true, false);
         assert!(g.contains(&"fill") && g.contains(&"layers") && g.contains(&"font"));
         // The rectangle tool with nothing selected: no label to size yet.
-        assert!(!style_groups(&[ElementKind::Rectangle], false).contains(&"font"));
-        assert!(!style_groups(&[ElementKind::Arrow, ElementKind::Line], true).contains(&"font"));
+        assert!(!style_groups(&[ElementKind::Rectangle], false, false).contains(&"font"));
+        assert!(!style_groups(&[ElementKind::Arrow, ElementKind::Line], true, false).contains(&"font"));
+        assert!(style_groups(&[ElementKind::Arrow], true, true).contains(&"font"), "a labelled arrow");
+        assert!(!style_groups(&[ElementKind::Arrow], true, false).contains(&"font"));
     }
 
     #[test]
     fn unknown_shape_has_the_rectangle_panel_and_its_own_name() {
         for selected in [false, true] {
-            assert_eq!(style_groups(&[ElementKind::Shape], selected), style_groups(&[ElementKind::Rectangle], selected));
+            assert_eq!(style_groups(&[ElementKind::Shape], selected, false), style_groups(&[ElementKind::Rectangle], selected, false));
         }
         assert_eq!(kind_label(ElementKind::Shape), "Shape");
     }
