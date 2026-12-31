@@ -1,7 +1,8 @@
 //! Elbow arrow routing: pure geometry, no store and no element format.
 //!
-//! An end offers one *port* per direction: the middle of each side of a shape, or the point
-//! itself for a free end. The path is the cheapest one (length plus [`BEND_COST`] per bend)
+//! An end offers *ports*: the middle of each side of a shape, a library shape's catalogue
+//! points (turned with it, leaving along the nearest axis), or the point itself for a free
+//! end, once per direction. The path is the cheapest one (length plus [`BEND_COST`] per bend)
 //! from a start port to an end port over the grid made of the walls' edges, the ports and
 //! the lines halfway between the two ends. Equal costs are settled by the start port, then
 //! the end port (bottom, top, right, left), then by staying on the halfway line.
@@ -9,11 +10,11 @@
 //! [`route`] looks at the two ends only and always answers; [`route_around`] also goes
 //! round a list of boxes, and can find that there is no way.
 
-use super::geom::{center, outline_point, pt, transform_aabb};
+use super::geom::{Form, center, outline_point, pt, transform_aabb};
 use super::pins;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use xtt_doc::{ElementKind, Point, Transform};
+use xtt_doc::{Point, Transform};
 use xtt_protocol::Rect;
 
 /// Straight run out of a shape before the path can turn (world units).
@@ -27,7 +28,7 @@ pub const LOOP_OUT: f32 = 32.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum End {
     Free(Point),
-    Shape { kind: ElementKind, transform: Transform, pin: Option<Point> },
+    Shape { form: Form, transform: Transform, pin: Option<Point> },
 }
 
 // Directions, in tie-break order. `d ^ 1` is the opposite direction and `d < 2` is vertical.
@@ -92,15 +93,20 @@ fn usable(e: Edges) -> bool {
     [e.x0, e.y0, e.x1, e.y1].iter().all(|v| v.is_finite() && v.abs() < 1e9)
 }
 
-/// The four ports of `end`, indexed by direction. `wall` is the box the path must stay out
-/// of, whose edges are where the stubs sit.
-fn ports(end: &End, wall: Edges) -> [Port; 4] {
-    std::array::from_fn(|dir| match *end {
-        End::Free(p) => Port { tip: p, stub: p, dir },
-        End::Shape { kind, transform, .. } => {
-            let t = normalized(transform);
-            let c = center(&t);
-            let b = upright(end);
+/// Every port of `end`, pinned or not: see the module's notes. `wall` is the box the path
+/// must stay out of, whose edges are where the stubs sit.
+fn ports(end: &End, wall: Edges) -> Vec<Port> {
+    let (form, t) = match *end {
+        End::Free(p) => return (0..4).map(|dir| Port { tip: p, stub: p, dir }).collect(),
+        End::Shape { form, transform, .. } => (form, normalized(transform)),
+    };
+    if form.def.is_some_and(|d| !d.pins.is_empty()) {
+        return pins::dot_anchors(form).into_iter().map(|a| port_at(form, &t, a, wall)).collect();
+    }
+    let c = center(&t);
+    let b = upright(end);
+    (0..4)
+        .map(|dir| {
             let mid = match dir {
                 DOWN => pt(c.x, b.y1),
                 UP => pt(c.x, b.y0),
@@ -112,7 +118,7 @@ fn ports(end: &End, wall: Edges) -> [Port; 4] {
             let tip = if t.rotation == 0.0 {
                 mid
             } else {
-                let q = outline_point(kind, &t, mid, 0.0);
+                let q = outline_point(form, &t, mid, 0.0);
                 if dir < 2 { pt(mid.x, q.y) } else { pt(q.x, mid.y) }
             };
             let stub = match dir {
@@ -122,20 +128,14 @@ fn ports(end: &End, wall: Edges) -> [Port; 4] {
                 _ => pt(wall.x0, mid.y),
             };
             Port { tip, stub, dir }
-        }
-    })
+        })
+        .collect()
 }
 
-fn pinned(end: &End) -> bool {
-    matches!(end, End::Shape { pin: Some(_), .. })
-}
-
-/// The ports a path may use: the four of [`ports`], or a pinned end's one, running from the
-/// pin straight out to `wall`.
-fn open(end: &End, wall: Edges) -> Vec<Port> {
-    let End::Shape { kind, transform, pin: Some(anchor) } = *end else { return ports(end, wall).into() };
-    let tip = pins::point(&transform, anchor);
-    let out = pins::direction(kind, &transform, anchor);
+/// The port at the anchor `a`: from that spot straight out to `wall`.
+fn port_at(form: Form, t: &Transform, a: Point, wall: Edges) -> Port {
+    let tip = pins::point(t, a);
+    let out = pins::direction(form, t, a);
     let (stub, dir) = if out.x > 0.0 {
         (pt(wall.x1, tip.y), RIGHT)
     } else if out.x < 0.0 {
@@ -145,7 +145,17 @@ fn open(end: &End, wall: Edges) -> Vec<Port> {
     } else {
         (pt(tip.x, wall.y0), UP)
     };
-    vec![Port { tip, stub, dir }]
+    Port { tip, stub, dir }
+}
+
+fn pinned(end: &End) -> bool {
+    matches!(end, End::Shape { pin: Some(_), .. })
+}
+
+/// The ports a path may use: all of [`ports`], or a pinned end's one.
+fn open(end: &End, wall: Edges) -> Vec<Port> {
+    let End::Shape { form, transform, pin: Some(anchor) } = *end else { return ports(end, wall) };
+    vec![port_at(form, &transform, anchor, wall)]
 }
 
 /// [`overlapped`] with a pin: the walls are ignored, but a pinned end is still left the way
@@ -326,14 +336,28 @@ fn clearances(boxes: &[Edges], free: impl Iterator<Item = Point>) -> Vec<Edges> 
     walls
 }
 
-/// Out of the top, round the top-right corner and into the right side.
+/// Out of the top, round the top-right corner and into the right side. Of several points
+/// facing a way, the one nearest that corner; with none facing up or right, whichever two of
+/// them make the cheapest way round.
 fn self_loop(shape: &End) -> Vec<Point> {
-    let p = ports(shape, upright(shape).grown(LOOP_OUT));
-    let (up, right) = (p[UP], p[RIGHT]);
-    tidy(vec![up.tip, up.stub, pt(right.stub.x, up.stub.y), right.stub, right.tip])
+    let wall = upright(shape).grown(LOOP_OUT);
+    let p = ports(shape, wall);
+    let corner = pt(wall.x1, wall.y0);
+    let facing = |dir: usize| {
+        let away = |q: &&Port| length(q.tip, corner);
+        p.iter().filter(|q| q.dir == dir).min_by_key(away)
+    };
+    if let (Some(up), Some(right)) = (facing(UP), facing(RIGHT)) {
+        return tidy(vec![up.tip, up.stub, pt(right.stub.x, up.stub.y), right.stub, right.tip]);
+    }
+    let apart = p.iter().enumerate().flat_map(|(i, a)| p.iter().skip(i + 1).map(move |b| (*a, *b)));
+    apart
+        .filter(|(a, b)| a.tip != b.tip)
+        .find_map(|(a, b)| search(&[a], &[b], &[wall], (None, None)))
+        .unwrap_or_else(|| overlapped(shape, shape))
 }
 
-/// The simplest elbow between two side midpoints, for shapes that touch, overlap or contain
+/// The simplest elbow between two ports, for shapes that touch, overlap or contain
 /// each other: the boxes are ignored.
 fn overlapped(start: &End, end: &End) -> Vec<Point> {
     let (from, to) = (ports(start, upright(start)), ports(end, upright(end)));
@@ -428,14 +452,17 @@ fn search(starts: &[Port], ends: &[Port], walls: &[Edges], mid: (Option<f32>, Op
     // Least cost still to pay, ignoring bends and walls.
     let ahead = |p: Point| ends.iter().map(|e| length(p, e.stub) + length(e.stub, e.tip)).min().unwrap_or(0);
 
+    // A port's rank: its direction, then its place in the list.
+    const PER_DIR: usize = 1 << 16;
+    let rank_of = |i: usize, p: &Port| p.dir * PER_DIR + i;
     // Per state: (cost so far, start port, length off the halfway lines), and the state before.
     const NONE: usize = usize::MAX;
     let mut label = vec![(i64::MAX, 0usize, 0i64); nx * ny * 4];
     let mut prev = vec![NONE; nx * ny * 4];
     let mut open = BinaryHeap::new();
-    for s in starts {
+    for (i, s) in starts.iter().enumerate() {
         let state = node(s.stub) * 4 + s.dir;
-        let l = (length(s.tip, s.stub), s.dir, 0);
+        let l = (length(s.tip, s.stub), rank_of(i, s), 0);
         if l < label[state] {
             label[state] = l;
             open.push(Reverse((l.0 + ahead(s.stub), l.1, l.2, state)));
@@ -455,13 +482,13 @@ fn search(starts: &[Port], ends: &[Port], walls: &[Edges], mid: (Option<f32>, Op
         if (cost + ahead(p), r, o) != (estimate, rank, off) {
             continue; // superseded
         }
-        for e in ends {
+        for (j, e) in ends.iter().enumerate() {
             // Arriving while still heading out of the shape would double back on itself.
             if node(e.stub) != n || (dir == e.dir && e.tip != e.stub) {
                 continue;
             }
             let bend = if dir == e.dir ^ 1 { 0 } else { fixed(BEND_COST) };
-            let found = (cost + bend + length(e.stub, e.tip), rank, e.dir, off, state);
+            let found = (cost + bend + length(e.stub, e.tip), rank, rank_of(j, e), off, state);
             if best.is_none_or(|b| found < b) {
                 best = Some(found);
             }
@@ -493,7 +520,7 @@ fn search(starts: &[Port], ends: &[Port], walls: &[Edges], mid: (Option<f32>, Op
     }
     WORK.set(WORK.get() + work);
     let (_, _, end, _, mut state) = best?;
-    let end = ends.iter().find(|e| e.dir == end)?;
+    let end = ends.get(end % PER_DIR)?;
     let mut path = vec![end.tip];
     loop {
         path.push(at(state / 4));
@@ -502,7 +529,7 @@ fn search(starts: &[Port], ends: &[Port], walls: &[Edges], mid: (Option<f32>, Op
         }
         state = prev[state];
     }
-    let start = starts.iter().find(|s| s.dir == state % 4)?;
+    let start = starts.get(label[state].1 % PER_DIR)?;
     path.push(start.tip);
     path.reverse();
     Some(tidy(path))
@@ -512,9 +539,10 @@ fn search(starts: &[Port], ends: &[Port], walls: &[Edges], mid: (Option<f32>, Op
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use xtt_doc::ElementKind;
 
     fn turned(kind: ElementKind, x: f32, y: f32, w: f32, h: f32, rotation: f32) -> End {
-        End::Shape { kind, transform: Transform { x, y, w, h, rotation }, pin: None }
+        End::Shape { form: kind.into(), transform: Transform { x, y, w, h, rotation }, pin: None }
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> End {

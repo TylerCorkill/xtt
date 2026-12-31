@@ -67,7 +67,7 @@ fn drawn_anchors(
 ) -> Anchors {
     let at = |id: Option<ElementId>, i: usize| {
         let s = store.doc.get_live(id?)?;
-        snapped[i].or_else(|| pins::anchor_at(s.kind, &s.transform, ends[i], zoom))
+        snapped[i].or_else(|| pins::anchor_at(s, &s.transform, ends[i], zoom))
     };
     Anchors { start: at(bindings.start, 0), end: at(bindings.end, 1) }
 }
@@ -151,8 +151,8 @@ impl Tools {
             from = under.into_iter().map(|id| (id, false)).collect();
             let hint = self.attach_at(ctx.store, start, zoom, p.is_touch, |_| true);
             if let Some((shape, i)) = hint.and_then(|h| ctx.store.doc.get_live(h.id).zip(h.snap)) {
-                pin = Some(pins::DOT_ANCHORS[i]);
-                start = pins::point(&shape.transform, pins::DOT_ANCHORS[i]);
+                pin = pins::dot_anchors(shape).get(i).copied();
+                start = pin.map_or(start, |a| pins::point(&shape.transform, a));
             }
         }
         let mut abs = vec![start];
@@ -229,7 +229,10 @@ impl Tools {
                         let hint = el.bindings.end.and_then(|b| {
                             self.attach_at(ctx.store, end, zoom, p.is_touch, |id| id == b)
                         });
-                        let dot = hint.and_then(|h| h.snap).map(|i| pins::DOT_ANCHORS[i]);
+                        let dot = hint.and_then(|h| {
+                            let shape = ctx.store.doc.get_live(h.id)?;
+                            pins::dot_anchors(shape).get(h.snap?).copied()
+                        });
                         if let Some((shape, anchor)) = el.bindings.end.and_then(|b| ctx.store.doc.get_live(b)).zip(dot) {
                             abs[1] = pins::point(&shape.transform, anchor);
                             (t, rel) = path_from_abs(&abs, 0.0);

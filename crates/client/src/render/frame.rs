@@ -684,7 +684,7 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
     // Above the handles: the end being dragged sits on the point it snaps to.
     if let Some((a, e)) = attach.filter(|a| a.0.dots) {
         let r = ATTACH_DOT_RADIUS_PX / zoom;
-        for (i, p) in pins::dots(e.kind, &e.transform, zoom).into_iter().flatten().enumerate() {
+        for (i, p) in pins::dots(e, &e.transform, zoom).into_iter().flatten().enumerate() {
             out.shapes.push(ShapeInstance {
                 center: [p.x, p.y],
                 half: [r, r],

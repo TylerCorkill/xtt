@@ -37,5 +37,6 @@ bytemuck = { version = "1.25", features = ["derive"] }
 png = "0.18.1"
 
 [dev-dependencies]
+xtt-doc = { workspace = true, features = ["testing"] }
 proptest = "1.12" # store/net tests (Eng 2)
 pollster = "1"

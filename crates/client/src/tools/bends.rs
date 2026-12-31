@@ -1,11 +1,12 @@
 //! The geometry of hand-placed elbow paths: pure, on world points.
 
-use super::geom::{add, center, dist, hit_element, pt, rect_contains_point, rotate_about, sub, transform_aabb};
+use super::geom::{Form, add, center, dist, hit_element, pt, rect_contains_point, rotate, rotate_about, sub, transform_aabb};
+use super::library::Solid;
 use super::pins;
 use super::router::MARGIN;
 use super::segments::{SQUARE_EPS, orientation};
 use xtt_doc::geom::round_rect_radius;
-use xtt_doc::{Element, ElementId, ElementKind, Point, Transform};
+use xtt_doc::{ElementKind, Point, Transform};
 use xtt_protocol::Rect;
 
 /// A dragged segment this close (screen px) to the line of the next parallel one snaps to it.
@@ -139,7 +140,7 @@ pub(crate) fn turn(path: &[Point], about: Point, angle: f32) -> Vec<Point> {
 // ───────────────────────── following shapes ─────────────────────────
 
 /// A shape an end is attached to.
-pub(crate) type Shape = (ElementKind, Transform);
+pub(crate) type Shape = (Form, Transform);
 
 /// A side of a shape's upright box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,8 +199,16 @@ fn project(shape: Shape, side: Side, c: f32) -> Option<Point> {
         return None;
     }
     let c = c.clamp(from, from + len);
-    let mut probe = Element::new(ElementId(Default::default()), shape.0);
-    probe.transform = shape.1;
+    if let Some(def) = shape.0.def {
+        // The first of the outline the line meets, running in from the side.
+        let (t, mid, start, n) = (shape.1, center(&shape.1), side.on_box(b, c), side.normal());
+        let from = rotate_about(start, mid, -t.rotation);
+        let u = rotate(pt(-n.x, -n.y), -t.rotation);
+        let s = Solid::new(def, &t)?.crossings(from, u).filter(|s| *s >= -1e-2).min_by(f32::total_cmp)?;
+        let at = pt(start.x - n.x * s, start.y - n.y * s);
+        return Some(if side.level() { pt(at.x, c) } else { pt(c, at.y) });
+    }
+    let probe = shape.0.probe(shape.1);
     let inside = |p: Point| hit_element(&probe, p, 1e-3);
     let mut out = side.on_box(b, c);
     if inside(out) {
@@ -221,9 +230,14 @@ fn project(shape: Shape, side: Side, c: f32) -> Option<Point> {
 }
 
 /// The point of the outline closest to `p`.
-pub(crate) fn closest((kind, t): Shape, p: Point) -> Point {
+pub(crate) fn closest<F: Into<Form>>((form, t): (F, Transform), p: Point) -> Point {
+    let Form { kind, def } = form.into();
     let c = center(&t);
-    let q = sub(rotate_about(p, c, -t.rotation), c);
+    let turned = rotate_about(p, c, -t.rotation);
+    if let Some(on) = def.and_then(|def| Solid::new(def, &t)?.closest(turned)) {
+        return rotate_about(on, c, t.rotation);
+    }
+    let q = sub(turned, c);
     let (a, b) = (t.w.abs() / 2.0, t.h.abs() / 2.0);
     let rect = |a: f32, b: f32| {
         if q.x.abs() >= a || q.y.abs() >= b {
@@ -329,8 +343,8 @@ fn move_end(was: Shape, now: Shape, tip: Point, side: Side) -> Point {
 }
 
 /// The side an end pinned at `anchor` leaves from.
-fn pin_side((kind, t): Shape, anchor: Point) -> Side {
-    let out = pins::direction(kind, &t, anchor);
+fn pin_side((form, t): Shape, anchor: Point) -> Side {
+    let out = pins::direction(form, &t, anchor);
     Side::ALL.into_iter().find(|s| s.normal() == out).unwrap_or(Side::Top)
 }
 

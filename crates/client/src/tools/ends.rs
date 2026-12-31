@@ -38,7 +38,7 @@ impl EndDrag {
 
 /// The live shapes `b` attaches to.
 fn shapes_of(store: &Store, b: Bindings) -> [Option<bends::Shape>; 2] {
-    [b.start, b.end].map(|id| id.and_then(|id| store.doc.get_live(id)).map(|s| (s.kind, s.transform)))
+    [b.start, b.end].map(|id| id.and_then(|id| store.doc.get_live(id)).map(|s| (Form::from(s), s.transform)))
 }
 
 impl Tools {
@@ -154,8 +154,8 @@ impl Tools {
         let target = hint.map(|h| h.id);
         *(if i == 0 { &mut bindings.start } else { &mut bindings.end }) = target;
         let shape = target.and_then(|id| ctx.store.doc.get_live(id));
-        let dot = hint.and_then(|h| h.snap).map(|s| pins::DOT_ANCHORS[s]);
-        let anchor = dot.or_else(|| shape.and_then(|s| pins::anchor_at(s.kind, &s.transform, to, zoom)));
+        let dot = shape.zip(hint.and_then(|h| h.snap)).and_then(|(s, i)| pins::dot_anchors(s).get(i).copied());
+        let anchor = dot.or_else(|| shape.and_then(|s| pins::anchor_at(s, &s.transform, to, zoom)));
         if let Some((s, dot)) = shape.zip(dot) {
             to = pins::point(&s.transform, dot);
         }

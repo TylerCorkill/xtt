@@ -3,9 +3,11 @@
 
 use super::bends;
 use super::geom::*;
+use super::library::Solid;
 use super::router::End;
 use xtt_doc::geom::round_rect_radius;
-use xtt_doc::{Element, ElementId, ElementKind, Point, Transform};
+use xtt_doc::shapes::{ShapeDef, Side};
+use xtt_doc::{Element, ElementKind, Point, Transform};
 
 /// A drop this far (screen px) inside an outline still pins, but never more than a quarter
 /// of the shape's shorter side.
@@ -13,7 +15,7 @@ const PIN_INSIDE_PX: f32 = 8.0;
 /// World units within which a pin counts as on an edge or a corner.
 const ON: f32 = 1e-2;
 
-/// The attachment points, as anchors: the middle of the top, right, bottom and left.
+/// A built-in shape's attachment points, as anchors: the middle of the top, right, bottom and left.
 pub const DOT_ANCHORS: [Point; 4] =
     [Point { x: 0.5, y: 0.0 }, Point { x: 1.0, y: 0.5 }, Point { x: 0.5, y: 1.0 }, Point { x: 0.0, y: 0.5 }];
 /// A shape shorter than this on its shorter side (screen px) has none.
@@ -25,7 +27,23 @@ const DOT_TOUCH_REACH_PX: f32 = 20.0;
 /// The kinds that take a pin; the rest are attached to without one.
 pub fn pinnable(kind: ElementKind) -> bool {
     use ElementKind::*;
-    matches!(kind, Rectangle | RoundedRectangle | Ellipse | Diamond | Sticky)
+    // A library shape too; one with an unknown id is a rectangle.
+    matches!(kind, Rectangle | RoundedRectangle | Ellipse | Diamond | Sticky | Shape)
+}
+
+/// Where `def`'s catalogue point `i` is, as an anchor.
+fn pin_anchor(def: &ShapeDef, i: usize) -> Point {
+    let p = def.pins[i];
+    pt(p.x / def.width, p.y / def.height)
+}
+
+/// The attachment points of a shape of this form, as anchors: the catalogue's for a library
+/// shape, however many, else [`DOT_ANCHORS`].
+pub fn dot_anchors(form: impl Into<Form>) -> Vec<Point> {
+    match form.into().def {
+        Some(def) => (0..def.pins.len()).map(|i| pin_anchor(def, i)).collect(),
+        None => DOT_ANCHORS.to_vec(),
+    }
 }
 
 /// `t` with non-negative sizes.
@@ -35,17 +53,20 @@ fn normalized(t: Transform) -> Transform {
 
 /// The pin an end dropped at `p` takes on the shape it attaches to: the nearest point of the
 /// outline, or none when `p` is deeper inside than the pin zone.
-pub fn anchor_at(kind: ElementKind, t: &Transform, p: Point, zoom: f32) -> Option<Point> {
+pub fn anchor_at(form: impl Into<Form>, t: &Transform, p: Point, zoom: f32) -> Option<Point> {
+    let form = form.into();
     let t = normalized(*t);
-    if !pinnable(kind) || t.w < ON || t.h < ON {
+    if !pinnable(form.kind) || t.w < ON || t.h < ON {
         return None;
     }
-    let mut probe = Element::new(ElementId(Default::default()), kind);
-    probe.transform = t;
-    let on = bends::closest((kind, t), p);
+    let probe = form.probe(t);
+    let mut on = bends::closest((form, t), p);
     let limit = (PIN_INSIDE_PX / zoom).min(t.w.min(t.h) / 4.0);
     if hit_element(&probe, p, 1e-3) && dist(p, on) > limit + 1e-3 {
         return None;
+    }
+    if form.def.is_some_and(|d| d.pins_only) {
+        on = nearest_outline_point(&probe, p);
     }
     let c = center(&t);
     let q = sub(rotate_about(on, c, -t.rotation), c);
@@ -54,25 +75,30 @@ pub fn anchor_at(kind: ElementKind, t: &Transform, p: Point, zoom: f32) -> Optio
 
 /// Where the attachment points of a shape are on the board: none for a kind that takes no
 /// pin, or a shape too small on screen.
-pub fn dots(kind: ElementKind, t: &Transform, zoom: f32) -> Option<[Point; 4]> {
+pub fn dots(form: impl Into<Form>, t: &Transform, zoom: f32) -> Option<Vec<Point>> {
+    let form = form.into();
     let big = t.w.abs().min(t.h.abs()) * zoom >= DOT_MIN_SIDE_PX - 1e-3;
-    (pinnable(kind) && big).then(|| DOT_ANCHORS.map(|a| point(t, a)))
+    (pinnable(form.kind) && big).then(|| dot_anchors(form).into_iter().map(|a| point(t, a)).collect())
 }
 
 /// The attachment point an end at `p` snaps to: the nearest in reach, which is never more
 /// than a quarter of the shape's shorter side.
-pub fn dot_near(kind: ElementKind, t: &Transform, p: Point, zoom: f32, touch: bool) -> Option<usize> {
+pub fn dot_near(form: impl Into<Form>, t: &Transform, p: Point, zoom: f32, touch: bool) -> Option<usize> {
     let reach = if touch { DOT_TOUCH_REACH_PX } else { DOT_REACH_PX };
     let reach = (reach / zoom).min(t.w.abs().min(t.h.abs()) / 4.0) + 1e-3;
-    let near = dots(kind, t, zoom)?.map(|d| dist(d, p));
-    (0..4).filter(|&i| near[i] <= reach).min_by(|&a, &b| near[a].total_cmp(&near[b]))
+    let near: Vec<f32> = dots(form, t, zoom)?.into_iter().map(|d| dist(d, p)).collect();
+    (0..near.len()).filter(|&i| near[i] <= reach).min_by(|&a, &b| near[a].total_cmp(&near[b]))
 }
 
 /// The outline as a polygon about the centre, unturned, clockwise on screen, each vertex
 /// marked if it is a corner a long step stops at.
-fn outline(kind: ElementKind, t: &Transform) -> Vec<(Point, bool)> {
+fn outline(form: Form, t: &Transform, near: Point) -> Vec<(Point, bool)> {
     use std::f32::consts::{FRAC_PI_2, TAU};
     let (a, b) = (t.w / 2.0, t.h / 2.0);
+    if let Some(ring) = form.def.and_then(|def| library_ring(def, t, near)) {
+        return ring;
+    }
+    let kind = form.kind;
     let sharp = |v: [(f32, f32); 4]| v.iter().map(|&(x, y)| (pt(x, y), true)).collect();
     match kind {
         ElementKind::Ellipse => (0..64)
@@ -99,17 +125,51 @@ fn outline(kind: ElementKind, t: &Transform) -> Vec<(Point, bool)> {
     }
 }
 
+/// [`outline`] of a library shape: the contour or held line nearest `near` (about the
+/// centre), a line walked there and back. A turn sharper than 20° is a corner.
+fn library_ring(def: &ShapeDef, t: &Transform, near: Point) -> Option<Vec<(Point, bool)>> {
+    let solid = Solid::new(def, t)?;
+    let c = center(t);
+    let lines = solid.lines.iter().map(|p| {
+        let back = p.points.iter().rev().skip(1).take(p.points.len().saturating_sub(2));
+        p.points.iter().chain(back).copied().collect::<Vec<_>>()
+    });
+    let away = |ring: &Vec<Point>| {
+        (0..ring.len())
+            .map(|i| dist_to_segment(add(c, near), ring[i], ring[(i + 1) % ring.len()]))
+            .fold(f32::INFINITY, f32::min)
+    };
+    let ring = solid.contours.iter().map(|p| p.points.clone()).chain(lines);
+    let ring = ring.min_by(|x, y| away(x).total_cmp(&away(y)))?;
+    let n = ring.len();
+    let corner = |i: usize| {
+        let (u, v) = (sub(ring[i], ring[(i + n - 1) % n]), sub(ring[(i + 1) % n], ring[i]));
+        u.x * v.x + u.y * v.y <= 0.94 * u.x.hypot(u.y) * v.x.hypot(v.y)
+    };
+    Some((0..n).map(|i| (sub(ring[i], c), corner(i))).collect())
+}
+
 /// The pin `anchor` moved `step` world units along the outline, the way on the board `key`
 /// points. It stops at a corner, and where the outline stops going that way. `None` when the
 /// key can't move it at all.
-pub fn slide(kind: ElementKind, t: &Transform, anchor: Point, key: Point, step: f32) -> Option<Point> {
+pub fn slide(form: impl Into<Form>, t: &Transform, anchor: Point, key: Point, step: f32) -> Option<Point> {
+    let form = form.into();
     let t = normalized(*t);
     if t.w < ON || t.h < ON {
         return None;
     }
-    let ring = outline(kind, &t);
-    let n = ring.len();
+    // Where arrows attach only at points, the pin steps to the next one that way.
+    if form.def.is_some_and(|d| d.pins_only) {
+        let from = point(&t, anchor);
+        let way = |a: &Point| sub(point(&t, *a), from);
+        return dot_anchors(form)
+            .into_iter()
+            .filter(|a| way(a).x * key.x + way(a).y * key.y > ON)
+            .min_by(|a, b| way(a).x.hypot(way(a).y).total_cmp(&way(b).x.hypot(way(b).y)));
+    }
     let start = pt((anchor.x - 0.5) * t.w, (anchor.y - 0.5) * t.h);
+    let ring = outline(form, &t, start);
+    let n = ring.len();
     // The vertex the pin is on, else the side it is on.
     let near = |i: &usize| dist_to_segment(start, ring[*i].0, ring[(*i + 1) % n].0);
     let side = (0..n).min_by(|a, b| near(a).total_cmp(&near(b)))?;
@@ -147,14 +207,14 @@ pub fn slide(kind: ElementKind, t: &Transform, anchor: Point, key: Point, step: 
     }
     let c = center(&t);
     let world = rotate_about(pt(c.x + at.x, c.y + at.y), c, t.rotation);
-    let q = sub(rotate_about(bends::closest((kind, t), world), c, -t.rotation), c);
+    let q = sub(rotate_about(bends::closest((form, t), world), c, -t.rotation), c);
     Some(pt((q.x / t.w + 0.5).clamp(0.0, 1.0), (q.y / t.h + 0.5).clamp(0.0, 1.0)))
 }
 
 /// How a pin is announced: the side of the shape, unturned, and how far along it from the
 /// left or the top.
-pub fn side_name(kind: ElementKind, t: &Transform, anchor: Point) -> String {
-    let out = direction(kind, &Transform { rotation: 0.0, ..*t }, anchor);
+pub fn side_name(form: impl Into<Form>, t: &Transform, anchor: Point) -> String {
+    let out = direction(form, &Transform { rotation: 0.0, ..*t }, anchor);
     let (side, along) = match (out.x, out.y) {
         (x, _) if x > 0.0 => ("Right", anchor.y),
         (x, _) if x < 0.0 => ("Left", anchor.y),
@@ -167,7 +227,8 @@ pub fn side_name(kind: ElementKind, t: &Transform, anchor: Point) -> String {
 /// `anchor` as it is routed: a rounded rectangle's corner radius follows its shorter side and
 /// is capped, so after a resize a saved spot can be off the outline. It goes back onto it along
 /// the line from the centre; the saved value stays as it is.
-pub fn settle(kind: ElementKind, t: &Transform, anchor: Point) -> Point {
+pub fn settle(form: impl Into<Form>, t: &Transform, anchor: Point) -> Point {
+    let kind = form.into().kind;
     let t = normalized(*t);
     if kind != ElementKind::RoundedRectangle || t.w < ON || t.h < ON {
         return anchor;
@@ -202,10 +263,33 @@ pub fn point(t: &Transform, anchor: Point) -> Point {
     rotate_about(pt(c.x + (anchor.x - 0.5) * t.w, c.y + (anchor.y - 0.5) * t.h), c, t.rotation)
 }
 
+/// The way out of a library shape at the pin, unturned: a catalogue point faces its side.
+fn library_normal(def: &ShapeDef, t: &Transform, anchor: Point) -> Option<Point> {
+    let at_pin = |i: &usize| {
+        let a = pin_anchor(def, *i);
+        (a.x - anchor.x).abs() <= 1e-3 && (a.y - anchor.y).abs() <= 1e-3
+    };
+    if let Some(i) = (0..def.pins.len()).find(at_pin) {
+        return Some(match def.pins[i].side {
+            Side::Top => pt(0.0, -1.0),
+            Side::Right => pt(1.0, 0.0),
+            Side::Bottom => pt(0.0, 1.0),
+            Side::Left => pt(-1.0, 0.0),
+        });
+    }
+    let p = pt(t.x + anchor.x * t.w, t.y + anchor.y * t.h);
+    Some(Solid::new(def, t)?.normal(p, center(t)))
+}
+
 /// The way out of the outline at the pin, of unit length, rotation counted. A corner takes
 /// the average of its two edges.
-pub fn normal(kind: ElementKind, t: &Transform, anchor: Point) -> Point {
+pub fn normal(form: impl Into<Form>, t: &Transform, anchor: Point) -> Point {
+    let form = form.into();
     let t = normalized(*t);
+    if let Some(n) = form.def.and_then(|def| library_normal(def, &t, anchor)) {
+        return rotate(n, t.rotation);
+    }
+    let kind = form.kind;
     let (a, b) = ((t.w / 2.0).max(ON), (t.h / 2.0).max(ON));
     let q = pt((anchor.x - 0.5) * t.w, (anchor.y - 0.5) * t.h);
     let sign = |v: f32| if v.abs() <= ON { 0.0 } else { v.signum() };
@@ -242,13 +326,13 @@ pub fn normal(kind: ElementKind, t: &Transform, anchor: Point) -> Point {
 
 /// The horizontal or vertical direction nearest [`normal`]: which way an elbow path leaves
 /// the pin. A tie goes to the top or bottom.
-pub fn direction(kind: ElementKind, t: &Transform, anchor: Point) -> Point {
-    let n = normal(kind, t, anchor);
+pub fn direction(form: impl Into<Form>, t: &Transform, anchor: Point) -> Point {
+    let n = normal(form, t, anchor);
     if n.x.abs() > n.y.abs() + 1e-4 { pt(n.x.signum(), 0.0) } else { pt(0.0, if n.y > 0.0 { 1.0 } else { -1.0 }) }
 }
 
 /// The router's end for an arrow attached to `shape`, pinned or not.
 pub fn end_of(shape: &Element, anchor: Option<Point>) -> End {
     let pin = anchor.filter(|_| pinnable(shape.kind)).map(|a| settle(shape.kind, &shape.transform, a));
-    End::Shape { kind: shape.kind, transform: shape.transform, pin }
+    End::Shape { form: shape.into(), transform: shape.transform, pin }
 }
