@@ -164,11 +164,13 @@ impl Tools {
             self.editor.create(ctx.store, id, e.kind, fields);
             new_ids.push(id);
         }
-        self.editor.commit();
         if self.tool != Tool::Select {
             self.tool = Tool::Select;
         }
-        self.selection = new_ids;
+        self.selection = new_ids.clone();
+        // `paste` comes straight from the app, so nothing after this routes.
+        self.release(ctx, &new_ids);
+        self.editor.commit();
         self.touch();
         true
     }

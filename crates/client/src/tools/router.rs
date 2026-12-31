@@ -144,10 +144,23 @@ fn halfway(a: Edges, b: Edges) -> (Option<f32>, Option<f32>) {
     (mid(a.x0, a.x1, b.x0, b.x1), mid(a.y0, a.y1, b.y0, b.y1))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has worked out an arrow's path (router, plain elbow or
+    /// straight re-aim).
+    pub(crate) static ROUTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn count_routing() {
+    #[cfg(test)]
+    ROUTINGS.set(ROUTINGS.get() + 1);
+}
+
 /// The corner points of an elbow arrow from `start` to `end`, in world coordinates, with
 /// horizontal and vertical segments only and at least two points. `same_shape` says both
 /// ends are attached to one shape, which makes a loop around its top-right corner.
 pub fn route(start: End, end: End, same_shape: bool) -> Vec<Point> {
+    count_routing();
     let (a, b) = (upright(&start), upright(&end));
     if !usable(a) || !usable(b) {
         return vec![pt(a.x0, a.y0), pt(b.x0, b.y0)];
@@ -187,6 +200,7 @@ pub fn route(start: End, end: End, same_shape: bool) -> Vec<Point> {
 /// an end is not finite. Obstacles that are not finite are skipped. Both ends on one shape
 /// (a self-loop) is [`route`]'s job.
 pub fn route_around(start: End, end: End, obstacles: &[Rect]) -> Option<Vec<Point>> {
+    count_routing();
     let (a, b) = (upright(&start), upright(&end));
     if !usable(a) || !usable(b) {
         return None;

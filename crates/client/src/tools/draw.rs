@@ -201,11 +201,11 @@ impl Tools {
                     {
                         el.bindings = drawn_bindings(ctx.store, &mut from, end, BIND_DISTANCE_PX / zoom);
                         (el.transform, el.points) = (t, rel);
-                        (t, rel) = arrows::elbow(ctx.store, &el).unwrap_or((el.transform, el.points.clone()));
+                        (t, rel) = arrows::elbow(ctx.store, &el, arrows::DRAG_OBSTACLE_LIMIT)
+                            .unwrap_or((el.transform, el.points.clone()));
                         self.editor.set(ctx.store, id, Field::Bindings(el.bindings));
                     }
-                    self.editor.set(ctx.store, id, Field::Transform(t));
-                    self.editor.set(ctx.store, id, Field::Points(rel));
+                    arrows::write_route(&mut self.editor, ctx.store, id, t, rel);
                 }
                 State::DrawPath { kind, id, abs, from, live }
             }
@@ -238,6 +238,7 @@ impl Tools {
                         nid
                     }
                 };
+                self.release(ctx, &[id]);
                 self.editor.commit();
                 self.after_create(id);
                 if kind == ElementKind::Sticky {
@@ -261,6 +262,12 @@ impl Tools {
                     self.editor.set(ctx.store, id, Field::Deleted(true));
                     self.editor.discard();
                 } else {
+                    let arrow = ctx.store.doc.get_live(id).filter(|e| arrows::is_elbow(e));
+                    if let Some((t, pts)) =
+                        arrow.and_then(|a| arrows::elbow(ctx.store, a, arrows::RELEASE_OBSTACLE_LIMIT))
+                    {
+                        arrows::write_route(&mut self.editor, ctx.store, id, t, pts);
+                    }
                     self.editor.commit();
                     self.after_create(id);
                 }

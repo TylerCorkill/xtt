@@ -8,7 +8,7 @@
 
 use crate::store::Store;
 use std::collections::{HashMap, HashSet};
-use xtt_doc::{ClientId, ElementId, ElementKind, Field, FieldTag, Op, Stamp};
+use xtt_doc::{ClientId, Element, ElementId, ElementKind, Field, FieldTag, Op, Stamp, Transform};
 
 const HISTORY_LIMIT: usize = 200;
 
@@ -24,6 +24,19 @@ pub struct FieldChange {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
     pub changes: Vec<FieldChange>,
+    /// Per arrow the entry wrote: where each attached shape was when the arrow's `before`
+    /// path held, and when its `after` path did.
+    seen: Seen,
+}
+
+type Seen = HashMap<ElementId, Vec<(ElementId, Transform, Transform)>>;
+
+/// The attached shapes of `arrow` and where they are now.
+fn attached(store: &Store, arrow: &Element) -> impl Iterator<Item = (ElementId, Transform)> {
+    [arrow.bindings.start, arrow.bindings.end]
+        .into_iter()
+        .flatten()
+        .filter_map(|id| store.doc.get(id).map(|s| (id, s.transform)))
 }
 
 #[derive(Default)]
@@ -31,6 +44,28 @@ struct Tx {
     changes: Vec<FieldChange>,
     index: HashMap<(ElementId, FieldTag), usize>,
     created: HashSet<ElementId>,
+    /// Attached shapes of each arrow written, as they were when it was first written.
+    seen: HashMap<ElementId, Vec<(ElementId, Transform)>>,
+}
+
+impl Tx {
+    fn into_entry(self) -> Entry {
+        let seen = self
+            .seen
+            .into_iter()
+            .map(|(arrow, shapes)| {
+                let shapes = shapes.into_iter().map(|(id, t)| {
+                    // A shape the transaction moved itself: its own record says where it was.
+                    match self.index.get(&(id, FieldTag::Transform)).map(|&i| &self.changes[i]) {
+                        Some(FieldChange { before: Field::Transform(b), after: Field::Transform(a), .. }) => (id, *b, *a),
+                        _ => (id, t, t),
+                    }
+                });
+                (arrow, shapes.collect())
+            })
+            .collect();
+        Entry { changes: self.changes, seen }
+    }
 }
 
 #[derive(Default)]
@@ -43,6 +78,9 @@ pub struct Editor {
     redo: Vec<Entry>,
     /// Elements whose Transform/Points we wrote since the last `take_moved` (arrow bindings).
     moved: Vec<ElementId>,
+    /// Arrows whose saved path an undo, redo or rollback has just put back, since the last
+    /// `take_restored`. False: an attached shape isn't where it was for that path.
+    restored: Vec<(ElementId, bool)>,
     /// When set, writes are sent but not recorded (derived updates outside a transaction).
     silent: bool,
 }
@@ -68,12 +106,32 @@ impl Editor {
         if let Some(tx) = self.tx.take()
             && !tx.changes.is_empty()
         {
-            self.undo.push(Entry { changes: tx.changes });
+            self.undo.push(tx.into_entry());
             if self.undo.len() > HISTORY_LIMIT {
                 self.undo.remove(0);
             }
             self.redo.clear();
         }
+    }
+
+    /// Close the transaction, putting back what it changed. As with undo, a field someone
+    /// else has written since is left alone.
+    pub fn rollback(&mut self, store: &mut Store) {
+        if let Some(tx) = self.tx.take() {
+            self.revert(store, &mut tx.into_entry(), true, true);
+        }
+    }
+
+    /// Whether the open transaction has changed anything.
+    pub fn tx_changed(&self) -> bool {
+        self.tx.as_ref().is_some_and(|tx| !tx.changes.is_empty())
+    }
+
+    /// The value `tag` of `id` had before the open transaction first wrote it. `None` when
+    /// it hasn't, and for elements the transaction created.
+    pub fn tx_before(&self, id: ElementId, tag: FieldTag) -> Option<&Field> {
+        let tx = self.tx.as_ref()?;
+        tx.index.get(&(id, tag)).map(|&i| &tx.changes[i].before).filter(|_| !tx.created.contains(&id))
     }
 
     /// Close the transaction without recording history (ops already sent stay sent).
@@ -98,6 +156,10 @@ impl Editor {
 
     pub fn take_moved(&mut self) -> Vec<ElementId> {
         std::mem::take(&mut self.moved)
+    }
+
+    pub fn take_restored(&mut self) -> Vec<(ElementId, bool)> {
+        std::mem::take(&mut self.restored)
     }
 
     /// Create an element. `Deleted(false)` is always written so undo can tombstone it.
@@ -134,10 +196,20 @@ impl Editor {
 
     /// Set one field (skipped when the value is unchanged).
     pub fn set(&mut self, store: &mut Store, id: ElementId, field: Field) {
+        self.write(store, id, field, false);
+    }
+
+    /// Set one field even when its value is unchanged, so that fields which only make sense
+    /// together (an arrow's Transform and Points) win or lose together.
+    pub fn set_forced(&mut self, store: &mut Store, id: ElementId, field: Field) {
+        self.write(store, id, field, true);
+    }
+
+    fn write(&mut self, store: &mut Store, id: ElementId, field: Field, force: bool) {
         // Placeholders (orphan Sets awaiting their Create) are not ours to edit.
         let Some(el) = store.doc.get(id).filter(|e| !e.is_placeholder()) else { return };
         let tag = field.tag();
-        if field_equals(el, &field) {
+        if !force && field_equals(el, &field) {
             return;
         }
         // Only copy values (a path's whole point array) when history actually needs them.
@@ -145,6 +217,15 @@ impl Editor {
         let auto = record && self.tx.is_none();
         if record {
             self.begin();
+        }
+        if record && el.kind == ElementKind::Arrow && let Some(tx) = self.tx.as_mut() {
+            tx.seen.entry(id).or_insert_with(|| attached(store, el).collect());
+            // Someone else wrote this arrow since we did: theirs is what to put back now.
+            if let Some(&i) = tx.index.get(&(id, tag))
+                && el.stamps.get(tag).is_some_and(|s| s.client != self.client && *s > tx.changes[i].stamp)
+            {
+                tx.changes[i].before = el.get(tag);
+            }
         }
         let need_before = record
             && self.tx.as_ref().is_some_and(|tx| {
@@ -209,47 +290,90 @@ impl Editor {
         }
         loop {
             let entry = if undo { self.undo.pop() } else { self.redo.pop() };
-            let Some(entry) = entry else { return Vec::new() };
-            let mut applied = Vec::new();
-            let mut touched = Vec::new();
-            let iter: Box<dyn Iterator<Item = &FieldChange>> =
-                if undo { Box::new(entry.changes.iter().rev()) } else { Box::new(entry.changes.iter()) };
-            for ch in iter {
-                // Elements can vanish under us (snapshot resync after a Nack rolled back
-                // their Create, or a placeholder never materialised): skip those changes.
-                let Some(el) = store.doc.get(ch.id).filter(|e| !e.is_placeholder()) else { continue };
-                let tag = ch.before.tag();
-                // Never clobber a newer write by someone else.
-                if let Some(cur) = el.stamps.get(tag)
-                    && cur.client != self.client
-                    && *cur > ch.stamp
-                {
-                    continue;
-                }
-                let value = if undo { ch.before.clone() } else { ch.after.clone() };
-                let op = xtt_doc::ops::set(&mut store.doc, self.client, ch.id, value);
-                let stamp = op.stamp();
-                store.apply(&op);
-                self.outbox.push(op);
-                if matches!(tag, FieldTag::Transform | FieldTag::Points | FieldTag::Deleted) {
-                    self.moved.push(ch.id);
-                }
-                if !touched.contains(&ch.id) {
-                    touched.push(ch.id);
-                }
-                applied.push(FieldChange { stamp, ..ch.clone() });
-            }
+            let Some(mut entry) = entry else { return Vec::new() };
+            let (mut applied, touched) = self.revert(store, &mut entry, undo, false);
             if applied.is_empty() {
                 continue; // fully superseded by others' edits; try the next entry
             }
+            let seen = entry.seen;
             if undo {
                 applied.reverse();
-                self.redo.push(Entry { changes: applied });
+                self.redo.push(Entry { changes: applied, seen });
             } else {
-                self.undo.push(Entry { changes: applied });
+                self.undo.push(Entry { changes: applied, seen });
             }
             return touched;
         }
+    }
+
+    /// Write the `before` (or `after`) values of `entry`, leaving alone what others have
+    /// written since. Returns what was written and the ids touched. When `cancelling` a
+    /// gesture, a path someone else wrote during it stays as they left it; an undo instead
+    /// lets such an arrow follow its shapes.
+    fn revert(
+        &mut self,
+        store: &mut Store,
+        entry: &mut Entry,
+        undo: bool,
+        cancelling: bool,
+    ) -> (Vec<FieldChange>, Vec<ElementId>) {
+        let mut applied = Vec::new();
+        let mut touched = Vec::new();
+        // Elements whose path came back, and those where part of it was someone else's.
+        let mut paths = HashSet::new();
+        let mut partial = HashSet::new();
+        let iter: Box<dyn Iterator<Item = &FieldChange>> =
+            if undo { Box::new(entry.changes.iter().rev()) } else { Box::new(entry.changes.iter()) };
+        for ch in iter {
+            // Elements can vanish under us (snapshot resync after a Nack rolled back
+            // their Create, or a placeholder never materialised): skip those changes.
+            let Some(el) = store.doc.get(ch.id).filter(|e| !e.is_placeholder()) else { continue };
+            let tag = ch.before.tag();
+            let path = matches!(tag, FieldTag::Transform | FieldTag::Points);
+            // Never clobber a newer write by someone else.
+            if let Some(cur) = el.stamps.get(tag)
+                && cur.client != self.client
+                && *cur > ch.stamp
+            {
+                if path {
+                    partial.insert(ch.id);
+                }
+                continue;
+            }
+            let value = if undo { ch.before.clone() } else { ch.after.clone() };
+            if path || value == Field::Deleted(false) {
+                paths.insert(ch.id);
+            }
+            let op = xtt_doc::ops::set(&mut store.doc, self.client, ch.id, value);
+            let stamp = op.stamp();
+            store.apply(&op);
+            self.outbox.push(op);
+            if path || tag == FieldTag::Deleted {
+                self.moved.push(ch.id);
+            }
+            if !touched.contains(&ch.id) {
+                touched.push(ch.id);
+            }
+            applied.push(FieldChange { stamp, ..ch.clone() });
+        }
+        if cancelling {
+            self.restored.extend(partial.iter().map(|&id| (id, true)));
+        }
+        for &id in &touched {
+            let Some(arrow) = store.doc.get(id).filter(|e| e.kind == ElementKind::Arrow) else { continue };
+            // An arrow the entry only created or deleted: note where its shapes are now.
+            let seen = entry.seen.entry(id).or_insert_with(|| attached(store, arrow).map(|(s, t)| (s, t, t)).collect());
+            if !arrow.is_live() || !paths.contains(&id) || partial.contains(&id) {
+                continue;
+            }
+            let unmoved = attached(store, arrow).all(|(shape, now)| {
+                let then = seen.iter().find(|s| s.0 == shape);
+                then.is_none_or(|&(_, before, after)| now == if undo { before } else { after })
+                    || store.doc.get_live(shape).is_none()
+            });
+            self.restored.push((id, unmoved));
+        }
+        (applied, touched)
     }
 }
 

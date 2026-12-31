@@ -75,7 +75,7 @@ impl H {
         let mut e = self.store.doc.get(id).unwrap().clone();
         e.routing = Routing::Straight;
         (e.transform, e.points) = geom::path_from_abs(&arrows::path_ends(&e).unwrap(), 0.0);
-        let (t, pts) = arrows::routed(&self.store, &e).unwrap_or((e.transform, e.points.clone()));
+        let (t, pts) = arrows::routed(&self.store, &e, arrows::RELEASE_OBSTACLE_LIMIT).unwrap_or((e.transform, e.points.clone()));
         let store = &mut self.store;
         self.tools.editor.derived(|ed| {
             ed.set(store, id, Field::Routing(Routing::Straight));
@@ -1186,7 +1186,7 @@ impl H {
         assert_eq!(e.transform.rotation, 0.0);
         let path = self.path(id);
         assert!(path.windows(2).all(|w| approx(w[0].x, w[1].x) || approx(w[0].y, w[1].y)), "{path:?}");
-        let (t, pts) = arrows::elbow(&self.store, &e).unwrap();
+        let (t, pts) = arrows::elbow(&self.store, &e, arrows::RELEASE_OBSTACLE_LIMIT).unwrap();
         let want: Vec<Point> = pts.iter().map(|p| pt(t.x + p.x, t.y + p.y)).collect();
         assert_eq!(path.len(), want.len(), "{path:?} != {want:?}");
         assert!(path.iter().zip(&want).all(|(a, b)| dist(*a, *b) < 1e-2), "{path:?} != {want:?}");
@@ -1760,3 +1760,21 @@ fn the_arrow_type_is_not_remembered_for_new_arrows() {
     let next = h.arrow(Tool::Arrow, &[(100.0, 500.0), (400.0, 700.0)]);
     assert_eq!(h.el(next).routing, Routing::Elbow);
 }
+
+#[test]
+fn switching_to_elbow_goes_around_a_shape() {
+    let mut h = H::new();
+    let id = h.arrow(Tool::Arrow, &[(100.0, 100.0), (600.0, 100.0)]);
+    h.click_select(&[id]);
+    h.choose(Routing::Straight);
+    h.rect(300.0, 50.0, 100.0, 100.0);
+    h.click_select(&[id]);
+    h.choose(Routing::Elbow);
+    let path = h.path(id);
+    assert!(path.len() > 2, "{path:?}");
+    h.assert_elbow(id);
+}
+
+mod avoid;
+mod drop;
+mod shift;

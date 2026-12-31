@@ -798,13 +798,39 @@ impl Tools {
     /// its undo step. For writes followed by `commit`, which `after_event` would miss.
     pub(crate) fn reroute_moved(&mut self, ctx: &mut Ctx) {
         let moved = self.editor.take_moved();
-        arrows::update_bound_arrows(self, ctx, &moved);
+        arrows::update_bound_arrows(self, ctx, &moved, &[]);
+    }
+
+    /// Finish a change that placed or reshaped `changed`, inside its undo step: route the
+    /// arrows attached to them with the release limit, and those they now cross around them.
+    /// Call with the gesture over and the selection set, before `commit`.
+    pub(crate) fn release(&mut self, ctx: &mut Ctx, changed: &[ElementId]) {
+        if !self.editor.tx_changed() {
+            return;
+        }
+        let mut moved = self.editor.take_moved();
+        moved.extend_from_slice(changed);
+        arrows::update_bound_arrows(self, ctx, &moved, &[]);
+        arrows::route_around_dropped(self, ctx, changed);
+    }
+
+    /// How many obstacles a route may go around just now.
+    pub(crate) fn obstacle_limit(&self) -> usize {
+        match self.state {
+            State::Moving { .. }
+            | State::Resizing { .. }
+            | State::Rotating { .. }
+            | State::DrawShape { .. }
+            | State::DrawPath { .. } => arrows::DRAG_OBSTACLE_LIMIT,
+            _ => arrows::RELEASE_OBSTACLE_LIMIT,
+        }
     }
 
     fn after_event(&mut self, ctx: &mut Ctx) {
         let moved = self.editor.take_moved();
+        let restored = self.editor.take_restored();
         if !moved.is_empty() {
-            arrows::update_bound_arrows(self, ctx, &moved);
+            arrows::update_bound_arrows(self, ctx, &moved, &restored);
             self.editor.take_moved();
         }
     }
@@ -1022,22 +1048,10 @@ impl Tools {
     pub fn cancel(&mut self, ctx: &mut Ctx) {
         let state = std::mem::replace(&mut self.state, State::Idle);
         match state {
-            State::Moving { origins, .. } => {
-                for (id, t) in origins {
-                    self.editor.set(ctx.store, id, Field::Transform(t));
-                }
-                self.editor.discard();
-            }
-            State::Resizing { origins, .. } | State::Rotating { origins, .. } => {
-                for e in origins {
-                    self.editor.set(ctx.store, e.id, Field::Transform(e.transform));
-                    if is_path_kind(e.kind) {
-                        self.editor.set(ctx.store, e.id, Field::Points(e.points.clone()));
-                        self.editor.set(ctx.store, e.id, Field::Bindings(e.bindings));
-                    }
-                    self.editor.set(ctx.store, e.id, Field::FontSize(e.font_size));
-                }
-                self.editor.discard();
+            State::Moving { .. } | State::Resizing { .. } | State::Rotating { .. } => {
+                self.editor.rollback(ctx.store);
+                // Here, not left to the next event: `set_tool` cancels without one.
+                self.after_event(ctx);
             }
             State::DrawShape { id: Some(id), .. } | State::DrawPath { id, .. } => {
                 self.editor.set(ctx.store, id, Field::Deleted(true));
@@ -1312,7 +1326,7 @@ impl Tools {
                     t.h = height_for_label(e, m.y).copysign(t.h);
                     t.y = cy - t.h / 2.0;
                     self.editor.set(ctx.store, edit.id, Field::Transform(t));
-                    self.reroute_moved(ctx);
+                    self.release(ctx, &[edit.id]);
                 }
                 self.editor.commit();
             }
@@ -1326,8 +1340,8 @@ impl Tools {
                     let mut t = e.transform;
                     t.h = m.y;
                     self.editor.set(ctx.store, edit.id, Field::Transform(t));
+                    self.release(ctx, &[edit.id]);
                 }
-                self.reroute_moved(ctx);
                 self.editor.commit();
             }
         }
