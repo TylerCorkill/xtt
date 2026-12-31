@@ -101,7 +101,7 @@ fn ports(end: &End, wall: Edges) -> Vec<Port> {
         End::Shape { form, transform, .. } => (form, normalized(transform)),
     };
     if form.def.is_some_and(|d| !d.pins.is_empty()) {
-        return pins::dot_anchors(form).into_iter().map(|a| port_at(form, &t, a, wall)).collect();
+        return pins::dot_anchors(form).into_iter().flat_map(|a| ports_at(form, &t, a, wall)).collect();
     }
     let c = center(&t);
     let b = upright(end);
@@ -132,10 +132,18 @@ fn ports(end: &End, wall: Edges) -> Vec<Port> {
         .collect()
 }
 
-/// The port at the anchor `a`: from that spot straight out to `wall`.
-fn port_at(form: Form, t: &Transform, a: Point, wall: Edges) -> Port {
+/// The ports at the anchor `a`: one, the way it faces. A library shape's point in the middle
+/// of its box, such as Collate's, can be left from either side.
+fn ports_at(form: Form, t: &Transform, a: Point, wall: Edges) -> Vec<Port> {
     let tip = pins::point(t, a);
     let out = pins::direction(form, t, a);
+    let port = |out| port_from(tip, out, wall);
+    let middle = form.def.is_some() && (a.x - 0.5).abs() <= 1e-3 && (a.y - 0.5).abs() <= 1e-3;
+    if middle { vec![port(out), port(pt(-out.x, -out.y))] } else { vec![port(out)] }
+}
+
+/// The port from `tip` straight out to `wall`.
+fn port_from(tip: Point, out: Point, wall: Edges) -> Port {
     let (stub, dir) = if out.x > 0.0 {
         (pt(wall.x1, tip.y), RIGHT)
     } else if out.x < 0.0 {
@@ -155,7 +163,7 @@ fn pinned(end: &End) -> bool {
 /// The ports a path may use: all of [`ports`], or a pinned end's one.
 fn open(end: &End, wall: Edges) -> Vec<Port> {
     let End::Shape { form, transform, pin: Some(anchor) } = *end else { return ports(end, wall) };
-    vec![port_at(form, &transform, anchor, wall)]
+    ports_at(form, &transform, anchor, wall)
 }
 
 /// [`overlapped`] with a pin: the walls are ignored, but a pinned end is still left the way

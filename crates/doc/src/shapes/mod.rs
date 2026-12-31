@@ -92,6 +92,8 @@ pub struct ShapeDef {
     /// Such as `flow.database`. Passes [`crate::validate::shape_id`].
     pub id: &'static str,
     pub name: &'static str,
+    /// Other words people search for, lowercase and space-separated.
+    pub words: &'static str,
     /// Default size, and the coordinate space of everything below.
     pub width: f32,
     pub height: f32,
@@ -122,6 +124,7 @@ impl ShapeDef {
     pub const DEFAULT: ShapeDef = ShapeDef {
         id: "",
         name: "",
+        words: "",
         width: 0.0,
         height: 0.0,
         outline: &[],

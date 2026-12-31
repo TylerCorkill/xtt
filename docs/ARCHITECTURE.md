@@ -35,6 +35,7 @@ Releasing a change to the stored format is in [`RELEASE.md`](RELEASE.md).
 only an id (`flow.database`); `shapes::of` finds its `ShapeDef`, and an unknown or empty id
 finds nothing, so it stays a rectangle. Entries are Rust constants in the coordinates of their
 default size; `ShapeDef::geometry`, `label_area` and `attachments` stretch them to a box.
+`ShapeDef::words` holds the other words people search for.
 To add a pack: write `shapes/<pack>.rs` with a `pub const PACK: Pack`, then add its `mod` line
 and its line in `shapes::PACKS`, in the order given there. The tests in `shapes/tests.rs` run
 over every entry. Ids are permanent once released. Entries that exist only for tests are in

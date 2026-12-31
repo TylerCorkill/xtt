@@ -139,9 +139,10 @@ impl Solid {
     }
 }
 
-/// How far from the centre of `t` the farthest crossing of the unit direction `u` is, `None`
-/// when there is none beyond the centre.
+/// How far from the centre of `t` the farthest crossing of the unit direction `u` is: zero
+/// when the outline only passes through the centre that way, such as Collate's middle, and
+/// `None` when there is no crossing from the centre on.
 pub(crate) fn reach(def: &ShapeDef, t: &Transform, u: Point) -> Option<f32> {
     let solid = Solid::new(def, t)?;
-    solid.crossings(center(t), u).filter(|s| *s > 1e-4).max_by(f32::total_cmp)
+    solid.crossings(center(t), u).filter(|s| *s > -1e-3).max_by(f32::total_cmp).map(|s| s.max(0.0))
 }

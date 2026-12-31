@@ -215,6 +215,26 @@ fn both_shared_functions_cover_built_ins_sticky_notes_and_library_shapes() {
 }
 
 #[test]
+fn arrows_attach_to_the_outline_of_merge_collate_and_summing_junction() {
+    // Each a point of the box that is well off the outline.
+    for (id, off) in [("flow.merge", pt(0.0, 80.0)), ("flow.collate", pt(0.0, 44.0)), ("flow.summing-junction", pt(0.0, 0.0))]
+    {
+        let d = def(id);
+        let e = shape_el(id, t(0.0, 0.0, d.width, d.height, 0.0));
+        assert!(dist(geom::nearest_outline_point(&e, off), off) > 10.0, "{id}");
+    }
+    // Sideways, Collate's outline is only its middle crossing: straight and elbow arrows end there.
+    let d = def("flow.collate");
+    let e = shape_el(d.id, t(0.0, 0.0, d.width, d.height, 0.0));
+    for (way, from) in [(-1.0, pt(-500.0, 44.0)), (1.0, pt(576.0, 44.0))] {
+        let tip = straight_tip(&e, from);
+        assert!(dist(tip, pt(38.0 + way * arrows::BIND_GAP, 44.0)) < 1e-2, "{tip:?}");
+        let path = route(pins::end_of(&e, None), End::Free(from), false);
+        assert!(dist(path[0], pt(38.0, 44.0)) < 1e-2 && path.len() == 2, "{path:?}");
+    }
+}
+
+#[test]
 fn unknown_and_empty_ids_are_rectangles() {
     let mut rect = Element::new(ElementId::new(), ElementKind::Rectangle);
     rect.transform = t(0.0, 0.0, 200.0, 100.0, 0.3);

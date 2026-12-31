@@ -120,7 +120,8 @@ fn flowchart_matches_the_ticket() {
         ("flow.preparation", "Preparation", (144.0, 76.0), (24.0, 0.0, 96.0, 76.0)),
         ("flow.delay", "Delay", (144.0, 76.0), (0.0, 0.0, 134.0, 76.0)),
     ];
-    assert_eq!(all().map(|s| s.id).collect::<Vec<_>>(), expected.map(|e| e.0));
+    let first = &flowchart_pack().shapes[..expected.len()];
+    assert_eq!(first.iter().map(|s| s.id).collect::<Vec<_>>(), expected.map(|e| e.0));
     for (id, name, size, (x, y, w, h)) in expected {
         let s = get(id).unwrap();
         assert_eq!((s.name, (s.width, s.height)), (name, size));
@@ -133,6 +134,61 @@ fn flowchart_matches_the_ticket() {
     let multi = get("flow.multi-document").unwrap();
     assert_eq!((multi.pins[2].x, multi.pins[2].y), (61.0, 80.0));
     assert_eq!(multi.geometry(rect(0.0, 0.0, 144.0, 92.0), 0.1).unwrap().outline.len(), 3);
+}
+
+fn flowchart_pack() -> &'static Pack {
+    PACKS.iter().find(|p| p.id == "flow").unwrap()
+}
+
+#[test]
+fn the_flowchart_pack_is_the_mocks_24() {
+    let ids = [
+        "process", "decision", "terminator", "data", "document", "multi-document", "database", "predefined",
+        "manual-input", "manual-operation", "preparation", "delay", "display", "stored-data",
+        "internal-storage", "connector", "off-page", "merge", "sort", "collate", "summing-junction", "or",
+        "card", "note",
+    ];
+    let found: Vec<&str> = flowchart_pack().shapes.iter().map(|s| s.id).collect();
+    assert_eq!(found, ids.map(|id| format!("flow.{id}")));
+    assert!(flowchart_pack().shapes.iter().all(|s| s.label != Label::None));
+}
+
+#[test]
+fn every_entry_has_a_name_and_search_words() {
+    for s in all() {
+        let words: Vec<&str> = s.words.split_whitespace().collect();
+        assert!(!s.name.is_empty() && !words.is_empty(), "{}", s.id);
+        assert_eq!(s.words, words.join(" ").to_lowercase(), "{}", s.id);
+    }
+}
+
+#[test]
+fn the_second_twelve_label_areas_are_inside_the_outline_and_clear_of_lines() {
+    // Inner lines may cross the label on these.
+    let crossed = ["flow.merge", "flow.sort", "flow.collate", "flow.summing-junction", "flow.or"];
+    for s in &flowchart_pack().shapes[12..] {
+        let Label::Centred(a) = s.label else { panic!("{}", s.id) };
+        let g = s.geometry(rect(0.0, 0.0, s.width, s.height), 0.01).unwrap();
+        for i in 0..=100 {
+            let t = i as f32 / 100.0;
+            let (x, y) = (a.x + a.w * t, a.y + a.h * t);
+            for q in [p(x, a.y), p(x, a.y + a.h), p(a.x, y), p(a.x + a.w, y)] {
+                let inside = g.outline.iter().any(|c| point_in_polygon(q, &c.points) || distance_to(c, q) <= 0.02);
+                assert!(inside, "{} {q:?}", s.id);
+            }
+        }
+        if crossed.contains(&s.id) {
+            continue;
+        }
+        for w in g.lines.iter().flat_map(|l| l.points.windows(2)) {
+            for i in 0..=100 {
+                let t = i as f32 / 100.0;
+                let q = p(w[0].x + (w[1].x - w[0].x) * t, w[0].y + (w[1].y - w[0].y) * t);
+                let within = q.x > a.x + 0.01 && q.x < a.x + a.w - 0.01 && q.y > a.y + 0.01 && q.y < a.y + a.h - 0.01;
+                assert!(!within, "{} {q:?}", s.id);
+            }
+        }
+    }
 }
 
 #[test]
