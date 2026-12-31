@@ -130,6 +130,12 @@ registration, production checklist) is `docs/AUTH.md`.
 
 ## Client
 * `app.rs` owns everything and runs a `requestAnimationFrame` loop; renders only when dirty.
+* `tools/router.rs` is the elbow arrow router (pure geometry). It keeps a 16-unit margin around
+  every box, the arrow's own two included. Where two boxes are closer than 32 units each keeps
+  half the gap (a free end closer than 16 takes the whole gap), and boxes that touch or overlap
+  leave no way between them. The cost of a path is its length plus 60 per bend; equal costs are
+  settled by the side left, then the side entered (bottom, top, right, left), then by staying on
+  the line halfway between the two ends, then by a fixed direction order.
 * `camera.rs` is the shared world↔screen contract (CSS px; renderer applies DPR).
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,

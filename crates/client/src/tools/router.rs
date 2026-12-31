@@ -5,11 +5,15 @@
 //! from a start port to an end port over the grid made of the walls' edges, the ports and
 //! the lines halfway between the two ends. Equal costs are settled by the start port, then
 //! the end port (bottom, top, right, left), then by staying on the halfway line.
+//!
+//! [`route`] looks at the two ends only and always answers; [`route_around`] also goes
+//! round a list of boxes, and can find that there is no way.
 
 use super::geom::{center, outline_point, pt, transform_aabb};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use xtt_doc::{ElementKind, Point, Transform};
+use xtt_protocol::Rect;
 
 /// Straight run out of a shape before the path can turn (world units).
 pub const MARGIN: f32 = 16.0;
@@ -45,6 +49,17 @@ impl Edges {
         Edges { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
     }
 
+    /// A rectangle's edges, whichever way round its sizes are.
+    fn from_rect(r: Rect) -> Edges {
+        let (x, y) = (r.x + r.w, r.y + r.h);
+        Edges { x0: r.x.min(x), y0: r.y.min(y), x1: r.x.max(x), y1: r.y.max(y) }
+    }
+
+    /// Whether the horizontal or vertical segment `a`–`b` passes through the inside.
+    fn crossed_by(self, a: Point, b: Point) -> bool {
+        a.x.min(b.x) < self.x1 && a.x.max(b.x) > self.x0 && a.y.min(b.y) < self.y1 && a.y.max(b.y) > self.y0
+    }
+
     fn grown(self, m: f32) -> Edges {
         Edges { x0: self.x0 - m, y0: self.y0 - m, x1: self.x1 + m, y1: self.y1 + m }
     }
@@ -68,10 +83,7 @@ fn normalized(t: Transform) -> Transform {
 fn upright(end: &End) -> Edges {
     match end {
         End::Free(p) => Edges::point(*p),
-        End::Shape { transform, .. } => {
-            let r = transform_aabb(&normalized(*transform));
-            Edges { x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h }
-        }
+        End::Shape { transform, .. } => Edges::from_rect(transform_aabb(&normalized(*transform))),
     }
 }
 
@@ -168,6 +180,80 @@ pub fn route(start: End, end: End, same_shape: bool) -> Vec<Point> {
     search(&ports(&start, wa), &ports(&end, wb), &walls, mid).unwrap_or_else(|| overlapped(&start, &end))
 }
 
+/// Like [`route`], but clear of `obstacles` as well as the two end shapes: upright boxes (as
+/// `geom::element_aabb` gives them) that must not include the end shapes themselves. Every
+/// box keeps [`MARGIN`] around it, shrunk where a neighbour or a free end is closer, and
+/// boxes that touch or overlap leave no way between them. `None` when there is no route or
+/// an end is not finite. Obstacles that are not finite are skipped. Both ends on one shape
+/// (a self-loop) is [`route`]'s job.
+pub fn route_around(start: End, end: End, obstacles: &[Rect]) -> Option<Vec<Point>> {
+    let (a, b) = (upright(&start), upright(&end));
+    if !usable(a) || !usable(b) {
+        return None;
+    }
+    // The boxes to stay out of; an end shape's own is known by its index, not its numbers.
+    let mut boxes = Vec::with_capacity(obstacles.len() + 2);
+    let own = [(&start, a), (&end, b)].map(|(end, edges)| {
+        matches!(end, End::Shape { .. }).then(|| {
+            boxes.push(edges);
+            boxes.len() - 1
+        })
+    });
+    boxes.extend(obstacles.iter().map(|r| Edges::from_rect(*r)).filter(|e| usable(*e)));
+    let free = [&start, &end].map(|e| match e {
+        End::Free(p) => Some(*p),
+        End::Shape { .. } => None,
+    });
+    let walls = clearances(&boxes, free.into_iter().flatten());
+    let open_ports = |end: &End, own: Option<usize>| -> Vec<Port> {
+        let wall = own.map_or_else(|| upright(end), |i| walls[i]);
+        let clear = |p: &Port| walls.iter().enumerate().all(|(i, w)| Some(i) == own || !w.crossed_by(p.tip, p.stub));
+        ports(end, wall).into_iter().filter(clear).collect()
+    };
+    search(&open_ports(&start, own[0]), &open_ports(&end, own[1]), &walls, halfway(a, b))
+}
+
+/// Each box grown by its margin on every side. Two boxes closer than two margins meet halfway,
+/// and a box closer than one margin to a free end stops at that end.
+fn clearances(boxes: &[Edges], free: impl Iterator<Item = Point>) -> Vec<Edges> {
+    let mut walls: Vec<Edges> = boxes.iter().map(|b| b.grown(MARGIN)).collect();
+    for i in 0..boxes.len() {
+        for j in i + 1..boxes.len() {
+            let (a, b) = (boxes[i], boxes[j]);
+            let (gx, gy) = gaps(a, b);
+            if gx.max(gy) <= 0.0 || gx.max(gy) >= 2.0 * MARGIN {
+                continue;
+            }
+            // Only the facing sides, along the wider gap; each keeps its smallest value.
+            let (lo, hi) = if (gx >= gy && a.x0 < b.x0) || (gx < gy && a.y0 < b.y0) { (i, j) } else { (j, i) };
+            if gx >= gy {
+                let x = (boxes[lo].x1 + boxes[hi].x0) / 2.0;
+                walls[lo].x1 = walls[lo].x1.min(x);
+                walls[hi].x0 = walls[hi].x0.max(x);
+            } else {
+                let y = (boxes[lo].y1 + boxes[hi].y0) / 2.0;
+                walls[lo].y1 = walls[lo].y1.min(y);
+                walls[hi].y0 = walls[hi].y0.max(y);
+            }
+        }
+    }
+    for p in free {
+        for (b, w) in boxes.iter().zip(&mut walls) {
+            let (gx, gy) = gaps(*b, Edges::point(p));
+            if gx.max(gy) <= 0.0 || gx.max(gy) >= MARGIN {
+                continue;
+            }
+            match (gx >= gy, p.x > b.x1, p.y > b.y1) {
+                (true, true, _) => w.x1 = w.x1.min(p.x),
+                (true, false, _) => w.x0 = w.x0.max(p.x),
+                (false, _, true) => w.y1 = w.y1.min(p.y),
+                (false, _, false) => w.y0 = w.y0.max(p.y),
+            }
+        }
+    }
+    walls
+}
+
 /// Out of the top, round the top-right corner and into the right side.
 fn self_loop(shape: &End) -> Vec<Point> {
     let p = ports(shape, upright(shape).grown(LOOP_OUT));
@@ -243,6 +329,9 @@ fn index(lines: &[f32], v: f32) -> usize {
 /// A* over (grid node, direction of travel). The path never enters a wall's inside, though it
 /// may run along its edge.
 fn search(starts: &[Port], ends: &[Port], walls: &[Edges], mid: (Option<f32>, Option<f32>)) -> Option<Vec<Point>> {
+    if starts.is_empty() || ends.is_empty() {
+        return None;
+    }
     let stubs = || starts.iter().chain(ends).map(|p| p.stub);
     let xs = lines(walls.iter().flat_map(|w| [w.x0, w.x1]).chain(stubs().map(|p| p.x)).chain(mid.0));
     let ys = lines(walls.iter().flat_map(|w| [w.y0, w.y1]).chain(stubs().map(|p| p.y)).chain(mid.1));
@@ -529,5 +618,262 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn boxed(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn goes_round_a_box_between_and_ties_go_below() {
+        let (a, b) = (rect(0.0, 0.0, 100.0, 100.0), rect(400.0, 0.0, 100.0, 100.0));
+        // Over the top costs the same.
+        let got = route_around(a, b, &[boxed(200.0, 0.0, 100.0, 100.0)]);
+        assert_eq!(got, Some(pts(&[(50.0, 100.0), (50.0, 116.0), (450.0, 116.0), (450.0, 100.0)])));
+        assert_eq!(route_around(a, b, &[]), Some(route(a, b, false)));
+    }
+
+    #[test]
+    fn s_shape_bends_halfway() {
+        let (a, b) = (rect(0.0, 0.0, 100.0, 100.0), rect(300.0, 30.0, 100.0, 100.0));
+        let got = route_around(a, b, &[boxed(0.0, 500.0, 50.0, 50.0)]);
+        assert_eq!(got, Some(pts(&[(100.0, 50.0), (200.0, 50.0), (200.0, 80.0), (300.0, 80.0)])));
+    }
+
+    #[test]
+    fn passes_through_a_narrow_gap() {
+        let walls = [boxed(100.0, -1000.0, 50.0, 995.0), boxed(100.0, 5.0, 50.0, 995.0)];
+        let got = route_around(free(0.0, 0.0), free(300.0, 0.0), &walls);
+        assert_eq!(got, Some(pts(&[(0.0, 0.0), (300.0, 0.0)])));
+    }
+
+    /// A ring of boxes round the origin's neighbourhood, neighbours sharing `overlap` units.
+    fn ring(overlap: f32) -> [Rect; 4] {
+        let o = overlap;
+        [
+            boxed(-100.0, -100.0, 200.0, 40.0),
+            boxed(-100.0, 60.0, 200.0, 40.0),
+            boxed(-100.0, -60.0 - o, 40.0, 120.0 + 2.0 * o),
+            boxed(60.0, -60.0 - o, 40.0, 120.0 + 2.0 * o),
+        ]
+    }
+
+    #[test]
+    fn closed_in_end_has_no_route() {
+        let (a, b) = (rect(500.0, 0.0, 100.0, 100.0), rect(-10.0, -10.0, 20.0, 20.0));
+        for overlap in [10.0, 0.0] {
+            assert_eq!(route_around(a, b, &ring(overlap)), None, "overlap {overlap}");
+            assert_eq!(route_around(free(0.0, 0.0), a, &ring(overlap)), None);
+        }
+        // A gap between them lets it through, however small.
+        assert!(route_around(a, b, &ring(-2.0)).is_some());
+        // The two end shapes overlapping still leaves their outer sides.
+        assert!(route_around(rect(0.0, 0.0, 100.0, 100.0), rect(80.0, 80.0, 100.0, 100.0), &[]).is_some());
+    }
+
+    #[test]
+    fn free_ends_around_boxes() {
+        let wall = [boxed(100.0, -50.0, 50.0, 100.0)];
+        let got = route_around(free(0.0, 0.0), free(300.0, 0.0), &wall);
+        assert_eq!(got, Some(pts(&[(0.0, 0.0), (0.0, 66.0), (300.0, 66.0), (300.0, 0.0)])));
+        // Within the margin the box gives way; inside the box there is no route.
+        let got = route_around(free(0.0, 0.0), free(95.0, 0.0), &wall);
+        assert_eq!(got, Some(pts(&[(0.0, 0.0), (95.0, 0.0)])));
+        assert_eq!(route_around(free(0.0, 0.0), free(120.0, 0.0), &wall), None);
+        assert_eq!(route_around(free(3.0, 3.0), free(3.0, 3.0), &[]), Some(pts(&[(3.0, 3.0), (3.0, 3.0)])));
+    }
+
+    #[test]
+    fn negative_sizes_and_non_finite_input() {
+        let (a, b) = (rect(0.0, 0.0, 100.0, 100.0), rect(400.0, 0.0, 100.0, 100.0));
+        let plain = route_around(a, b, &[boxed(200.0, 0.0, 100.0, 100.0)]);
+        let odd =
+            [boxed(300.0, 100.0, -100.0, -100.0), boxed(f32::NAN, 0.0, 9.0, 9.0), boxed(0.0, 0.0, f32::INFINITY, 1.0)];
+        assert_eq!(route_around(a, b, &odd), plain);
+        assert_eq!(route_around(rect(100.0, 100.0, -100.0, -100.0), b, &odd), plain);
+        assert_eq!(route_around(free(f32::NAN, 0.0), b, &[]), None);
+        assert_eq!(route_around(a, rect(0.0, f32::INFINITY, 1.0, 1.0), &[]), None);
+    }
+
+    #[test]
+    fn nearly_equal_grid_lines_leave_the_ends_exact() {
+        let a = rect(12741.883, 4168.985, 150.478, 94.696);
+        let b = rect(13200.0, 4000.0, 100.0, 100.0);
+        // An obstacle whose margin line is 0.0075 above the start's top stub line.
+        let near = boxed(12600.0, 4100.0, 40.0, 4168.985 - 32.0 - 0.0075 - 4100.0);
+        let stub = 4168.985f32 - MARGIN;
+        let line = near.y + near.h + MARGIN;
+        assert!((0.005..0.01).contains(&(stub - line)), "{}", stub - line);
+        let got = route_around(a, b, &[near]).unwrap();
+        let want = route(a, b, false);
+        assert_eq!((got.first(), got.last()), (want.first(), want.last()));
+    }
+
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+    }
+
+    /// The test's own reading of the margins: each box grown per side, then shrunk a hair so
+    /// that edges which meet count as open.
+    fn allowed_walls(boxes: &[Edges], free: &[Point]) -> (Vec<[f32; 4]>, Vec<Edges>) {
+        // Margins in direction order: bottom, top, right, left.
+        let mut m = vec![[MARGIN; 4]; boxes.len()];
+        let others = boxes.iter().map(|b| (*b, true)).chain(free.iter().map(|p| (Edges::point(*p), false)));
+        for (other, is_box) in others {
+            for (i, b) in boxes.iter().enumerate() {
+                let (gx, gy) = gaps(*b, other);
+                let gap = gx.max(gy);
+                let keep = if is_box { gap / 2.0 } else { gap };
+                if gap <= 0.0 || keep >= MARGIN {
+                    continue;
+                }
+                let side = match gx >= gy {
+                    true if other.x0 > b.x1 => RIGHT,
+                    true => LEFT,
+                    false if other.y0 > b.y1 => DOWN,
+                    false => UP,
+                };
+                m[i][side] = m[i][side].min(keep);
+            }
+        }
+        let walls = boxes
+            .iter()
+            .zip(&m)
+            .map(|(b, m)| {
+                let e = 0.004;
+                Edges { x0: b.x0 - m[LEFT] + e, y0: b.y0 - m[UP] + e, x1: b.x1 + m[RIGHT] - e, y1: b.y1 + m[DOWN] - e }
+            })
+            .collect();
+        (m, walls)
+    }
+
+    /// Whether any open way joins the two sets of first steps: a flood fill over every wall
+    /// edge and step, and the points halfway between them.
+    fn flood(walls: &[Edges], from: &[Point], to: &[Point]) -> bool {
+        let axis = |of: fn(Point) -> f32, lo: fn(&Edges) -> f32, hi: fn(&Edges) -> f32| {
+            let l = lines(walls.iter().flat_map(|w| [lo(w), hi(w)]).chain(from.iter().chain(to).map(|p| of(*p))));
+            let halves: Vec<f32> = l.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect();
+            lines(l.into_iter().chain(halves))
+        };
+        let xs = axis(|p| p.x, |w| w.x0, |w| w.x1);
+        let ys = axis(|p| p.y, |w| w.y0, |w| w.y1);
+        let nx = xs.len();
+        let mut seen = vec![false; nx * ys.len()];
+        for w in walls {
+            for j in ys.partition_point(|&y| y <= w.y0)..ys.partition_point(|&y| y < w.y1) {
+                for i in xs.partition_point(|&x| x <= w.x0)..xs.partition_point(|&x| x < w.x1) {
+                    seen[j * nx + i] = true;
+                }
+            }
+        }
+        let node = |p: &Point| index(&ys, p.y) * nx + index(&xs, p.x);
+        let mut stack: Vec<usize> = from.iter().map(node).filter(|&n| !seen[n]).collect();
+        stack.iter().for_each(|&n| seen[n] = true);
+        let goals: Vec<usize> = to.iter().map(node).collect();
+        while let Some(n) = stack.pop() {
+            if goals.contains(&n) {
+                return true;
+            }
+            let (i, j) = (n % nx, n / nx);
+            let next = [
+                (i + 1 < nx).then(|| n + 1),
+                (i > 0).then(|| n - 1),
+                (j + 1 < ys.len()).then(|| n + nx),
+                (j > 0).then(|| n - nx),
+            ];
+            for m in next.into_iter().flatten() {
+                if !seen[m] {
+                    seen[m] = true;
+                    stack.push(m);
+                }
+            }
+        }
+        false
+    }
+
+    fn random_board(seed: u64) -> (End, End, Vec<Rect>) {
+        let mut r = XorShift(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let n = if seed % 100 == 99 { 200 } else { 5 + r.below(46) };
+        let origin = if seed.is_multiple_of(4) { 10_000.0 + r.below(5000) as f32 } else { 0.0 };
+        // Some boards have fractional coordinates, the rest whole ones.
+        let unit = if seed.is_multiple_of(3) { 0.001 } else { 1.0 };
+        let span = (n as f64).sqrt() * 130.0;
+        let mut value = |lo: f64, range: f64| lo as f32 + r.below((range / unit) as u64) as f32 * unit as f32;
+        let mut boxes: Vec<Rect> = (0..n)
+            .map(|_| {
+                let (x, y) = (origin + value(0.0, span), origin + value(0.0, span));
+                boxed(x, y, value(10.0, 120.0), value(10.0, 120.0))
+            })
+            .collect();
+        let end = |i: usize| {
+            let b = boxes[i];
+            if (seed + i as u64).is_multiple_of(5) { free(b.x, b.y) } else { rect(b.x, b.y, b.w, b.h) }
+        };
+        let (a, b) = (end(0), end(1));
+        boxes.drain(..2);
+        (a, b, boxes)
+    }
+
+    #[test]
+    fn random_boards() {
+        let mut found = 0;
+        for seed in 0..1000 {
+            let (a, b, obstacles) = random_board(seed);
+            let got = route_around(a, b, &obstacles);
+            assert_eq!(got, route_around(a, b, &obstacles), "seed {seed}");
+            let reversed: Vec<Rect> = obstacles.iter().rev().copied().collect();
+            assert_eq!(got, route_around(a, b, &reversed), "seed {seed}");
+
+            let shapes = [a, b].map(|e| matches!(e, End::Shape { .. }));
+            let own: Vec<Edges> =
+                [(shapes[0], a), (shapes[1], b)].iter().filter(|s| s.0).map(|s| upright(&s.1)).collect();
+            let own_index = [shapes[0].then_some(0), shapes[1].then_some(usize::from(shapes[0]))];
+            let boxes: Vec<Edges> = own.iter().copied().chain(obstacles.iter().map(|r| Edges::from_rect(*r))).collect();
+            let free: Vec<Point> =
+                [a, b].iter().filter_map(|e| if let End::Free(p) = e { Some(*p) } else { None }).collect();
+            let (margins, walls) = allowed_walls(&boxes, &free);
+            let firsts = |end: End, own: Option<usize>| -> Vec<Point> {
+                let Some(own) = own else {
+                    let End::Free(p) = end else { unreachable!() };
+                    return vec![p];
+                };
+                let (b, m) = (boxes[own], margins[own]);
+                let (cx, cy) = (b.x0 + (b.x1 - b.x0) / 2.0, b.y0 + (b.y1 - b.y0) / 2.0);
+                let steps = [
+                    (pt(cx, b.y1), pt(cx, b.y1 + m[DOWN])),
+                    (pt(cx, b.y0), pt(cx, b.y0 - m[UP])),
+                    (pt(b.x1, cy), pt(b.x1 + m[RIGHT], cy)),
+                    (pt(b.x0, cy), pt(b.x0 - m[LEFT], cy)),
+                ];
+                let clear =
+                    |s: &(Point, Point)| walls.iter().enumerate().all(|(i, w)| i == own || !w.crossed_by(s.0, s.1));
+                steps.into_iter().filter(clear).map(|s| s.1).collect()
+            };
+            let reachable = flood(&walls, &firsts(a, own_index[0]), &firsts(b, own_index[1]));
+            assert_eq!(got.is_some(), reachable, "seed {seed}: {got:?}");
+
+            let Some(p) = got else { continue };
+            found += 1;
+            for (i, s) in p.windows(2).enumerate() {
+                assert!(s[0].x == s[1].x || s[0].y == s[1].y, "seed {seed}: {p:?}");
+                for (j, (raw, wall)) in boxes.iter().zip(&walls).enumerate() {
+                    assert!(!raw.grown(-0.004).crossed_by(s[0], s[1]), "seed {seed}: segment {i} enters box {j}");
+                    let own_step = (i == 0 && own_index[0] == Some(j)) || (i == p.len() - 2 && own_index[1] == Some(j));
+                    assert!(
+                        own_step || !wall.grown(-0.004).crossed_by(s[0], s[1]),
+                        "seed {seed}: segment {i} is too close to box {j}"
+                    );
+                }
+            }
+        }
+        // Both answers are well represented.
+        assert!((100..990).contains(&found), "{found} routes");
     }
 }
