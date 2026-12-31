@@ -41,6 +41,19 @@ and its line in `shapes::PACKS`, in the order given there. The tests in `shapes/
 over every entry. Ids are permanent once released. Entries that exist only for tests are in
 `shapes/testing.rs` (feature `testing`).
 
+### Shape catalogue size
+Brotli bytes of the board page's assets after `make dist`, with the flowchart pack as is, cut to
+slice 2.1's twelve shapes, and empty (measured 30 December 2026):
+
+| Flowchart pack | Bytes | Added to empty | Per shape |
+|---|---|---|---|
+| empty | 1,520,837 | | |
+| 12 shapes | 1,521,907 | 1,070 | 89 |
+| 24 shapes, with search words | 1,523,406 | 2,569 | 107 |
+
+At 107 bytes a shape, 152 shapes come to about 16,300 bytes, under the 150,000 above which
+packs would load on demand.
+
 ## Consistency model
 * Element fields are **LWW registers** stamped `(lamport, client_id)`; `Document::apply` is
   commutative/idempotent → all replicas converge regardless of order. Deletion is a tombstone field.
