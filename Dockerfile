@@ -30,6 +30,8 @@ RUN cd frontend && npm ci
 COPY frontend frontend
 COPY scripts/dist-web.sh scripts/
 COPY --from=build /src/frontend/src/pkg frontend/src/pkg
+# Umami website id (not a secret); unset builds pages with no tracker.
+ARG PUBLIC_UMAMI_WEBSITE_ID
 RUN cd frontend && npm run build \
  && cd .. && scripts/dist-web.sh web /src/dist
 

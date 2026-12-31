@@ -19,6 +19,9 @@ lock · style panel (stroke, fill, width, dash, arrowheads, opacity, font size) 
 presence avatars, remote selections · offline edit queue + reconnect resync · persistence · PNG export ·
 light/dark · keyboard shortcuts (`?`).
 
+## Privacy
+[xtt.me](https://xtt.me) counts page views and a few actions, such as sharing a board, with a self-hosted copy of Umami; it sends no board content, board or invite links, names or emails, and it respects Do Not Track. A copy you host yourself sends nothing.
+
 ## Test
 ```sh
 make test           # cargo test --workspace (unit, property, server + black-box integration)
