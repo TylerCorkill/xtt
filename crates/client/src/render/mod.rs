@@ -37,6 +37,9 @@ use xtt_protocol::Rect;
 pub struct Overlay {
     /// Local selection: bounding boxes with handles.
     pub selection: Vec<SelectionBox>,
+    /// The horizontal and vertical segments of the selected elbow arrow (world space). Those
+    /// long enough on screen get a handle in the middle.
+    pub segments: Vec<[Point; 2]>,
     /// Marquee drag rectangle (world space).
     pub marquee: Option<Rect>,
     /// Element being drawn right now (not yet committed), rendered like a normal element.

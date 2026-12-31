@@ -134,6 +134,10 @@ pub const REMOTE_SEL_STROKE_PX: f32 = 2.0;
 pub const REMOTE_SEL_OFFSET_PX: f32 = 3.0;
 pub const MARQUEE_ALPHA: u8 = 20; // 8 %
 pub const HANDLE_PX: f32 = 8.0;
+/// Diameter of an arrow's segment handle.
+pub const SEGMENT_HANDLE_PX: f32 = 10.0;
+/// Shortest segment with a handle.
+pub const SEGMENT_HANDLE_MIN_PX: f32 = 20.0;
 pub const ROTATE_HANDLE_PX: f32 = 10.0;
 pub const ROTATE_HANDLE_OFFSET_PX: f32 = 16.0;
 pub const CURSOR_LABEL_FONT_PX: f32 = 12.0;

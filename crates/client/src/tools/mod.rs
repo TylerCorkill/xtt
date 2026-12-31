@@ -17,6 +17,7 @@ pub mod draw;
 pub mod edit;
 pub mod geom;
 pub mod router;
+pub mod segments;
 pub mod select;
 #[cfg(test)]
 mod tests;
@@ -381,6 +382,8 @@ pub const DEFAULT_SHAPE_SIZE: f32 = 100.0;
 /// Screen-px constants shared with the renderer's overlay pass (see eng4 notes).
 pub const HANDLE_SIZE_PX: f32 = crate::render::style::HANDLE_PX;
 pub const HANDLE_HIT_PX: f32 = 7.0;
+/// Segments shorter than this on screen get no handle.
+pub const SEGMENT_HANDLE_MIN_PX: f32 = crate::render::style::SEGMENT_HANDLE_MIN_PX;
 pub const ROTATE_HANDLE_OFFSET_PX: f32 = crate::render::style::ROTATE_HANDLE_OFFSET_PX;
 /// Arrow endpoints within this many screen px of a shape bind to it.
 pub const BIND_DISTANCE_PX: f32 = 8.0;
@@ -701,8 +704,15 @@ impl Tools {
         if self.tool == Tool::Select
             && let Some(p) = self.last_pointer
         {
+            let segment = self.segment_at(store, camera, p.world, p.is_touch);
+            if let Some(s) = segment.filter(|s| s.dot) {
+                return Some(s.cursor());
+            }
             if let Some((h, f)) = self.handle_at(store, camera, p.world) {
                 return Some(h.cursor(f.rot));
+            }
+            if let Some(s) = segment {
+                return Some(s.cursor());
             }
             if self.hover.is_some() {
                 return Some("move");
@@ -1171,6 +1181,7 @@ impl Tools {
             overlay.preview = Some(pv);
         }
         overlay.hover = None;
+        overlay.segments.clear();
         overlay.show_grid = self.show_grid;
         overlay.editing_text = self.editing.as_ref().filter(|e| !e.is_new).map(|e| e.id);
         overlay.erasing.clear();
@@ -1198,6 +1209,14 @@ impl Tools {
             if let Some(f) = self.selection_frame(store) {
                 overlay.selection.push(SelectionBox { id: None, rect: f.rect(), rotation: 0.0, show_handles: handles });
             }
+        }
+        if handles && let Some(arrow) = self.segment_arrow(store) {
+            let world = |p: &Point| arrow.local_to_world(*p);
+            let square = |w: &[Point]| {
+                let (a, b) = (world(&w[0]), world(&w[1]));
+                segments::orientation(a, b).map(|_| [a, b])
+            };
+            overlay.segments.extend(arrow.points.windows(2).filter_map(square));
         }
         if let (State::Marquee { start, .. }, Some(p)) = (&self.state, self.last_pointer) {
             overlay.marquee = Some(rect_from_points(*start, p.world));

@@ -245,7 +245,7 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
 
 | Tool | Key | Alt | Behaviour |
 |---|---|---|---|
-| Select | V | 1 | Click selects, shift-click toggles, drag on empty canvas = marquee (touching items, like Excalidraw: fully-contained only; alt = touching). Drag selected = move; 8 handles resize (shift = keep aspect, alt = from centre); rotate handle above top edge (shift = 15° snaps). Double-click text/sticky → edit text; double-click a rectangle, rounded rectangle, ellipse or diamond (anywhere inside, filled or not) → edit its label; double-click empty → new text. Enter on a single selected element does the same. |
+| Select | V | 1 | Click selects, shift-click toggles, drag on empty canvas = marquee (touching items, like Excalidraw: fully-contained only; alt = touching). Drag selected = move; 8 handles resize (shift = keep aspect, alt = from centre); rotate handle above top edge (shift = 15° snaps). A selected elbow arrow also has a handle on each segment, and the pointer over a segment shows the matching resize cursor. Double-click text/sticky → edit text; double-click a rectangle, rounded rectangle, ellipse or diamond (anywhere inside, filled or not) → edit its label; double-click empty → new text. Enter on a single selected element does the same. |
 | Hand | H | — | Drag pans. Space (hold) temporarily = hand from any tool. Middle-mouse drag & wheel/trackpad pan always work; ctrl/⌘+wheel or pinch zooms around pointer. |
 | Rectangle | R | 2 | Shares a toolbar button with Rounded rectangle; hovering the button opens a menu of both. R / 2 picks the last variant used, and pressing it again while a variant is active switches to the next. Drag from corner; shift = square; alt = from centre. Click without drag → 100×100 default centred on click. |
 | Rounded rectangle | R R | 2 2 | as rectangle. Corner radius is a quarter of the short side, capped at 32 world units, so it scales with the shape. |
@@ -268,7 +268,7 @@ circle SVG cursor.
 | State | Visual |
 |---|---|
 | Hover element (select tool) | 1.5 px outline `--accent` at 50 % alpha (renderer). |
-| Selected | 1 px `--accent` box, 8 white square handles 8×8 px with 1 px accent border, round rotate handle 16 px above; multi = one group box (dashed). |
+| Selected | 1 px `--accent` box, 8 white square handles 8×8 px with 1 px accent border, round rotate handle 16 px above; multi = one group box (dashed). One unlocked, upright elbow arrow also gets a round 10 px handle (`handle_fill`, 1 px accent border) in the middle of each horizontal or vertical segment of 20 px or more. A segment is found anywhere along it, within 7 px (20 px for touch); its handle wins over a resize handle, which wins over the rest of the segment. |
 | Marquee | fill `--accent` 8 % alpha, border 1 px `--accent`. |
 | Remote selection | 2 px outline in peer colour, offset 3 px outside the element box, plus a 10 px name tag pill at top-left (peer colour bg, peer ink text). |
 | Toolbar button | rest: transparent; hover: `--surface-hover`; pressed (`aria-pressed=true`): `--accent-soft` bg + `--accent` icon; focus-visible: 2 px `--focus` ring, 2 px offset; disabled: 40 % opacity, no hover. |
