@@ -1782,6 +1782,7 @@ mod avoid;
 mod carry;
 mod drop;
 mod ends;
+mod pins;
 mod follow;
 mod segment_drag;
 mod segments;

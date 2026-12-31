@@ -20,6 +20,7 @@ pub mod draw;
 pub mod edit;
 pub mod ends;
 pub mod geom;
+pub mod pins;
 pub mod router;
 pub mod segments;
 pub mod select;

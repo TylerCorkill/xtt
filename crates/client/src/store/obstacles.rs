@@ -7,6 +7,7 @@
 
 use super::{Store, rect_aabb};
 use crate::tools::geom::{element_aabb, transform_aabb};
+use crate::tools::pins;
 use crate::tools::router::End;
 use xtt_doc::{Element, ElementId, ElementKind, Point, Routing};
 use xtt_protocol::Rect;
@@ -103,11 +104,12 @@ impl Store {
             [first, .., last] => (*first, *last),
             _ => return None,
         };
-        let end = |target: Option<ElementId>, p: Point| match target.and_then(|id| self.doc.get_live(id)) {
-            Some(s) => End::Shape { kind: s.kind, transform: s.transform },
+        let end = |target: Option<ElementId>, anchor: Option<Point>, p: Point| match target.and_then(|id| self.doc.get_live(id)) {
+            Some(s) => pins::end_of(s, anchor),
             None => End::Free(arrow.local_to_world(p)),
         };
-        Some([end(arrow.bindings.start, first), end(arrow.bindings.end, last)])
+        let (b, a) = (arrow.bindings, arrow.anchors);
+        Some([end(b.start, a.start, first), end(b.end, a.end, last)])
     }
 
     /// The obstacles whose box touches `area`, with their boxes. `own` and `ends` are as for
@@ -255,7 +257,7 @@ mod tests {
 
     fn end_of(s: &Store, id: ElementId) -> End {
         let e = s.doc.get(id).unwrap();
-        End::Shape { kind: e.kind, transform: e.transform }
+        End::Shape { kind: e.kind, transform: e.transform, pin: None }
     }
 
     /// The path query for an arrow whose ends are inside nothing.

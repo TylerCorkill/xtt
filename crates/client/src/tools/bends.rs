@@ -1,6 +1,7 @@
 //! The geometry of hand-placed elbow paths: pure, on world points.
 
 use super::geom::{add, center, dist, hit_element, pt, rect_contains_point, rotate_about, sub, transform_aabb};
+use super::pins;
 use super::router::MARGIN;
 use super::segments::{SQUARE_EPS, orientation};
 use xtt_doc::geom::round_rect_radius;
@@ -220,7 +221,7 @@ fn project(shape: Shape, side: Side, c: f32) -> Option<Point> {
 }
 
 /// The point of the outline closest to `p`.
-fn closest((kind, t): Shape, p: Point) -> Point {
+pub(crate) fn closest((kind, t): Shape, p: Point) -> Point {
     let c = center(&t);
     let q = sub(rotate_about(p, c, -t.rotation), c);
     let (a, b) = (t.w.abs() / 2.0, t.h.abs() / 2.0);
@@ -327,6 +328,27 @@ fn move_end(was: Shape, now: Shape, tip: Point, side: Side) -> Point {
     on_old.then(|| project(now, side, c)).flatten().unwrap_or_else(|| closest(now, side.on_box(upright(now), c)))
 }
 
+/// The side an end pinned at `anchor` leaves from.
+fn pin_side((kind, t): Shape, anchor: Point) -> Side {
+    let out = pins::direction(kind, &t, anchor);
+    Side::ALL.into_iter().find(|s| s.normal() == out).unwrap_or(Side::Top)
+}
+
+/// Take an end to the pin at `tip` on `side`. The bend next to it slides only if the end
+/// piece already runs that way and the bend stays out beyond the side; otherwise the path
+/// turns a corner, or goes round, to get there.
+fn onto_pin(tip: Point, side: Side, level: bool, bend: &mut Point) {
+    let out = sub(*bend, tip);
+    let n = side.normal();
+    if level == side.level() && out.x * n.x + out.y * n.y > SQUARE_EPS {
+        if side.level() {
+            bend.y = tip.y;
+        } else {
+            bend.x = tip.x;
+        }
+    }
+}
+
 /// One end of a hand-placed path.
 #[derive(Clone, Copy)]
 struct Tip {
@@ -398,6 +420,7 @@ pub(crate) fn reend(
     to: Point,
     onto: Option<Shape>,
     other: Option<Shape>,
+    pins: [Option<Point>; 2],
 ) -> (Vec<Point>, Vec<Point>) {
     let n = path.len();
     let mut bends = bends.to_vec();
@@ -408,7 +431,7 @@ pub(crate) fn reend(
     let (at, next, _) = ends[1 - i];
     let far = Tip {
         at: path[at],
-        on: other.map(|s| (side_of(s, path[at], path[next]), upright(s))),
+        on: other.map(|s| (pins[1 - i].map_or_else(|| side_of(s, path[at], path[next]), |a| pin_side(s, a)), upright(s))),
         level: level_at(ends[1 - i], &bends),
     };
     let level = level_at(ends[i], &bends);
@@ -421,6 +444,12 @@ pub(crate) fn reend(
                 bends[bend].x = to.x;
             }
             Tip { at: to, on: None, level }
+        }
+        Some(shape) if pins[i].is_some() => {
+            let anchor = pins[i].unwrap_or_default();
+            let (tip, side) = (pins::point(&shape.1, anchor), pin_side(shape, anchor));
+            onto_pin(tip, side, level, &mut bends[bend]);
+            Tip { at: tip, on: Some((side, upright(shape))), level: side.level() }
         }
         Some(shape) => {
             let b = upright(shape);
@@ -464,6 +493,7 @@ pub(crate) fn follow(
     bends: &[Point],
     was: [Option<Shape>; 2],
     now: [Option<Shape>; 2],
+    pins: [Option<Point>; 2],
 ) -> Option<(Vec<Point>, Vec<Point>)> {
     let n = path.len();
     if n < 2 || bends.is_empty() {
@@ -493,8 +523,11 @@ pub(crate) fn follow(
         let level = orientation(tip, next).unwrap_or_else(|| (bends[bend].y - tip.y).abs() <= SQUARE_EPS);
         let on = now[i].map(|shape| {
             let old = was[i].unwrap_or(shape);
-            let side = side_of(old, tip, next);
-            if changed[i] {
+            let side = pins[i].map_or_else(|| side_of(old, tip, next), |a| pin_side(shape, a));
+            if let Some(anchor) = pins[i].filter(|_| changed[i]) {
+                tip = pins::point(&shape.1, anchor);
+                onto_pin(tip, side, level, &mut bends[bend]);
+            } else if changed[i] {
                 let to = move_end(old, shape, tip, side);
                 if !near(to, tip) {
                     tip = to;

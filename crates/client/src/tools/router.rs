@@ -10,6 +10,7 @@
 //! round a list of boxes, and can find that there is no way.
 
 use super::geom::{center, outline_point, pt, transform_aabb};
+use super::pins;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use xtt_doc::{ElementKind, Point, Transform};
@@ -26,7 +27,7 @@ pub const LOOP_OUT: f32 = 32.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum End {
     Free(Point),
-    Shape { kind: ElementKind, transform: Transform },
+    Shape { kind: ElementKind, transform: Transform, pin: Option<Point> },
 }
 
 // Directions, in tie-break order. `d ^ 1` is the opposite direction and `d < 2` is vertical.
@@ -96,7 +97,7 @@ fn usable(e: Edges) -> bool {
 fn ports(end: &End, wall: Edges) -> [Port; 4] {
     std::array::from_fn(|dir| match *end {
         End::Free(p) => Port { tip: p, stub: p, dir },
-        End::Shape { kind, transform } => {
+        End::Shape { kind, transform, .. } => {
             let t = normalized(transform);
             let c = center(&t);
             let b = upright(end);
@@ -123,6 +124,50 @@ fn ports(end: &End, wall: Edges) -> [Port; 4] {
             Port { tip, stub, dir }
         }
     })
+}
+
+fn pinned(end: &End) -> bool {
+    matches!(end, End::Shape { pin: Some(_), .. })
+}
+
+/// The ports a path may use: the four of [`ports`], or a pinned end's one, running from the
+/// pin straight out to `wall`.
+fn open(end: &End, wall: Edges) -> Vec<Port> {
+    let End::Shape { kind, transform, pin: Some(anchor) } = *end else { return ports(end, wall).into() };
+    let tip = pins::point(&transform, anchor);
+    let out = pins::direction(kind, &transform, anchor);
+    let (stub, dir) = if out.x > 0.0 {
+        (pt(wall.x1, tip.y), RIGHT)
+    } else if out.x < 0.0 {
+        (pt(wall.x0, tip.y), LEFT)
+    } else if out.y > 0.0 {
+        (pt(tip.x, wall.y1), DOWN)
+    } else {
+        (pt(tip.x, wall.y0), UP)
+    };
+    vec![Port { tip, stub, dir }]
+}
+
+/// [`overlapped`] with a pin: the walls are ignored, but a pinned end is still left the way
+/// its pin faces.
+fn pinned_overlap(start: &End, end: &End) -> Vec<Point> {
+    let out = |e: &End| open(e, upright(e).grown(if matches!(e, End::Shape { .. }) { MARGIN } else { 0.0 }));
+    search(&out(start), &out(end), &[], (None, None)).unwrap_or_else(|| overlapped(start, end))
+}
+
+/// A loop on one shape with a pinned end: round the outside of its box.
+fn pinned_loop(start: &End, end: &End) -> Vec<Point> {
+    let wall = upright(start).grown(LOOP_OUT);
+    let (mut from, mut to) = (open(start, wall), open(end, wall));
+    // An unpinned end doesn't take the pin's own spot.
+    let apart = |a: Point, b: Point| (a.x - b.x).abs() > 1.0 || (a.y - b.y).abs() > 1.0;
+    if !pinned(start) {
+        from.retain(|p| to.iter().all(|q| apart(p.tip, q.tip)));
+    }
+    if !pinned(end) {
+        to.retain(|p| from.iter().all(|q| apart(p.tip, q.tip)));
+    }
+    search(&from, &to, &[wall], (None, None)).unwrap_or_else(|| overlapped(start, end))
 }
 
 /// How far apart two boxes are on each axis; zero or less where they touch or overlap.
@@ -177,13 +222,13 @@ pub fn route(start: End, end: End, same_shape: bool) -> Vec<Point> {
         return vec![pt(a.x0, a.y0), pt(b.x0, b.y0)];
     }
     if same_shape && matches!(start, End::Shape { .. }) {
-        return self_loop(&start);
+        return if pinned(&start) || pinned(&end) { pinned_loop(&start, &end) } else { self_loop(&start) };
     }
     let shapes = [&start, &end].map(|e| matches!(e, End::Shape { .. }));
     let (gx, gy) = gaps(a, b);
     let gap = gx.max(gy);
     if (shapes[0] || shapes[1]) && gap <= 0.0 {
-        return overlapped(&start, &end);
+        return if pinned(&start) || pinned(&end) { pinned_overlap(&start, &end) } else { overlapped(&start, &end) };
     }
     // Two shapes share a narrow gap; a free end needs no run of its own.
     let run = MARGIN.min(if shapes[0] && shapes[1] { gap / 2.0 } else { gap.max(0.0) });
@@ -201,7 +246,9 @@ pub fn route(start: End, end: End, same_shape: bool) -> Vec<Point> {
     }
     let walls: Vec<Edges> =
         [(shapes[0], wa), (shapes[1], wb)].into_iter().filter_map(|(s, w)| s.then_some(w)).collect();
-    search(&ports(&start, wa), &ports(&end, wb), &walls, mid).unwrap_or_else(|| overlapped(&start, &end))
+    search(&open(&start, wa), &open(&end, wb), &walls, mid).unwrap_or_else(|| {
+        if pinned(&start) || pinned(&end) { pinned_overlap(&start, &end) } else { overlapped(&start, &end) }
+    })
 }
 
 /// Like [`route`], but clear of `obstacles` as well as the two end shapes: upright boxes (as
@@ -233,7 +280,7 @@ pub fn route_around(start: End, end: End, obstacles: &[Rect]) -> Option<Vec<Poin
     let open_ports = |end: &End, own: Option<usize>| -> Vec<Port> {
         let wall = own.map_or_else(|| upright(end), |i| walls[i]);
         let clear = |p: &Port| walls.iter().enumerate().all(|(i, w)| Some(i) == own || !w.crossed_by(p.tip, p.stub));
-        ports(end, wall).into_iter().filter(clear).collect()
+        open(end, wall).into_iter().filter(clear).collect()
     };
     search(&open_ports(&start, own[0]), &open_ports(&end, own[1]), &walls, halfway(a, b))
 }
@@ -467,7 +514,7 @@ mod tests {
     use proptest::prelude::*;
 
     fn turned(kind: ElementKind, x: f32, y: f32, w: f32, h: f32, rotation: f32) -> End {
-        End::Shape { kind, transform: Transform { x, y, w, h, rotation } }
+        End::Shape { kind, transform: Transform { x, y, w, h, rotation }, pin: None }
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> End {

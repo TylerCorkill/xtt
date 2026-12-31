@@ -219,7 +219,8 @@ impl Tools {
                 b.end = None;
             }
             if b != e.bindings {
-                self.editor.set(ctx.store, *id, Field::Bindings(b));
+                let anchors = e.anchors;
+                arrows::attach(&mut self.editor, ctx.store, *id, b, anchors);
             }
         }
     }

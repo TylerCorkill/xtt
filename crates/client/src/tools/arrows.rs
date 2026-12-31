@@ -5,6 +5,7 @@
 
 use super::bends;
 use super::geom::*;
+use super::pins;
 use super::edit::Editor;
 use super::budget::Job;
 use super::router::{End, MARGIN, count_routing, route, route_around};
@@ -12,7 +13,7 @@ use super::{Ctx, Tools};
 use crate::store::Store;
 use std::collections::{BTreeSet, HashSet};
 use xtt_doc::{
-    Bindings, Element, ElementId, ElementKind, Field, FieldTag, Point, Routing, Transform, paint_cmp,
+    Anchors, Bindings, Element, ElementId, ElementKind, Field, FieldTag, Point, Routing, Transform, paint_cmp,
 };
 use xtt_protocol::Rect;
 
@@ -104,14 +105,38 @@ pub fn clear_route(
     }
 }
 
+/// The pins of `arrow`'s ends that count: those on a live shape that takes one.
+pub(crate) fn pins_of(store: &Store, arrow: &Element) -> [Option<Point>; 2] {
+    let at = |id: Option<ElementId>, anchor: Option<Point>| {
+        anchor.filter(|_| live(store, id).is_some_and(|s| pins::pinnable(s.kind)))
+    };
+    [at(arrow.bindings.start, arrow.anchors.start), at(arrow.bindings.end, arrow.anchors.end)]
+}
+
+/// Write what an arrow is attached to and where, as one: never a pin without a shape.
+pub(crate) fn attach(ed: &mut Editor, store: &mut Store, id: ElementId, bindings: Bindings, anchors: Anchors) {
+    let anchors = Anchors {
+        start: anchors.start.filter(|_| bindings.start.is_some()),
+        end: anchors.end.filter(|_| bindings.end.is_some()),
+    };
+    let Some(a) = store.doc.get(id) else { return };
+    if a.anchors == Anchors::default() && anchors == Anchors::default() {
+        ed.set(store, id, Field::Bindings(bindings));
+    } else if a.bindings != bindings || a.anchors != anchors {
+        ed.set_forced(store, id, Field::Bindings(bindings));
+        ed.set_forced(store, id, Field::Anchors(anchors));
+    }
+}
+
 /// The two ends `arrow` is routed between and the live shapes it is bound to.
 fn elbow_ends(store: &Store, arrow: &Element) -> Option<([End; 2], [Option<ElementId>; 2])> {
     let [from, to] = path_ends(arrow)?;
     let mut own = [arrow.bindings.start, arrow.bindings.end];
     let mut ends = [End::Free(from), End::Free(to)];
-    for (id, end) in own.iter_mut().zip(&mut ends) {
+    let anchors = [arrow.anchors.start, arrow.anchors.end];
+    for ((id, end), anchor) in own.iter_mut().zip(&mut ends).zip(anchors) {
         match live(store, *id) {
-            Some(e) => *end = End::Shape { kind: e.kind, transform: e.transform },
+            Some(e) => *end = pins::end_of(e, anchor),
             None => *id = None,
         }
     }
@@ -136,7 +161,7 @@ fn follow_bends(ed: &mut Editor, store: &mut Store, arrow: &Element) {
     });
     let now = now.map(|shape| shape.map(|s| (s.kind, s.transform)));
     let path: Vec<Point> = base.points.iter().map(|p| base.local_to_world(*p)).collect();
-    let (t, points, waypoints) = match bends::follow(&path, &base.waypoints, was, now) {
+    let (t, points, waypoints) = match bends::follow(&path, &base.waypoints, was, now, pins_of(store, arrow)) {
         Some((path, waypoints)) => {
             count_routing();
             let (t, points) = path_from_abs(&path, 0.0);
@@ -281,7 +306,7 @@ pub(crate) fn place_bends(
 ) {
     let keep = |id: Option<ElementId>| id.filter(|id| selected.contains(id));
     let bindings = Bindings { start: keep(origin.bindings.start), end: keep(origin.bindings.end) };
-    tools.editor.set(ctx.store, origin.id, Field::Bindings(bindings));
+    attach(&mut tools.editor, ctx.store, origin.id, bindings, origin.anchors);
     tools.editor.carry(origin.id);
     let (t, points) = path_from_abs(path, 0.0);
     write_path(&mut tools.editor, ctx.store, origin.id, t, points, bends);
@@ -360,14 +385,25 @@ pub fn routed(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform
     let n = pts.len();
     let start0 = pts[0];
     let end0 = pts[n - 1];
-    // Aim each bound end at the next point along the arrow (or the other shape's center).
-    let start_aim = if n > 2 { pts[1] } else { b.map(|e| center(&e.transform)).unwrap_or(end0) };
-    let end_aim = if n > 2 { pts[n - 2] } else { a.map(|e| center(&e.transform)).unwrap_or(start0) };
+    let [start_pin, end_pin] = pins_of(store, arrow);
+    // Aim each bound end at the next point along the arrow (or the other shape's pin, else
+    // its center).
+    let spot = |e: &Element, pin: Option<Point>| pin.map_or_else(|| center(&e.transform), |p| pins::point(&e.transform, p));
+    let start_aim = if n > 2 { pts[1] } else { b.map(|e| spot(e, end_pin)).unwrap_or(end0) };
+    let end_aim = if n > 2 { pts[n - 2] } else { a.map(|e| spot(e, start_pin)).unwrap_or(start0) };
+    // A pinned end stands off its pin, straight out of the outline.
+    let tip = |e: &Element, pin: Option<Point>, aim: Point| match pin {
+        Some(p) => {
+            let out = pins::normal(e.kind, &e.transform, p);
+            add(pins::point(&e.transform, p), pt(out.x * BIND_GAP, out.y * BIND_GAP))
+        }
+        None => boundary_point(e, aim, BIND_GAP),
+    };
     if let Some(a) = a {
-        pts[0] = boundary_point(a, start_aim, BIND_GAP);
+        pts[0] = tip(a, start_pin, start_aim);
     }
     if let Some(b) = b {
-        pts[n - 1] = boundary_point(b, end_aim, BIND_GAP);
+        pts[n - 1] = tip(b, end_pin, end_aim);
     }
     Some(path_from_abs(&pts, 0.0))
 }
@@ -546,6 +582,10 @@ pub(crate) fn reshape_elbow(
     let keep = |id: Option<ElementId>| id.filter(|id| selected.contains(id));
     let mut arrow = origin.clone();
     arrow.bindings = Bindings { start: keep(origin.bindings.start), end: keep(origin.bindings.end) };
+    arrow.anchors = Anchors {
+        start: origin.anchors.start.filter(|_| arrow.bindings.start.is_some()),
+        end: origin.anchors.end.filter(|_| arrow.bindings.end.is_some()),
+    };
     (arrow.transform, arrow.points) = path_from_abs(&ends, 0.0);
     let path = if !needs_search(ctx.store, &arrow) {
         elbow(ctx.store, &arrow, DRAG_OBSTACLE_LIMIT)
@@ -555,6 +595,6 @@ pub(crate) fn reshape_elbow(
         plain_elbow(ctx.store, &arrow)
     };
     let Some((t, pts)) = path else { return };
-    tools.editor.set(ctx.store, origin.id, Field::Bindings(arrow.bindings));
+    attach(&mut tools.editor, ctx.store, origin.id, arrow.bindings, arrow.anchors);
     write_path(&mut tools.editor, ctx.store, origin.id, t, pts, arrow.waypoints);
 }

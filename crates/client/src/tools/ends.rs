@@ -3,6 +3,7 @@
 
 use super::bends;
 use super::geom::*;
+use super::pins;
 use super::*;
 use xtt_doc::Bindings;
 
@@ -150,6 +151,13 @@ impl Tools {
         // A straight arrow can't have both ends on one shape.
         let target = target.filter(|t| elbow || kept != Some(*t));
         *(if i == 0 { &mut bindings.start } else { &mut bindings.end }) = target;
+        let mut anchors = d.origin.anchors;
+        *(if i == 0 { &mut anchors.start } else { &mut anchors.end }) = target
+            .and_then(|id| ctx.store.doc.get_live(id))
+            .and_then(|s| pins::anchor_at(s.kind, &s.transform, to, ctx.camera.zoom));
+        let mut moved = d.origin.clone();
+        (moved.bindings, moved.anchors) = (bindings, anchors);
+        let pins = arrows::pins_of(ctx.store, &moved);
 
         let now = shapes_of(ctx.store, bindings);
         let (t, points, waypoints) = if arrows::is_hand_placed(&d.origin) {
@@ -157,14 +165,13 @@ impl Tools {
             let mut was = d.shapes;
             let mut there = now;
             (was[i], there[i]) = (None, None);
-            let (path, bends) = bends::follow(&d.path, &d.origin.waypoints, was, there)
+            let (path, bends) = bends::follow(&d.path, &d.origin.waypoints, was, there, pins)
                 .unwrap_or_else(|| (d.path.clone(), d.origin.waypoints.clone()));
-            let (path, bends) = bends::reend(&path, &bends, i, to, now[i], now[other]);
+            let (path, bends) = bends::reend(&path, &bends, i, to, now[i], now[other], pins);
             let (t, points) = path_from_abs(&path, 0.0);
             (t, points, bends)
         } else {
-            let mut arrow = d.origin.clone();
-            arrow.bindings = bindings;
+            let mut arrow = moved;
             let mut path = d.path.clone();
             let at = if i == 0 { 0 } else { path.len() - 1 };
             path[at] = to;
@@ -178,7 +185,7 @@ impl Tools {
             (t, points, Vec::new())
         };
         // Bindings first: undo notes where the old shapes were.
-        self.editor.set(ctx.store, d.origin.id, Field::Bindings(bindings));
+        arrows::attach(&mut self.editor, ctx.store, d.origin.id, bindings, anchors);
         arrows::write_path(&mut self.editor, ctx.store, d.origin.id, t, points, waypoints);
         self.touch();
     }

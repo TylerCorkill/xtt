@@ -246,7 +246,9 @@ impl Tools {
             let to = (s.index + 1..last).find(stays).unwrap_or(last);
             let end = |i: usize, bound: Option<ElementId>| {
                 match bound.filter(|_| i == 0 || i == last).and_then(|id| ctx.store.doc.get_live(id)) {
-                    Some(e) => End::Shape { kind: e.kind, transform: e.transform },
+                    Some(e) => {
+                        pins::end_of(e, if i == 0 { arrow.anchors.start } else { arrow.anchors.end })
+                    }
                     None => End::Free(path[i]),
                 }
             };

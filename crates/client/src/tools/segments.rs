@@ -137,7 +137,7 @@ impl Tools {
         let (path, waypoints) =
             if kept { (d.path.clone(), o.waypoints.clone()) } else { (path.clone(), bends::corners(&path)) };
         // The ends go where the shapes are now.
-        let (t, points, waypoints) = match bends::follow(&path, &waypoints, d.shapes, attached(ctx.store, o)) {
+        let (t, points, waypoints) = match bends::follow(&path, &waypoints, d.shapes, attached(ctx.store, o), arrows::pins_of(ctx.store, o)) {
             Some((path, waypoints)) => {
                 let (t, points) = path_from_abs(&path, 0.0);
                 (t, points, waypoints)

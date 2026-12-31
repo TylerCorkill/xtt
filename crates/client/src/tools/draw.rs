@@ -5,8 +5,9 @@
 //! so peers watch shapes being drawn.
 
 use super::geom::*;
+use super::pins;
 use super::*;
-use xtt_doc::{Bindings, Color, Routing};
+use xtt_doc::{Anchors, Bindings, Color, Routing};
 
 /// Live freehand strokes are re-simplified once they reach this many points (BUG-2).
 const LIVE_POINT_BUDGET: usize = xtt_doc::validate::MAX_POINTS / 2;
@@ -53,6 +54,14 @@ fn drawn_bindings(store: &Store, from: &mut [(ElementId, bool)], end: Point, tol
     let start = from.first().filter(|(_, left)| *left).map(|(id, _)| *id);
     let end = arrows::bind_target(store, end, tol, None).filter(|t| !from.contains(&(*t, false)));
     Bindings { start, end }
+}
+
+/// The pins of an arrow being drawn between `ends`, the first where the pointer went down.
+fn drawn_anchors(store: &Store, bindings: Bindings, ends: [Point; 2], zoom: f32) -> Anchors {
+    let at = |id: Option<ElementId>, p: Point| {
+        id.and_then(|id| store.doc.get_live(id)).and_then(|s| pins::anchor_at(s.kind, &s.transform, p, zoom))
+    };
+    Anchors { start: at(bindings.start, ends[0]), end: at(bindings.end, ends[1]) }
 }
 
 fn is_loop(store: &Store, id: ElementId) -> bool {
@@ -200,10 +209,11 @@ impl Tools {
                         && let Some(mut el) = ctx.store.doc.get(id).cloned()
                     {
                         el.bindings = drawn_bindings(ctx.store, &mut from, end, BIND_DISTANCE_PX / zoom);
+                        el.anchors = drawn_anchors(ctx.store, el.bindings, [abs[0], end], zoom);
                         (el.transform, el.points) = (t, rel);
                         (t, rel) = arrows::elbow(ctx.store, &el, arrows::DRAG_OBSTACLE_LIMIT)
                             .unwrap_or((el.transform, el.points.clone()));
-                        self.editor.set(ctx.store, id, Field::Bindings(el.bindings));
+                        arrows::attach(&mut self.editor, ctx.store, id, el.bindings, el.anchors);
                     }
                     arrows::write_route(&mut self.editor, ctx.store, id, t, rel);
                 }
