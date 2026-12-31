@@ -141,6 +141,11 @@ registration, production checklist) is `docs/AUTH.md`.
   export, answers `private, no-cache` with the seq as ETag, and keeps nothing for unowned
   boards (404). The default ink is a CSS class that `prefers-color-scheme: dark` flips, which
   an `<img>` follows from the page's `color-scheme`.
+  Arrowheads, the line's stops and gaps under them, and arrow labels come from the board's
+  geometry (`xtt_doc::geom`), sized from the thickened line width: heads stay solid on dashed
+  arrows, open heads have no fill, and a label is drawn as its wrapped lines, upright, in the
+  arrow's colour. Saved points are used as they are (no routing), and stored thumbnails are
+  redrawn only when the board is next edited.
 * `GET /api/auth/config` always answers 200 with the enabled providers and the signed-in user
   (or null, and `mfa_pending`), so the board page's chip never logs a 401.
 
