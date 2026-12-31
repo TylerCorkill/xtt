@@ -3,6 +3,7 @@
 use super::bends;
 use super::geom::*;
 use super::*;
+use xtt_doc::shapes;
 
 const SNAP_STEP: f32 = std::f32::consts::PI / 12.0; // 15°
 
@@ -293,6 +294,7 @@ impl Tools {
             color: self.style.stroke_color,
             text: String::new(),
             align: CENTRED,
+            sections: false,
         });
     }
 }
@@ -448,7 +450,8 @@ pub(crate) fn rotate_elements(tools: &mut Tools, ctx: &mut Ctx, frame: &Frame, o
     for e in origins.iter().filter(|e| !arrows::is_elbow(e)) {
         let t = e.transform;
         let c = rotate_about(center(&t), frame.c, delta);
-        let rotation = normalize_angle(t.rotation + delta);
+        // Text in sections can't turn, so its shape only moves.
+        let rotation = if shapes::has_sections(e) { t.rotation } else { normalize_angle(t.rotation + delta) };
         let nt = Transform { x: c.x - t.w / 2.0, y: c.y - t.h / 2.0, rotation, ..t };
         tools.editor.set(ctx.store, e.id, Field::Transform(nt));
         // A bound arrow is re-computed after each move, so turn the points it began with.

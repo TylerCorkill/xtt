@@ -588,6 +588,15 @@ fn tessellate_shape(mesh: &mut Mesh, def: &ShapeDef, el: &Element, tol: f32, the
     fill_contours(mesh, &g.details, stroke, tol);
 }
 
+/// A shape's divider from `a` to `b`, in its outline's colour, width and line style.
+pub(crate) fn divider(mesh: &mut Mesh, el: &Element, a: Point, b: Point, theme: Theme, tol: f32) {
+    if el.stroke_width > 0.0 {
+        let color = with_opacity(theme.color(el.stroke_color), el.opacity);
+        let path = shapes::Path { points: vec![a, b], closed: false };
+        stroke_contour(mesh, &path, el.stroke_style, el.stroke_width, color, tol);
+    }
+}
+
 /// Tessellate a Line / Arrow / Freehand element, or a library shape, in world space.
 pub fn tessellate_element(el: &Element, tol: f32, theme: Theme) -> Mesh {
     let mut mesh = Mesh::default();
@@ -692,7 +701,7 @@ pub fn tolerance_for_zoom(zoom_px: f32) -> (i32, f32) {
     (bucket, tol_of_bucket(bucket))
 }
 
-fn tol_of_bucket(bucket: i32) -> f32 {
+pub(crate) fn tol_of_bucket(bucket: i32) -> f32 {
     0.2 / 2f32.powi(bucket)
 }
 

@@ -634,7 +634,8 @@ impl Ui {
     pub fn open_text_editor(&mut self, edit: &TextEdit, camera: &Camera) {
         let Some(ta) = self.text_editor.clone() else { return };
         ta.set_value(&edit.text);
-        let _ = ta.set_attribute("data-kind", editor_kind(edit.kind));
+        let kind = if edit.sections { "sections" } else { editor_kind(edit.kind) };
+        let _ = ta.set_attribute("data-kind", kind);
         self.editor_pos = None;
         self.position_text_editor(edit, camera);
         ta.set_hidden(false);
@@ -685,6 +686,21 @@ impl Ui {
         }
         let sticky = edit.kind == ElementKind::Sticky;
         let _ = s.set_property("font-size", &px(edit.font_size * z));
+        if edit.sections {
+            // Raw text from the top left, unwrapped: at least the box, wider and taller as
+            // the lines need (`autosize_sections`).
+            let _ = ta.set_attribute("data-box-w", &(edit.size.x * z).to_string());
+            let _ = ta.set_attribute("data-box-h", &(edit.size.y * z).to_string());
+            for (name, value) in [("padding", "0px"), ("min-height", ""), ("box-sizing", "content-box")] {
+                let _ = s.set_property(name, value);
+            }
+            let _ = s.set_property("white-space", "pre");
+            let _ = s.set_property("text-align", "left");
+            let _ = s.set_property("transform", "none");
+            let _ = s.set_property("color", &self.ink_css(edit.color));
+            autosize_sections(&ta);
+            return;
+        }
         if is_label(edit.kind) {
             // A label: a shape's is the label box's width, an arrow's its wrap width, aligned
             // as `TextEdit::align` says (`autosize_label`).
@@ -942,7 +958,21 @@ pub fn autosize_editor(ta: &HtmlTextAreaElement) {
         Some("label") => {
             autosize_label(ta);
         }
+        Some("sections") => autosize_sections(ta),
         kind => autosize(ta, kind == Some("sticky")),
+    }
+}
+
+/// Size the editor of a shape with sections: its box (`data-box-w`/`-h`, screen px), or as
+/// much as its lines need.
+fn autosize_sections(ta: &HtmlTextAreaElement) {
+    autosize(ta, false);
+    let s = ta.style();
+    for (attr, property) in [("data-box-w", "width"), ("data-box-h", "height")] {
+        let min = ta.get_attribute(attr).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        if s.get_property_value(property).ok().as_deref().and_then(parse_px).is_none_or(|v| v < min) {
+            let _ = s.set_property(property, &px(min));
+        }
     }
 }
 

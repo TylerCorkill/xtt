@@ -147,6 +147,12 @@ impl TextSink for TextLayout {
         w
     }
 
+    fn line_spans(&mut self, item: &TextItem, _: &str) -> Vec<(f32, f32)> {
+        let Some(e) = self.entries.get(&item.key) else { return Vec::new() };
+        let left = |g: &[glyphon::cosmic_text::LayoutGlyph]| g.iter().map(|g| g.x).reduce(f32::min).unwrap_or(0.0);
+        e.buffer.layout_runs().map(|r| (left(r.glyphs), r.line_w)).collect()
+    }
+
     /// Ensure `t` has an up-to-date shaped buffer. Unchanged `sig` → nothing to do (no text
     /// bytes touched); changed `sig` → hash the content and re-shape only if that changed.
     fn shape(&mut self, t: &TextItem, text: &str) {
@@ -361,6 +367,13 @@ fn prepare_one(
             return None;
         }
         let [r, g, b, a] = t.color;
+        // Cut off at the item's clip rect, if it has one.
+        let bounds = t.clip.map_or(bounds, |[x, y, w, h]| TextBounds {
+            left: ((x - cam.x) * scale).floor() as i32,
+            top: ((y - cam.y) * scale).floor() as i32,
+            right: ((x + w - cam.x) * scale).ceil() as i32,
+            bottom: ((y + h - cam.y) * scale).ceil() as i32,
+        });
         Some(TextArea { buffer: &e.buffer, left, top, scale: raster, bounds, default_color: GColor::rgba(r, g, b, a), custom_glyphs: &[] })
     });
     // FontSystem is only needed to rasterize glyphs not yet in the atlas; layout owns it, so
@@ -383,6 +396,7 @@ mod tests {
             align: Align::Left,
             vcenter: None,
             color: [0, 0, 0, 255],
+            clip: None,
         }
     }
 

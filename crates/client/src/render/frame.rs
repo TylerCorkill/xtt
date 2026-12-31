@@ -15,6 +15,7 @@
 
 use crate::tools::pins;
 use super::paths::{self, Mesh, PathCache};
+use super::sections;
 use super::style::*;
 use super::text::text_sig;
 use super::{Scene, SelectionBox};
@@ -77,6 +78,8 @@ pub struct TextItem {
     /// overflows evenly above and below.
     pub vcenter: Option<f32>,
     pub color: [u8; 4],
+    /// World `[x, y, w, h]` outside which the text is cut off (None: it isn't).
+    pub clip: Option<[f32; 4]>,
 }
 
 /// Text measurement + shaping used while building a frame.
@@ -85,6 +88,9 @@ pub trait TextSink {
     fn measure(&mut self, text: &str, font_size: f32) -> f32;
     /// Make sure `item` (whose content is `text`) is shaped. Cheap when `item.sig` is unchanged.
     fn shape(&mut self, item: &TextItem, text: &str);
+    /// `(left, width)` of each line `item` is drawn as, `left` from `item.x`. Call after
+    /// [`TextSink::shape`].
+    fn line_spans(&mut self, item: &TextItem, text: &str) -> Vec<(f32, f32)>;
 }
 
 /// [`TextSink`] without a font: widths are estimated and nothing is shaped (tests).
@@ -95,6 +101,24 @@ impl TextSink for EstimateText {
         estimate_width(text, font_size)
     }
     fn shape(&mut self, _: &TextItem, _: &str) {}
+    fn line_spans(&mut self, item: &TextItem, text: &str) -> Vec<(f32, f32)> {
+        let max = item.wrap.map_or(f32::INFINITY, |w| w / item.font_size);
+        let lines = text.split('\n').flat_map(|l| {
+            if max.is_finite() { xtt_doc::geom::wrap_words(l, max) } else { vec![l.to_string()] }
+        });
+        lines
+            .map(|l| {
+                let w = estimate_width(&l, item.font_size);
+                let free = item.wrap.map_or(0.0, |wrap| wrap - w);
+                let left = match item.align {
+                    Align::Left => 0.0,
+                    Align::Center => free / 2.0,
+                    Align::Right => free,
+                };
+                (left, w)
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -229,6 +253,11 @@ fn top_anchored(el: &Element) -> Option<Label> {
 /// Estimated world extent of a shape's label: its [`label_box`], grown (as the renderer
 /// places the text: about the centre, or downwards) to the estimated height of the wrapped text.
 pub fn label_rect(el: &Element) -> Option<Rect> {
+    // Text in sections is cut off at the box.
+    if shapes::has_sections(el) {
+        let t = &el.transform;
+        return Some(Rect { x: t.x.min(t.x + t.w), y: t.y.min(t.y + t.h), w: t.w.abs(), h: t.h.abs() });
+    }
     if el.kind == ElementKind::Arrow && el.text.trim().is_empty() {
         return None;
     }
@@ -443,6 +472,7 @@ fn arrow_text(el: &Element, version: u64, theme: Theme) -> Option<(TextItem, Str
         align,
         vcenter: None,
         color: paths::with_opacity(theme.color(el.stroke_color), el.opacity),
+        clip: None,
     };
     Some((item, text))
 }
@@ -486,7 +516,7 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
         }
     };
     let sig = text_sig(&el.text, version, el.font_size, wrap, align);
-    Some(TextItem { key, sig, x, y, font_size: el.font_size, wrap, align, vcenter, color })
+    Some(TextItem { key, sig, x, y, font_size: el.font_size, wrap, align, vcenter, color, clip: None })
 }
 
 /// Build the element part of a frame from the elements whose visual bounds meet `cull`.
@@ -572,6 +602,10 @@ pub fn build_content(
             if pipe_of(e) == Pipe::Path {
                 let m = cache.get(e, v, tol_bucket, theme);
                 out.mesh.extend(m);
+                // Dividers aren't in the cached mesh: they are hidden while the text is edited.
+                if ov.editing_text != Some(e.id) {
+                    sections::dividers(&mut out.mesh, e, theme, paths::tol_of_bucket(tol_bucket));
+                }
             }
         }
         for &i in members {
@@ -581,10 +615,14 @@ pub fn build_content(
             }
             if (matches!(e.kind, ElementKind::Text | ElementKind::Sticky) || (e.kind.has_label() && !e.text.is_empty()))
                 && ov.editing_text != Some(e.id)
-                && let Some(t) = text_item(e, v, theme)
             {
-                text.shape(&t, &e.text);
-                out.texts.push(t);
+                if shapes::has_sections(e) {
+                    sections::texts(e, v, theme, text, &mut out.texts, &mut out.mesh);
+                } else if let Some(t) = text_item(e, v, theme) {
+                    text.shape(&t, &e.text);
+                    sections::underline_label(e, &t, text, &mut out.mesh);
+                    out.texts.push(t);
+                }
             }
         }
         out.layers.push(Layer { shapes: s0..out.shapes.len() as u32, indices: i0..out.mesh.indices.len() as u32, texts: t0..out.texts.len() });
@@ -680,7 +718,7 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
             let rot = hp[8];
             let stem_c = [(top[0] + rot[0]) * 0.5, (top[1] + rot[1]) * 0.5];
             let stem_len = ROTATE_HANDLE_OFFSET_PX / zoom;
-            out.shapes.push(ShapeInstance {
+            let stem = ShapeInstance {
                 center: stem_c,
                 half: [0.5 / zoom, stem_len * 0.5],
                 params: [sel.rotation, 0.0, 0.0, 1.0],
@@ -688,7 +726,10 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
                 fill: accent.0,
                 stroke: [0; 4],
                 _pad: 0,
-            });
+            };
+            if sel.rotate_handle {
+                out.shapes.push(stem);
+            }
             let hs = HANDLE_PX * 0.5 / zoom;
             for p in &hp[..8] {
                 out.shapes.push(ShapeInstance {
@@ -702,15 +743,17 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
                 });
             }
             let rs = ROTATE_HANDLE_PX * 0.5 / zoom;
-            out.shapes.push(ShapeInstance {
-                center: rot,
-                half: [rs, rs],
-                params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
-                kind: KIND_ELLIPSE,
-                fill: pal.handle_fill.0,
-                stroke: accent.0,
-                _pad: 0,
-            });
+            if sel.rotate_handle {
+                out.shapes.push(ShapeInstance {
+                    center: rot,
+                    half: [rs, rs],
+                    params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
+                    kind: KIND_ELLIPSE,
+                    fill: pal.handle_fill.0,
+                    stroke: accent.0,
+                    _pad: 0,
+                });
+            }
         }
     }
 
@@ -819,6 +862,7 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
                 align: Align::Left,
                 vcenter: Some(h),
                 color: ink_for(rc.color).0,
+                clip: None,
             };
             text.shape(&item, &rc.name);
             out.texts.push(item);
@@ -1150,7 +1194,7 @@ mod tests {
 
     #[test]
     fn handles_are_constant_screen_size() {
-        let sel = SelectionBox { id: None, rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 }, rotation: 0.0, show_handles: true };
+        let sel = SelectionBox { id: None, rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 }, rotation: 0.0, show_handles: true, rotate_handle: true };
         let ov = Overlay { selection: vec![sel.clone()], ..Default::default() };
         let f = build(&[], &ov);
         // outline + stem + 8 handles + rotate handle

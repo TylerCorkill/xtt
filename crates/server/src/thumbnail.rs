@@ -28,7 +28,7 @@
 //! thumbnail scale are skipped.
 
 use std::fmt::Write;
-use xtt_doc::geom::{Head, LabelAlign, arrow_heads, arrow_label, arrow_line, drawn_points};
+use xtt_doc::geom::{Head, LabelAlign, arrow_heads, arrow_label, arrow_line, drawn_points, section_layout};
 use xtt_doc::shapes::{self, Label, Path, Rect, ShapeDef};
 use xtt_doc::{Color, Element, ElementKind, Point, Routing, StrokeStyle};
 
@@ -273,6 +273,7 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
                 ink_fill_attr(out, e.stroke_color);
                 out.push_str("/>");
             }
+            section_dividers(out, e, fit);
             out.push_str("</g>");
         }
         ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Shape => {
@@ -364,6 +365,10 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             out.push_str("</g>");
         }
     }
+    if shapes::has_sections(e) {
+        section_text(out, e, fit);
+        return true;
+    }
     // A shape's label: upright (not rotated with the shape), in its label box, or below it.
     let area = match library.as_ref().map(|l| l.0) {
         None if e.kind == ElementKind::Arrow => {
@@ -392,6 +397,65 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
         }
     }
     true
+}
+
+/// The dividers of a shape with sections, stroked like its outline.
+fn section_dividers(out: &mut String, e: &Element, fit: &Fit) {
+    let Some(layout) = section_layout(e).filter(|l| !l.dividers.is_empty()) else { return };
+    out.push_str("<path d=\"");
+    let (x0, x1) = (layout.bx.x, layout.bx.x + layout.bx.w);
+    for &y in &layout.dividers {
+        points_d(out, &[Point { x: x0, y }, Point { x: x1, y }]);
+    }
+    out.push('"');
+    stroke_attr(out, e, fit);
+    out.push_str("/>");
+}
+
+/// The text of a shape with sections: each line where the board puts it, unwrapped, and cut
+/// off at the shape's box (a nested `<svg>` clips without needing an id).
+fn section_text(out: &mut String, e: &Element, fit: &Fit) {
+    let fs = e.font_size;
+    if e.text.is_empty() || !(fs.is_finite() && fs > 0.0) || fs * fit.s < 0.5 {
+        return;
+    }
+    let Some(layout) = section_layout(e) else { return };
+    let underline = shapes::of(e).is_some_and(|d| d.underline);
+    let bx = layout.bx;
+    let (x, y, w, h) = (n(bx.x), n(bx.y), n(bx.w), n(bx.h));
+    write!(out, r#"<svg x="{x}" y="{y}" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}""#).unwrap();
+    if e.opacity < 1.0 {
+        write!(out, r#" opacity="{}""#, n(e.opacity.max(0.0))).unwrap();
+    }
+    out.push('>');
+    let mut left = MAX_LINES * 4;
+    for (i, section) in layout.sections.iter().enumerate() {
+        let anchor = match section.align {
+            LabelAlign::Start => "",
+            LabelAlign::Middle => r#" text-anchor="middle""#,
+            LabelAlign::End => r#" text-anchor="end""#,
+        };
+        write!(out, r#"<text font-size="{}" xml:space="preserve"{anchor}"#, n(fs)).unwrap();
+        ink_fill_attr(out, e.stroke_color);
+        out.push('>');
+        let tx = n(layout.anchor_x(section.align));
+        for (j, line) in section.lines.iter().take(left).enumerate() {
+            let top = section.top + layout.line_height * j as f32;
+            if top >= bx.y + bx.h {
+                break;
+            }
+            write!(out, r#"<tspan x="{tx}" y="{}""#, n(top + fs * 0.95)).unwrap();
+            if underline && i == 0 && j + 1 == section.lines.len() {
+                out.push_str(r#" text-decoration="underline""#);
+            }
+            out.push('>');
+            escape(out, &clean(line));
+            out.push_str("</tspan>");
+        }
+        left = left.saturating_sub(section.lines.len());
+        out.push_str("</text>");
+    }
+    out.push_str("</svg>");
 }
 
 /// An arrow's line along `path` (its drawn path), stopped and gapped for its heads, then the
@@ -573,6 +637,9 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
         }
     };
     write!(out, r#"<text font-size="{}"{anchor}"#, n(fs)).unwrap();
+    if shapes::of(e).is_some_and(|d| d.underline) {
+        out.push_str(r#" text-decoration="underline""#);
+    }
     if ink == Ink::Sticky {
         out.push_str(r##" fill="#1e1e1e""##);
     } else {
@@ -1263,5 +1330,53 @@ mod tests {
         let mut wide = arrow(&[(0.0, 0.0), (6000.0, 900.0)], Arrowheads::START);
         wide.stroke_width = 1.0;
         vec![vec![faded], vec![elbow], vec![wide], vec![arrow(&[(0.0, 0.0), (300.0, 0.0)], Arrowheads::NONE)]]
+    }
+
+    fn sectioned(id: &str, text: &str, w: f32, h: f32) -> Element {
+        let mut e = Element::new(ElementId::new(), ElementKind::Shape);
+        e.shape = id.into();
+        e.transform = Transform { x: 100.0, y: 100.0, w, h, rotation: 0.0 };
+        e.text = text.into();
+        e.stroke_width = 2.0;
+        e.font_size = 20.0;
+        e
+    }
+
+    #[test]
+    fn sections_and_dividers_are_where_the_layout_puts_them() {
+        let e = sectioned("uml.class", "Order\n---\n+ id\n+ total\n---\n+ place()", 160.0, 180.0);
+        let svg = render([&e]).unwrap();
+        // Dividers across the box, at 37 and 99 below its top.
+        assert!(svg.contains("M100 137L260 137M100 199L260 199"), "{svg}");
+        for line in [
+            r#"<tspan x="180" y="125">Order</tspan>"#,
+            r#"<tspan x="109" y="162">+ id</tspan>"#,
+            r#"<tspan x="109" y="187">+ total</tspan>"#,
+            r#"<tspan x="109" y="224">+ place()</tspan>"#,
+        ] {
+            assert!(svg.contains(line), "{line} {svg}");
+        }
+        assert!(svg.contains(r#"<svg x="100" y="100" width="160" height="180" viewBox="100 100 160 180">"#), "{svg}");
+        assert!(!svg.contains("underline") && !svg.contains("---"));
+    }
+
+    #[test]
+    fn a_box_too_small_cuts_sections_off() {
+        let e = sectioned("uml.class", "Order\n---\n+ a long line of a method\n---\nhidden", 60.0, 60.0);
+        let svg = render([&e]).unwrap();
+        assert!(svg.contains(r#"<svg x="100" y="100" width="60" height="60" viewBox="100 100 60 60">"#), "{svg}");
+        assert!(svg.contains("M100 137L160 137") && !svg.contains("M100 174"), "{svg}");
+        assert!(svg.contains("+ a long line of a method") && !svg.contains("hidden"), "{svg}");
+    }
+
+    #[test]
+    fn underlining_entries_are_underlined() {
+        let label = sectioned("test.underline", "key", 120.0, 60.0);
+        let svg = render([&label]).unwrap();
+        assert!(svg.contains(r#"text-decoration="underline""#), "{svg}");
+        let titled = sectioned("test.underlined-title", "one\ntwo\n---\nthree", 120.0, 120.0);
+        let svg = render([&titled]).unwrap();
+        assert_eq!(svg.matches("underline").count(), 1, "{svg}");
+        assert!(svg.contains(r#"text-decoration="underline">two</tspan>"#), "{svg}");
     }
 }

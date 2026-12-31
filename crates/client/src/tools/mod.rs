@@ -34,8 +34,9 @@ use crate::render::{AttachHint, Overlay, SelectionBox};
 use crate::store::Store;
 use edit::Editor;
 use geom::*;
+use crate::render::text::TextLayout;
 use xtt_doc::geom::{LabelAlign, arrow_label, height_for_label, label_box};
-use xtt_doc::shapes::Label;
+use xtt_doc::shapes::{self, Label};
 use xtt_doc::{Arrowhead, Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
@@ -300,6 +301,9 @@ pub struct TextEdit {
     /// can start at the top left, or at the top), an arrow's is aligned towards its line.
     /// Text and stickies ignore it.
     pub align: (LabelAlign, LabelAlign),
+    /// The label of a shape with sections: raw text from the top left of its box, never
+    /// wrapped.
+    pub sections: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -562,6 +566,8 @@ pub struct Tools {
     pick: Option<keys::Pick>,
     /// Where the shapes panel places (world), saved as it opens.
     insert_at: Option<Point>,
+    /// The board's font, to measure the lines of shapes with sections (made when first used).
+    fonts: Option<Box<TextLayout>>,
     pub show_grid: bool,
     pub(crate) state: State,
     pan: Option<Pan>,
@@ -589,6 +595,7 @@ impl Tools {
             rect_variant: Tool::Rectangle,
             arrow_variant: Tool::Arrow,
             insert_at: None,
+            fonts: None,
             tool_lock: false,
             style: Style::default(),
             selection: Vec::new(),
@@ -738,7 +745,9 @@ impl Tools {
             .collect();
         if !ids.is_empty() {
             self.editor.begin();
+            let mut grown = Vec::new();
             for id in ids {
+                let resized = matches!((&field, ctx.store.doc.get(id)), (Field::FontSize(new), Some(e)) if *new != e.font_size);
                 if let (Field::FontSize(new), Some(e)) = (&field, ctx.store.doc.get(id))
                     && e.kind == ElementKind::Text
                     && e.font_size > 0.0
@@ -750,8 +759,15 @@ impl Tools {
                     self.editor.set(ctx.store, id, Field::Transform(t));
                 }
                 self.editor.set(ctx.store, id, field.clone());
+                if resized && self.grow_to_sections(ctx, id) {
+                    grown.push(id);
+                }
             }
-            self.reroute_moved(ctx);
+            if grown.is_empty() {
+                self.reroute_moved(ctx);
+            } else {
+                self.release(ctx, &grown);
+            }
             self.editor.commit();
         }
         self.sync_chosen(ctx.store);
@@ -1329,7 +1345,9 @@ impl Tools {
         if !small {
             handles.extend(Handle::RESIZE.iter().copied().filter(|h| !h.is_corner()));
         }
-        if !single_line {
+        // Nor do shapes with sections turn: their text can't.
+        let upright = matches!(self.selected_elements(store).as_slice(), [e] if shapes::has_sections(e));
+        if !single_line && !upright {
             handles.push(Handle::Rotate);
         }
         handles.into_iter().find(|h| dist(f.handle_pos(*h, camera.zoom), p) <= tol).map(|h| (h, f))
@@ -1380,6 +1398,7 @@ impl Tools {
                 rect: Rect { x: t.x, y: t.y, w: t.w, h: t.h },
                 rotation: t.rotation,
                 show_handles: handles,
+                rotate_handle: !shapes::has_sections(els[0]),
             });
         } else if els.len() > 1 {
             for e in &els {
@@ -1389,10 +1408,11 @@ impl Tools {
                     rect: Rect { x: t.x, y: t.y, w: t.w, h: t.h },
                     rotation: t.rotation,
                     show_handles: false,
+                    rotate_handle: false,
                 });
             }
             if let Some(f) = self.selection_frame(store) {
-                overlay.selection.push(SelectionBox { id: None, rect: f.rect(), rotation: 0.0, show_handles: handles });
+                overlay.selection.push(SelectionBox { id: None, rect: f.rect(), rotation: 0.0, show_handles: handles, rotate_handle: true });
             }
         }
         overlay.focused_end = match self.chosen() {
@@ -1464,6 +1484,7 @@ impl Tools {
             color: e.stroke_color,
             text: e.text.clone(),
             align: CENTRED,
+            sections: shapes::has_sections(e),
         };
         // The renderer draws labels upright, so the editor isn't rotated either.
         if let Some(l) = arrow_label(e) {
@@ -1471,7 +1492,8 @@ impl Tools {
             edit.align = (l.align_x, l.align_y);
         } else if let Some((origin, size)) = label_box(e) {
             (edit.origin, edit.size, edit.rotation) = (origin, size, 0.0);
-            edit.align = match xtt_doc::shapes::of(e).map(|d| d.label) {
+            edit.align = match shapes::of(e).map(|d| d.label) {
+                _ if edit.sections => (LabelAlign::Start, LabelAlign::Start),
                 Some(Label::TopLeft(_)) => (LabelAlign::Start, LabelAlign::Start),
                 Some(Label::Below) => (LabelAlign::Middle, LabelAlign::Start),
                 _ => CENTRED,
@@ -1556,6 +1578,19 @@ impl Tools {
                 if open && text != edit.text.trim_end_matches('\n') {
                     self.editor.begin();
                     self.editor.set(ctx.store, edit.id, Field::Text(if blank { "" } else { text }.to_string()));
+                    self.editor.commit();
+                }
+            }
+            (ElementKind::Shape, _) if ctx.store.doc.get(edit.id).is_some_and(shapes::has_sections) => {
+                // Lines don't wrap, so nothing the DOM measured counts: the box grows by the
+                // board's own font. Unchanged text never grows a box made smaller than it.
+                let text = if blank { "" } else { text };
+                if text != edit.text.trim_end_matches('\n') {
+                    self.editor.begin();
+                    self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
+                    if self.grow_to_sections(ctx, edit.id) {
+                        self.release(ctx, &[edit.id]);
+                    }
                     self.editor.commit();
                 }
             }

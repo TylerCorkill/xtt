@@ -288,9 +288,23 @@ pub fn shape_icon(def: &ShapeDef) -> (String, String, String) {
     let pad = 4.0;
     let view = format!("{} {} {} {}", -pad, -pad, def.width + 2.0 * pad, def.height + 2.0 * pad);
     match def.geometry(bx, 0.5) {
-        Some(g) => (view, d(g.stroked()) + &d(&g.lines), d(&g.details)),
+        Some(g) => (view, d(g.stroked()) + &d(&g.lines) + &section_lines(def), d(&g.details)),
         None => (view, String::new(), String::new()),
     }
+}
+
+/// The dividers of an entry's starting text, as path data, at its catalogue size and the
+/// default font size.
+fn section_lines(def: &ShapeDef) -> String {
+    let mut e = Element::new(xtt_doc::ElementId::new(), ElementKind::Shape);
+    e.shape = def.id.into();
+    e.text = def.starting_text.into();
+    e.transform = xtt_doc::Transform { x: 0.0, y: 0.0, w: def.width, h: def.height, rotation: 0.0 };
+    let mut out = String::new();
+    for y in xtt_doc::geom::section_layout(&e).map(|l| l.dividers).unwrap_or_default() {
+        let _ = write!(out, "M0 {}L{} {}", num_value(y), num_value(def.width), num_value(y));
+    }
+    out
 }
 
 pub fn kind_label(k: ElementKind) -> &'static str {
@@ -454,5 +468,16 @@ mod tests {
             assert_eq!(style_groups(&[ElementKind::Shape], selected, false), style_groups(&[ElementKind::Rectangle], selected, false));
         }
         assert_eq!(kind_label(ElementKind::Shape), "Shape");
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    #[test]
+    fn a_class_preview_has_its_two_dividers() {
+        let (_, stroked, _) = super::shape_icon(xtt_doc::shapes::get("uml.class").unwrap());
+        for divider in ["M0 37L160 37", "M0 74L160 74"] {
+            assert!(stroked.contains(divider), "{stroked}");
+        }
     }
 }
