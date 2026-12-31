@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
-use xtt_doc::{ElementId, Field, Op, Point, Stamp};
+use xtt_doc::{ElementId, ElementKind, Field, Op, Point, Stamp};
 use xtt_protocol::{ClientMsg, ErrorCode, PROTOCOL_VERSION, Presence, ServerMsg, Sync};
 use xtt_server::board::PEER_PALETTE;
 
@@ -393,6 +393,36 @@ async fn bad_handshakes_are_rejected() {
     assert_eq!(status, 400);
     let (status, body) = srv.get("/healthz").await;
     assert_eq!((status, body.as_str()), (200, "ok"));
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn too_many_waypoints_are_nacked_and_not_applied() {
+    let (_d, db) = temp_db();
+    let srv = TestServer::start(&db).await;
+    let (mut a, _) = join(&srv, "b", 1, "A").await;
+    let id = ElementId::new();
+    let old = vec![Point { x: 1.0, y: 2.0 }];
+    let stamp = |lamport| Stamp { lamport, client: 1 };
+    let create = Op::Create {
+        id,
+        kind: ElementKind::Arrow,
+        stamp: stamp(1),
+        fields: vec![Field::Waypoints(old.clone())],
+    };
+    a.send(&ClientMsg::Ops { batch_id: 1, ops: vec![create] }).await;
+    assert_eq!(a.recv().await, ServerMsg::Ack { batch_id: 1, seq: 1 });
+    let set = Op::Set { id, stamp: stamp(2), field: Field::Waypoints(vec![Point::default(); 65]) };
+    a.send(&ClientMsg::Ops { batch_id: 2, ops: vec![set] }).await;
+    assert!(matches!(a.recv().await, ServerMsg::Nack { batch_id: 2, code: ErrorCode::TooLarge, .. }));
+
+    let (_b, welcome) = join(&srv, "b", 2, "B").await;
+    let ServerMsg::Welcome { seq, sync: Sync::Snapshot(elements), .. } = welcome else {
+        panic!("expected a snapshot, got {welcome:?}")
+    };
+    assert_eq!(seq, 1);
+    assert_eq!(elements.len(), 1);
+    assert_eq!(elements[0].waypoints, old);
     srv.stop().await;
 }
 
