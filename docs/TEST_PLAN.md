@@ -175,5 +175,9 @@ E2E specs live in `tests/e2e/specs/`. Each runs under the `webgpu` and `webgl2` 
 | labels.spec.ts | An arrow label by mouse and keyboard; a composition's label and heads after its shapes move, for two people, in the app, PNG, thumbnail and /boards card |
 | arrowheads.spec.ts | A head per end by mouse, keyboard and touch; mixed selection; phone layout |
 | flowchart.spec.ts | A labelled flowchart built from the panel by mouse, touch and keyboard: moved, reloaded, exported, thumbnailed |
+| hardware-theory-diagrams.spec.ts | Finish line: a full adder, a three-state automaton with a loop and a small neural network built from the panel; every end on its shape and pin (export), the adder again after a move and a reload; light, dark, PNG and thumbnail attached |
+| samples.spec.ts | Finish line: a BPMN order process in a pool with two lanes and a wireframe login screen built from the panel; export before and after a reload, ink in the PNG, labels in the thumbnail; the help dialog's Shapes group |
+| hardware.spec.ts, theory.spec.ts, process.spec.ts, wireframe.spec.ts | A NAND wired on its pin; an array's cells typed as lines; turned pool and lane titles, events and gateways joined; the eight wireframe shapes over a reload |
+| software.spec.ts, systems-networks.spec.ts | The UML and database packs, and the systems and networks packs, placed from the panel |
 | reset.spec.ts | Reset path from the style panel and the context menu |
 | perf.spec.ts | Boards seeded by `xtt-seed`; each probe prints rAF frame p50/p95 plus `build_ms` and re-tessellation / re-shape counts from `window.__xtt_render_stats` (`localStorage['xtt:stats']`). Probes: 5k pan (soft p95 budget 20 ms WebGPU, 34 ms WebGL2), ~3k-point freehand stroke on 5k, dragging a 1k selection, dragging a shape with 200 attached arrows (soft budgets, also for the release), dragging 500 joined pairs (numbers only), marquee over 5k, zoom on 5k text elements |

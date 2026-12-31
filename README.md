@@ -13,7 +13,8 @@ Env: `XTT_ADDR` (listen addr), `XTT_DB` (SQLite path, default `./xtt.db`), `XTT_
 
 ## Features
 Infinite canvas (pan/zoom/fit, grid) · select, hand, rectangle, rounded rectangle, ellipse, diamond, line, arrow and double arrow (binds to
-shapes), pen, text, sticky, eraser · move/resize/rotate, multi-select, duplicate, copy/paste, z-order,
+shapes), a shape library (`/`: flowchart, UML, databases, systems and cloud, networks and security, hardware,
+theory/data/ML, BPMN and wireframe), pen, text, sticky, eraser · move/resize/rotate, multi-select, duplicate, copy/paste, z-order,
 lock · style panel (stroke, fill, width, dash, arrowheads, opacity, font size) · per-user undo/redo · live cursors,
 presence avatars, remote selections · offline edit queue + reconnect resync · persistence · PNG export ·
 light/dark · keyboard shortcuts (`?`).

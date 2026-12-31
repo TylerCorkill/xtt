@@ -82,7 +82,7 @@ pub(super) const PHONE: ShapeDef = ShapeDef {
 pub(super) const BUTTON: ShapeDef = ShapeDef {
     id: "bp.button",
     name: "Button",
-    words: "wireframe ui action submit",
+    words: "wireframe ui action click submit",
     width: 120.0,
     height: 44.0,
     outline: rounded!((0.0, 0.0, 120.0, 44.0, 8.0)),
