@@ -251,7 +251,7 @@ pub fn attachment_points(e: &Element) -> Vec<(Point, Side)> {
 }
 
 /// The point of a shape's outline nearest `p`, on the board, rotation counted. For a library
-/// shape that includes extra lines holding an attachment point; where arrows attach only at
+/// shape that includes extra lines holding an attachment point off the outline; where arrows attach only at
 /// its points, it is the nearest of those.
 pub fn nearest_outline_point(e: &Element, p: Point) -> Point {
     if shapes::of(e).is_some_and(|d| d.pins_only) {

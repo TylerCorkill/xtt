@@ -196,7 +196,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "sys.queue",
         name: "Queue",
-        words: "message broker jobs fifo pipe",
+        words: "message broker jobs fifo pipe sqs",
         width: 144.0,
         height: 60.0,
         outline: &[
@@ -226,7 +226,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "sys.topic",
         name: "Topic",
-        words: "pubsub publish subscribe event stream",
+        words: "pubsub publish subscribe event stream pub sub",
         width: 112.0,
         height: 84.0,
         outline: circles!((14.0, 42.0, 13.0), (98.0, 12.0, 11.0), (98.0, 42.0, 11.0), (98.0, 72.0, 11.0)),
@@ -246,6 +246,7 @@ const SHAPES: &[ShapeDef] = &[
             Pin { x: 109.0, y: 72.0, side: Side::Right },
         ],
         pins_only: true,
+        attach_box: true,
         ..ShapeDef::DEFAULT
     },
     ShapeDef {
@@ -326,7 +327,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "sys.gateway",
         name: "API gateway",
-        words: "ingress entry proxy edge",
+        words: "ingress entry proxy edge door",
         width: 88.0,
         height: 84.0,
         outline: rounded!((0.0, 0.0, 88.0, 84.0, 8.0)),
@@ -345,7 +346,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "sys.cdn",
         name: "CDN",
-        words: "content delivery network edge globe",
+        words: "content delivery network edge globe global",
         width: 92.0,
         height: 92.0,
         outline: circles!((46.0, 46.0, 32.0)),
@@ -373,7 +374,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "sys.worker",
         name: "Worker",
-        words: "background job processor gear consumer",
+        words: "background job processor gear consumer process",
         width: 84.0,
         height: 84.0,
         outline: GEAR,
@@ -410,7 +411,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "sys.region",
         name: "Region",
-        words: "cloud zone datacentre datacenter vpc boundary group",
+        words: "cloud zone datacentre datacenter vpc boundary group frame",
         width: 312.0,
         height: 208.0,
         outline: rounded!((0.0, 0.0, 312.0, 208.0, 10.0)),
@@ -424,7 +425,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "sys.c4-person",
         name: "C4 person",
-        words: "user actor role context",
+        words: "user actor role context model",
         width: 120.0,
         height: 108.0,
         outline: PERSON,
@@ -436,7 +437,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "sys.c4-system",
         name: "C4 system",
-        words: "software context external",
+        words: "software context external model",
         width: 148.0,
         height: 84.0,
         outline: C4_BOX,
@@ -447,7 +448,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "sys.c4-container",
         name: "C4 container",
-        words: "application app database component",
+        words: "application app database component model",
         width: 148.0,
         height: 84.0,
         outline: C4_BOX,

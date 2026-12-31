@@ -74,3 +74,31 @@ fn the_frames_start_unfilled_and_dashed() {
         assert_eq!(e.stroke_style, xtt_doc::StrokeStyle::Dashed, "{id}");
     }
 }
+
+#[test]
+fn a_firewalls_bricks_are_not_somewhere_to_attach() {
+    let mut h = H::new();
+    let a = h.add(0.0, 350.0, 100.0, 100.0);
+    let wall = h.placed_at(def("net.firewall"), pt(500.0, 400.0));
+    h.tools.select(vec![]);
+    // Dropped in the middle, on a course of bricks: no pin, so the arrow runs straight to
+    // the side it comes from.
+    let arrow = h.arrow(Tool::Arrow, &[(50.0, 400.0), (500.0, 400.0)]);
+    assert_eq!(h.ends(arrow), (Some(a), Some(wall)));
+    assert_eq!(h.path(arrow), [pt(100.0, 400.0), pt(456.0, 400.0)]);
+}
+
+#[test]
+fn an_arrow_dropped_in_the_middle_of_any_of_them_attaches() {
+    let mut missed = Vec::new();
+    for d in pack().filter(|d| !d.frame) {
+        let mut h = H::new();
+        let id = h.placed_at(d, pt(500.0, 400.0));
+        h.tools.select(vec![]);
+        let arrow = h.arrow(Tool::Arrow, &[(60.0, 400.0), (500.0, 400.0)]);
+        if h.ends(arrow).1 != Some(id) {
+            missed.push(d.id);
+        }
+    }
+    assert_eq!(missed, Vec::<&str>::new());
+}
