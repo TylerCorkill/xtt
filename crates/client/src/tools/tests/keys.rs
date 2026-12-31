@@ -10,7 +10,7 @@ const STEPS: [(f32, f32); 6] = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (200.0
 
 impl H {
     /// Whether the key was taken.
-    fn key(&mut self, key: &str, mods: Modifiers, repeat: bool) -> bool {
+    pub(super) fn key(&mut self, key: &str, mods: Modifiers, repeat: bool) -> bool {
         let mut ctx = Ctx { store: &mut self.store, camera: &mut self.cam };
         let ev = InputEvent::KeyDown { key: key.into(), code: key.into(), mods, repeat };
         self.tools.handle(ev, &mut ctx)

@@ -13,6 +13,15 @@ const PIN_INSIDE_PX: f32 = 8.0;
 /// World units within which a pin counts as on an edge or a corner.
 const ON: f32 = 1e-2;
 
+/// The attachment points, as anchors: the middle of the top, right, bottom and left.
+pub const DOT_ANCHORS: [Point; 4] =
+    [Point { x: 0.5, y: 0.0 }, Point { x: 1.0, y: 0.5 }, Point { x: 0.5, y: 1.0 }, Point { x: 0.0, y: 0.5 }];
+/// A shape shorter than this on its shorter side (screen px) has none.
+const DOT_MIN_SIDE_PX: f32 = 32.0;
+/// How near (screen px) an end snaps to a point, for a mouse or pen and for a finger.
+const DOT_REACH_PX: f32 = 8.0;
+const DOT_TOUCH_REACH_PX: f32 = 20.0;
+
 /// The kinds that take a pin; the rest are attached to without one.
 pub fn pinnable(kind: ElementKind) -> bool {
     use ElementKind::*;
@@ -41,6 +50,22 @@ pub fn anchor_at(kind: ElementKind, t: &Transform, p: Point, zoom: f32) -> Optio
     let c = center(&t);
     let q = sub(rotate_about(on, c, -t.rotation), c);
     Some(pt((q.x / t.w + 0.5).clamp(0.0, 1.0), (q.y / t.h + 0.5).clamp(0.0, 1.0)))
+}
+
+/// Where the attachment points of a shape are on the board: none for a kind that takes no
+/// pin, or a shape too small on screen.
+pub fn dots(kind: ElementKind, t: &Transform, zoom: f32) -> Option<[Point; 4]> {
+    let big = t.w.abs().min(t.h.abs()) * zoom >= DOT_MIN_SIDE_PX - 1e-3;
+    (pinnable(kind) && big).then(|| DOT_ANCHORS.map(|a| point(t, a)))
+}
+
+/// The attachment point an end at `p` snaps to: the nearest in reach, which is never more
+/// than a quarter of the shape's shorter side.
+pub fn dot_near(kind: ElementKind, t: &Transform, p: Point, zoom: f32, touch: bool) -> Option<usize> {
+    let reach = if touch { DOT_TOUCH_REACH_PX } else { DOT_REACH_PX };
+    let reach = (reach / zoom).min(t.w.abs().min(t.h.abs()) / 4.0) + 1e-3;
+    let near = dots(kind, t, zoom)?.map(|d| dist(d, p));
+    (0..4).filter(|&i| near[i] <= reach).min_by(|&a, &b| near[a].total_cmp(&near[b]))
 }
 
 /// `anchor` as it is routed: a rounded rectangle's corner radius follows its shorter side and

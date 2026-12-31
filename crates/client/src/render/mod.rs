@@ -44,6 +44,8 @@ pub struct Overlay {
     pub chosen_segment: Option<[Point; 2]>,
     /// The first and last point of the selected arrow (world space): each gets a handle.
     pub ends: Option<[Point; 2]>,
+    /// The shape an arrow end would attach to: outlined, with its attachment points.
+    pub attach: Option<AttachHint>,
     /// Marquee drag rectangle (world space).
     pub marquee: Option<Rect>,
     /// Element being drawn right now (not yet committed), rendered like a normal element.
@@ -61,6 +63,15 @@ pub struct Overlay {
     /// (additive) Canvas theme: accent, grid dots, default-ink remap. Scene.background is
     /// still passed by the app — use `Theme::background()` for the spec colors.
     pub theme: Theme,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachHint {
+    pub id: ElementId,
+    /// Show the attachment points (not only the outline).
+    pub dots: bool,
+    /// The one the end would snap to, in [`crate::tools::pins::DOT_ANCHORS`] order.
+    pub snap: Option<usize>,
 }
 
 #[derive(Clone, Debug)]

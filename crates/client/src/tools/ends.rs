@@ -141,20 +141,29 @@ impl Tools {
         let (i, other) = (d.end, 1 - d.end);
         let ends = [d.path[0], d.path[d.path.len() - 1]];
         let elbow = arrows::is_elbow(&d.origin);
+        let zoom = ctx.camera.zoom;
         let mut to = self.snap(p.world);
-        if p.mods.shift && !elbow {
-            to = add(ends[other], snap_angle(sub(to, ends[other]), SNAP_STEP));
-        }
-        let target = arrows::bind_target(ctx.store, to, BIND_DISTANCE_PX / ctx.camera.zoom, None);
         let mut bindings = d.origin.bindings;
         let kept = if i == 0 { bindings.end } else { bindings.start };
         // A straight arrow can't have both ends on one shape.
-        let target = target.filter(|t| elbow || kept != Some(*t));
+        let allow = |id| elbow || kept != Some(id);
+        let mut hint = self.attach_at(ctx.store, to, zoom, p.is_touch, allow);
+        // An attachment point in reach wins over shift's angle.
+        if p.mods.shift && !elbow && hint.is_none_or(|h| h.snap.is_none()) {
+            to = add(ends[other], snap_angle(sub(to, ends[other]), SNAP_STEP));
+            hint = self.attach_at(ctx.store, to, zoom, p.is_touch, allow);
+        }
+        let target = hint.map(|h| h.id);
         *(if i == 0 { &mut bindings.start } else { &mut bindings.end }) = target;
+        let shape = target.and_then(|id| ctx.store.doc.get_live(id));
+        let dot = hint.and_then(|h| h.snap).map(|s| pins::DOT_ANCHORS[s]);
+        let anchor = dot.or_else(|| shape.and_then(|s| pins::anchor_at(s.kind, &s.transform, to, zoom)));
+        if let Some((s, dot)) = shape.zip(dot) {
+            to = pins::point(&s.transform, dot);
+        }
+        self.set_hint(hint);
         let mut anchors = d.origin.anchors;
-        *(if i == 0 { &mut anchors.start } else { &mut anchors.end }) = target
-            .and_then(|id| ctx.store.doc.get_live(id))
-            .and_then(|s| pins::anchor_at(s.kind, &s.transform, to, ctx.camera.zoom));
+        *(if i == 0 { &mut anchors.start } else { &mut anchors.end }) = anchor;
         let mut moved = d.origin.clone();
         (moved.bindings, moved.anchors) = (bindings, anchors);
         let pins = arrows::pins_of(ctx.store, &moved);

@@ -28,7 +28,7 @@ pub mod select;
 mod tests;
 
 use crate::camera::Camera;
-use crate::render::{Overlay, SelectionBox};
+use crate::render::{AttachHint, Overlay, SelectionBox};
 use crate::store::Store;
 use edit::Editor;
 use geom::*;
@@ -502,7 +502,16 @@ pub(crate) enum State {
     /// simplified copy for peers (`live`) and the final points on pointer-up. For arrows,
     /// `from` is the shapes under the drag's start, topmost first, each with whether the
     /// pointer has since left it: a shape never left takes neither end.
-    DrawPath { kind: ElementKind, id: ElementId, abs: Vec<Point>, from: Vec<(ElementId, bool)>, live: draw::LiveSync },
+    DrawPath {
+        kind: ElementKind,
+        id: ElementId,
+        abs: Vec<Point>,
+        from: Vec<(ElementId, bool)>,
+        live: draw::LiveSync,
+        /// Where the pointer went down, and the attachment point the start snapped to there.
+        press: Point,
+        pin: Option<Point>,
+    },
     Erasing { last: Point, hits: Vec<ElementId> },
     /// Down on a segment of the selected arrow: a click, or a drag of that segment.
     Segment(Box<segments::SegmentDrag>),
@@ -543,6 +552,8 @@ pub struct Tools {
     pan: Option<Pan>,
     space_held: bool,
     hover: Option<ElementId>,
+    /// The shape an arrow end would attach to just now.
+    hint: Option<AttachHint>,
     last_click: Option<(f64, Point)>,
     pub(crate) last_pointer: Option<PointerInfo>,
     touches: Vec<(i32, Point)>,
@@ -574,6 +585,7 @@ impl Tools {
             pan: None,
             space_held: false,
             hover: None,
+            hint: None,
             last_click: None,
             last_pointer: None,
             touches: Vec::new(),
@@ -651,6 +663,7 @@ impl Tools {
             self.selection.clear();
         }
         self.hover = None;
+        self.hint = None;
         self.touch();
     }
 
@@ -896,6 +909,45 @@ impl Tools {
             self.editor.take_moved();
         }
         self.sync_chosen(ctx.store);
+        self.refresh_hint(ctx.store, ctx.camera);
+    }
+
+    /// The shape an arrow end at `p` would attach to, if `allow` lets it, and the attachment
+    /// point it would snap to.
+    pub(crate) fn attach_at(
+        &self,
+        store: &Store,
+        p: Point,
+        zoom: f32,
+        touch: bool,
+        allow: impl Fn(ElementId) -> bool,
+    ) -> Option<AttachHint> {
+        let id = arrows::bind_target(store, p, BIND_DISTANCE_PX / zoom, None).filter(|id| allow(*id))?;
+        let snap = store.doc.get_live(id).and_then(|s| pins::dot_near(s.kind, &s.transform, p, zoom, touch));
+        Some(AttachHint { id, dots: true, snap })
+    }
+
+    pub(crate) fn set_hint(&mut self, hint: Option<AttachHint>) {
+        if self.hint != hint {
+            self.hint = hint;
+            self.touch();
+        }
+    }
+
+    /// Work out again what the pointer hovers over with an arrow tool: after an event, and
+    /// after the board has changed under a still pointer. A drag that draws or moves an end
+    /// sets its own.
+    pub fn refresh_hint(&mut self, store: &Store, camera: &Camera) {
+        let hint = match self.state {
+            State::DrawPath { kind: ElementKind::Arrow, .. } | State::DragEnd(_) => return,
+            State::Idle if self.tool.is_arrow() && self.pan.is_none() && !self.space_held && self.editing.is_none() => {
+                self.last_pointer.filter(|p| !p.is_touch).and_then(|p| {
+                    self.attach_at(store, camera.screen_to_world(p.screen), camera.zoom, false, |_| true)
+                })
+            }
+            _ => None,
+        };
+        self.set_hint(hint);
     }
 
     pub fn exec(&mut self, cmd: Command, ctx: &mut Ctx) {
@@ -1263,6 +1315,7 @@ impl Tools {
             overlay.preview = Some(pv);
         }
         overlay.hover = None;
+        overlay.attach = self.hint;
         overlay.segments.clear();
         overlay.chosen_segment = None;
         overlay.show_grid = self.show_grid;

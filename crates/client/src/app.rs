@@ -726,6 +726,8 @@ mod imp {
             let (tools, mut ctx) = self.ctx();
             tools.route_queued(&mut ctx);
             tools.begin_frame();
+            // The board may have moved under a still pointer.
+            tools.refresh_hint(ctx.store, ctx.camera);
             // Routing and remote changes can change the number of segments.
             self.tab_stops.set(self.tools.tab_stops(&self.store));
 
