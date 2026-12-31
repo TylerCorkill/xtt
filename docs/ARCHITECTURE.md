@@ -167,8 +167,15 @@ registration, production checklist) is `docs/AUTH.md`.
 * A path is automatic again when its bends are cleared: by Reset path (`tools/arrows.rs`, routed
   within the frame budget), or when a segment drag or keyboard move ends back on the automatic
   route.
-* The keyboard shapes a path too (`tools/keys.rs`): Tab chooses a segment, which is view state and
-  never synced; each arrow key or Backspace is one `write_path` and one undo step. Tab on the focused
+* A pin (`Anchors`, fractions across the shape's unrotated box; `tools/pins.rs`) keeps its value
+  through resizes and rotations, so it keeps its proportion and turns with its shape. A group
+  resize or rotate, copy, paste and duplicate keep an attachment and its pin only along with the
+  shape. The outline and attachment points an arrow tool shows (`Tools::refresh_hint`) are overlay
+  state, redone each frame since a peer can move a shape under a still pointer.
+* The keyboard shapes a path too (`tools/keys.rs`): Tab chooses an end or a segment, which is view
+  state and never synced; each arrow key or Backspace is one `write_path` and one undo step (an
+  end's change shares `tools/ends.rs` with the drag). Enter on an end picks a shape, previewed
+  locally until Enter again. Tab on the focused
   canvas is the one input a DOM listener hands to the tools at once instead of queuing it, because
   `preventDefault` depends on the answer.
 * When both of an arrow's shapes move by the same amount (or the one it is attached to, if the
