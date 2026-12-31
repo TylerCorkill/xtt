@@ -99,8 +99,6 @@ pub struct View<'a> {
     pub rect_variant: Tool,
     /// Arrow variant the shared toolbar button shows (`Tools::arrow_variant`).
     pub arrow_variant: Tool,
-    /// Catalogue id of the shape the Shapes menu last picked (`Tools::library_shape`).
-    pub library_shape: &'static str,
     pub tool_lock: bool,
     pub style: Style,
     pub mixed: Mixed,
@@ -208,9 +206,7 @@ pub struct Ui {
     opacity: Option<HtmlInputElement>,
     el: HashMap<&'static str, Element>,
     // diff caches
-    last_tool: Option<(Tool, Tool, Tool, &'static str)>,
-    /// `#shape-menu` items, one per catalogue shape.
-    shape_items: Vec<(Element, &'static str)>,
+    last_tool: Option<(Tool, Tool, Tool)>,
     last_style: Option<StyleKey>,
     last_cursor: Option<Option<&'static str>>,
     reflected: Reflected,
@@ -244,7 +240,7 @@ impl Ui {
                 }
             }
         }
-        let shape_items = build_shape_menu(&doc);
+        build_shapes_panel(&doc);
         let swatches = query_all(&doc, "#style-panel button[data-style]")
             .into_iter()
             .filter_map(|e| {
@@ -288,7 +284,6 @@ impl Ui {
             tool_buttons,
             group_buttons,
             group_items,
-            shape_items,
             swatches,
             head_buttons,
             groups,
@@ -406,7 +401,7 @@ impl Ui {
 
     /// Reflect app state into the DOM (diffed).
     pub fn sync(&mut self, v: &View) {
-        let key = (v.tool, v.rect_variant, v.arrow_variant, v.library_shape);
+        let key = (v.tool, v.rect_variant, v.arrow_variant);
         if self.last_tool != Some(key) {
             for (b, t) in &self.tool_buttons {
                 set_attr(b, "aria-pressed", if *t == v.tool { "true" } else { "false" });
@@ -427,10 +422,6 @@ impl Ui {
             for (b, g, t) in &self.group_items {
                 set_attr(b, "aria-checked", if *t == variant(*g) { "true" } else { "false" });
             }
-            for (b, id) in &self.shape_items {
-                let armed = v.tool == Tool::Shape && *id == v.library_shape;
-                set_attr(b, "aria-checked", if armed { "true" } else { "false" });
-            }
             set_attr(&self.body, "data-tool", v.tool.name());
             self.last_tool = Some(key);
         }
@@ -445,6 +436,8 @@ impl Ui {
             && let Some(z) = el.get("zoom-level")
         {
             set_text(z, &zoom_label(v.zoom));
+            // Exact, for the drag outline of the shapes panel.
+            set_attr(z, "data-zoom", &v.zoom.to_string());
         }
         if changed(&mut r.can_undo, v.can_undo)
             && let Some(b) = el.get("btn-undo")
@@ -831,52 +824,116 @@ fn editor_kind(kind: ElementKind) -> &'static str {
     }
 }
 
-/// Fill `#shape-menu` with the catalogue's shapes, names and pictures, and enable the Shapes
-/// button.
-fn build_shape_menu(doc: &Document) -> Vec<(Element, &'static str)> {
+/// Columns of each grid of the shapes panel.
+const SHAPE_COLUMNS: usize = 5;
+
+/// Fill `#shapes-packs` with the catalogue: per pack a heading that opens and closes a grid
+/// of previews. `scripts/shapes-panel.ts` does the rest; this enables `#btn-insert`, which
+/// tells it the panel is ready.
+fn build_shapes_panel(doc: &Document) {
     const SVG: &str = "http://www.w3.org/2000/svg";
-    let Some(menu) = doc.get_element_by_id("shape-menu") else { return Vec::new() };
-    let mut items = Vec::new();
-    let add = |def: &'static ShapeDef| -> Result<Element, JsValue> {
-        let item = doc.create_element("button")?;
-        for (name, value) in [
-            ("type", "button"),
-            ("class", "tool shape-item"),
-            ("role", "menuitemradio"),
-            ("aria-checked", "false"),
-            ("tabindex", "-1"),
-            ("data-shape", def.id),
-        ] {
-            item.set_attribute(name, value)?;
+    let Some(packs) = doc.get_element_by_id("shapes-packs") else {
+        return;
+    };
+    let node = |tag: &str, attrs: &[(&str, &str)]| -> Result<Element, JsValue> {
+        let e = doc.create_element(tag)?;
+        for (name, value) in attrs {
+            e.set_attribute(name, value)?;
         }
+        Ok(e)
+    };
+    let svg_node = |tag: &str, attrs: &[(&str, &str)]| -> Result<Element, JsValue> {
+        let e = doc.create_element_ns(Some(SVG), tag)?;
+        for (name, value) in attrs {
+            e.set_attribute(name, value)?;
+        }
+        Ok(e)
+    };
+    let tile = |def: &'static ShapeDef| -> Result<Element, JsValue> {
+        let (w, h) = (def.width.to_string(), def.height.to_string());
+        let button = node(
+            "button",
+            &[
+                ("type", "button"),
+                ("class", "shape-tile"),
+                ("tabindex", "-1"),
+                ("data-shape", def.id),
+                ("data-w", &w),
+                ("data-h", &h),
+                ("aria-label", def.name),
+                ("title", def.name),
+            ],
+        )?;
         let (view, stroked, filled) = shape_icon(def);
-        let svg = doc.create_element_ns(Some(SVG), "svg")?;
-        svg.set_attribute("viewBox", &view)?;
-        svg.set_attribute("aria-hidden", "true")?;
+        let svg = svg_node("svg", &[("viewBox", &view), ("aria-hidden", "true")])?;
         for (class, d) in [("shape-stroke", stroked), ("shape-fill", filled)] {
             if !d.is_empty() {
-                let path = doc.create_element_ns(Some(SVG), "path")?;
-                path.set_attribute("class", class)?;
-                path.set_attribute("d", &d)?;
+                let path = svg_node("path", &[("class", class), ("d", &d)])?;
                 svg.append_child(&path)?;
             }
         }
-        item.append_child(&svg)?;
-        let label = doc.create_element("span")?;
-        label.set_text_content(Some(def.name));
-        item.append_child(&label)?;
-        menu.append_child(&item)?;
-        Ok(item)
+        button.append_child(&svg)?;
+        Ok(button)
     };
-    for def in xtt_doc::shapes::all() {
-        if let Ok(item) = add(def) {
-            items.push((item, def.id));
+    let pack = |i: usize, pack: &xtt_doc::shapes::Pack| -> Result<(), JsValue> {
+        let open = i == 0;
+        let grid_id = format!("shapes-pack-{}", pack.id);
+        let head = node(
+            "button",
+            &[
+                ("type", "button"),
+                ("class", "shapes-head"),
+                ("aria-expanded", if open { "true" } else { "false" }),
+                ("aria-controls", &grid_id),
+            ],
+        )?;
+        let chevron = svg_node("svg", &[("class", "icon"), ("aria-hidden", "true")])?;
+        let glyph = svg_node("use", &[("href", "#i-chevron")])?;
+        chevron.append_child(&glyph)?;
+        head.append_child(&chevron)?;
+        let name = node("span", &[("class", "shapes-head-name")])?;
+        name.set_text_content(Some(pack.name));
+        head.append_child(&name)?;
+        let count = node("span", &[("class", "shapes-count")])?;
+        count.set_text_content(Some(&pack.shapes.len().to_string()));
+        head.append_child(&count)?;
+        let h3 = node("h3", &[("class", "shapes-pack")])?;
+        h3.append_child(&head)?;
+        packs.append_child(&h3)?;
+
+        let grid = node(
+            "div",
+            &[
+                ("role", "grid"),
+                ("class", "shapes-grid"),
+                ("id", &grid_id),
+                ("aria-label", pack.name),
+            ],
+        )?;
+        if !open {
+            grid.set_attribute("hidden", "")?;
+        }
+        for row in pack.shapes.chunks(SHAPE_COLUMNS) {
+            let line = node("div", &[("role", "row"), ("class", "shapes-row")])?;
+            for def in row {
+                let cell = node("div", &[("role", "gridcell")])?;
+                let button = tile(def)?;
+                cell.append_child(&button)?;
+                line.append_child(&cell)?;
+            }
+            grid.append_child(&line)?;
+        }
+        packs.append_child(&grid)?;
+        Ok(())
+    };
+    for (i, p) in xtt_doc::shapes::PACKS.iter().enumerate() {
+        if let Err(e) = pack(i, p) {
+            web_sys::console::error_1(&e);
         }
     }
-    if let Some(b) = doc.get_element_by_id("btn-shapes") {
+    if let Some(b) = doc.get_element_by_id("btn-insert") {
         set_disabled(&b, false);
     }
-    items
 }
 
 /// Fit the text editor to its content, by its `data-kind` (the `input` listener calls this).

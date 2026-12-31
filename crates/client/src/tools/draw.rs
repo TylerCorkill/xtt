@@ -115,11 +115,10 @@ impl Tools {
         xtt_doc::zindex::between(store.doc.top_z(), None)
     }
 
-    /// The box of a `kind` placed by a click at `c`: a library shape at its catalogue size.
+    /// The box of a `kind` placed by a click at `c`.
     pub(crate) fn default_box(&self, kind: ElementKind, c: Point) -> Transform {
         let (w, h) = match kind {
             ElementKind::Sticky => (STICKY_SIZE, STICKY_SIZE),
-            ElementKind::Shape => self.library_size(),
             _ => (DEFAULT_SHAPE_SIZE, DEFAULT_SHAPE_SIZE),
         };
         Transform { x: c.x - w / 2.0, y: c.y - h / 2.0, w, h, rotation: 0.0 }
@@ -141,9 +140,6 @@ impl Tools {
             fields.push(Field::StrokeWidth(0.0));
             fields.push(Field::StrokeColor(Color::BLACK));
             fields.push(Field::Text(String::new()));
-        }
-        if kind == ElementKind::Shape {
-            self.library_fields(&mut fields);
         }
         fields.push(Field::Transform(t));
         fields

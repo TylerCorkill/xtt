@@ -1,30 +1,32 @@
-//! Library shapes: labelling and hovering by outline, and the Shapes menu's tool.
+//! Library shapes: placing from the shapes panel, labelling and hovering by outline.
 
 use super::*;
 use xtt_doc::geom::LabelAlign;
 use xtt_doc::shapes::{self, ShapeDef, testing};
-
-const ALT: Modifiers = Modifiers { alt: true, ..NONE };
-const SHIFT: Modifiers = Modifiers { shift: true, ..NONE };
 
 fn def(id: &str) -> &'static ShapeDef {
     shapes::get(id).unwrap()
 }
 
 impl H {
-    fn arm(&mut self, d: &'static ShapeDef) {
+    /// Place `d` as the panel does: see [`Tools::place_shape`].
+    fn place(&mut self, d: &'static ShapeDef, at: Option<Point>, exact: bool) -> ElementId {
         let mut ctx = Ctx { store: &mut self.store, camera: &mut self.cam };
-        self.tools.arm_shape(d, &mut ctx);
-    }
-    fn place(&mut self, d: &'static ShapeDef) -> ElementId {
-        let mut ctx = Ctx { store: &mut self.store, camera: &mut self.cam };
-        self.tools.place_shape(d, &mut ctx);
+        self.tools.place_shape(d, at, exact, &mut ctx);
         self.tools.selection[0]
     }
+    /// A shape with its top left at (100, 100).
     fn added(&mut self, id: &str) -> ElementId {
-        self.arm(def(id));
-        self.drag((100.0, 100.0), (244.0, 196.0), NONE);
-        self.tools.selection[0]
+        let d = def(id);
+        self.place(
+            d,
+            Some(pt(100.0 + d.width / 2.0, 100.0 + d.height / 2.0)),
+            true,
+        )
+    }
+    fn centre_of(&self, id: ElementId) -> Point {
+        let t = self.t_of(id);
+        pt(t.x + t.w / 2.0, t.y + t.h / 2.0)
     }
 }
 
@@ -116,65 +118,77 @@ fn a_label_below_or_none_never_resizes() {
 }
 
 #[test]
-fn every_entry_is_drawn_by_dragging_or_clicking() {
+fn every_entry_is_placed_at_its_size_in_the_current_style_as_one_undo_step() {
     for d in shapes::all() {
         let mut h = H::new();
-        h.arm(d);
-        assert_eq!((h.tools.tool, h.tools.library_shape), (Tool::Shape, d.id));
-        h.drag((100.0, 100.0), (300.0, 250.0), NONE);
-        let id = h.tools.selection[0];
-        let e = h.store.doc.get(id).unwrap();
-        assert_eq!((e.kind, e.shape.as_str(), h.tools.tool), (ElementKind::Shape, d.id, Tool::Select));
+        h.tool(Tool::Pen);
+        h.cmd(Command::ToggleToolLock);
+        h.tools.open_shapes(Some(pt(300.0, 200.0)));
+        let id = h.place(d, None, false);
+        let e = h.store.doc.get(id).unwrap().clone();
+        assert_eq!((e.kind, e.shape.as_str()), (ElementKind::Shape, d.id));
+        assert_eq!((h.tools.tool, &h.tools.selection), (Tool::Select, &vec![id]));
+        assert!(h.tools.editing.is_none());
+        assert_eq!((e.transform.w, e.transform.h), (d.width, d.height));
+        assert_eq!(h.centre_of(id), pt(300.0, 200.0), "{}", d.id);
         assert_eq!(e.fill_color, Style::default().fill_color);
         assert_eq!((e.stroke_color, e.stroke_width), (Style::default().stroke_color, 2.0));
-        assert_eq!((e.transform.w, e.transform.h), (200.0, 150.0));
-        // A click, or a drag under 8 px both ways, places the catalogue size on the pointer.
-        for end in [(500.0, 400.0), (506.0, 405.0)] {
-            h.arm(d);
-            h.drag((500.0, 400.0), end, NONE);
-            let t = h.t_of(h.tools.selection[0]);
-            assert!(approx(t.w, d.width) && approx(t.h, d.height), "{}: {t:?}", d.id);
-            assert!(approx(t.x + t.w / 2.0, 500.0) && approx(t.y + t.h / 2.0, 400.0), "{}: {t:?}", d.id);
-        }
+        h.cmd(Command::Undo);
+        assert!(h.store.doc.get_live(id).is_none() && h.live().is_empty(), "{}", d.id);
     }
 }
 
 #[test]
-fn shift_alt_lock_escape_undo_and_copies() {
-    let d = def("flow.database");
+fn placements_land_on_the_insert_point_or_mid_view_and_step_aside() {
+    let d = def("flow.process");
     let mut h = H::new();
-    h.arm(d);
-    h.drag((100.0, 100.0), (200.0, 150.0), SHIFT);
-    let t = h.t_of(h.tools.selection[0]);
-    assert_eq!((t.w, t.h), (100.0, 100.0));
-    h.arm(d);
-    h.drag((500.0, 500.0), (550.0, 530.0), ALT);
-    let t = h.t_of(h.tools.selection[0]);
-    assert_eq!((t.x, t.y, t.w, t.h), (450.0, 470.0, 100.0, 60.0));
-    // One undo removes it.
-    let id = h.tools.selection[0];
-    h.cmd(Command::Undo);
-    assert!(h.store.doc.get_live(id).is_none());
+    h.tools.take_requests();
+    // No pointer on the board: the middle of the view.
+    h.tools.open_shapes(None);
+    let a = h.place(d, None, false);
+    let b = h.place(d, None, false);
+    assert_eq!(
+        (h.centre_of(a), h.centre_of(b)),
+        (pt(500.0, 400.0), pt(516.0, 416.0))
+    );
+    let said: Vec<_> = h
+        .tools
+        .take_requests()
+        .into_iter()
+        .filter(|r| matches!(r, UiRequest::Announce(_)))
+        .collect();
+    assert_eq!(said, vec![UiRequest::Announce("Process added".into()); 2]);
+    // The same insert point twice.
+    h.tools.open_shapes(Some(pt(100.0, 100.0)));
+    let c = h.place(d, None, false);
+    let e = h.place(d, None, false);
+    assert_eq!(
+        (h.centre_of(c), h.centre_of(e)),
+        (pt(100.0, 100.0), pt(116.0, 116.0))
+    );
+    // A given point (a phone's visible middle) steps aside too; a drop lands where it is.
+    let f = h.place(d, Some(pt(100.0, 100.0)), false);
+    let g = h.place(d, Some(pt(100.0, 100.0)), true);
+    assert_eq!(
+        (h.centre_of(f), h.centre_of(g)),
+        (pt(132.0, 132.0), pt(100.0, 100.0))
+    );
+}
 
-    // Tool lock: stays armed, nothing selected.
-    h.cmd(Command::ToggleToolLock);
-    h.arm(d);
-    let before = h.live().len();
-    h.drag((600.0, 100.0), (700.0, 200.0), NONE);
-    assert_eq!((h.tools.tool, h.live().len()), (Tool::Shape, before + 1));
-    assert!(h.tools.selection.is_empty());
-    h.cmd(Command::ToggleToolLock);
+#[test]
+fn a_starting_style_applies_to_the_shape_and_not_to_the_current_style() {
+    let mut h = H::new();
+    assert_ne!(h.tools.style.fill_color, Color::TRANSPARENT);
+    let before = h.tools.style;
+    let id = h.place(def("test.open-sides"), None, false);
+    let e = h.store.doc.get(id).unwrap();
+    assert_eq!((e.fill_color, e.stroke_style), (Color::TRANSPARENT, StrokeStyle::Dashed));
+    assert_eq!(h.tools.style, before);
+}
 
-    // Escape abandons a shape being dragged out.
-    h.arm(d);
-    let before = h.live().len();
-    h.down(300.0, 600.0, NONE);
-    h.mv(400.0, 700.0, NONE);
-    h.ev(InputEvent::KeyDown { key: "Escape".into(), code: "Escape".into(), mods: NONE, repeat: false });
-    h.up(400.0, 700.0, NONE);
-    assert_eq!(h.live().len(), before);
-
-    // Duplicate, copy and paste keep the id.
+#[test]
+fn copies_keep_the_shape_and_style_groups_match_a_rectangle() {
+    let mut h = H::new();
     let id = h.added("flow.database");
     h.cmd(Command::Duplicate);
     let dup = h.tools.selection[0];
@@ -185,46 +199,11 @@ fn shift_alt_lock_escape_undo_and_copies() {
     for copy in [id, dup, pasted] {
         assert_eq!(h.store.doc.get(copy).unwrap().shape, "flow.database");
     }
-}
-
-#[test]
-fn keyboard_placement_lands_mid_view_selected_and_steps_aside() {
-    let d = def("flow.process");
-    for lock in [false, true] {
-        let mut h = H::new();
-        if lock {
-            h.cmd(Command::ToggleToolLock);
-        }
-        h.tools.take_requests();
-        let a = h.place(d);
-        let b = h.place(d);
-        let centre = |h: &H, id| {
-            let t = h.t_of(id);
-            pt(t.x + t.w / 2.0, t.y + t.h / 2.0)
-        };
-        assert_eq!(centre(&h, a), pt(500.0, 400.0));
-        assert_eq!(centre(&h, b), pt(516.0, 416.0));
-        assert_eq!(h.tools.selection, vec![b]);
-        assert_eq!(h.tools.tool, if lock { Tool::Shape } else { Tool::Select });
-        let said: Vec<_> = h.tools.take_requests().into_iter().filter(|r| matches!(r, UiRequest::Announce(_))).collect();
-        assert_eq!(said, vec![UiRequest::Announce("Process selected".into()); 2]);
-    }
-}
-
-#[test]
-fn arming_says_the_name_and_styles_match_a_rectangle() {
-    let mut h = H::new();
-    h.tools.take_requests();
-    h.arm(def("flow.database"));
-    assert!(h.tools.take_requests().contains(&UiRequest::Announce("Database".into())));
     for selected in [false, true] {
         assert_eq!(
             crate::ui::format::style_groups(&[ElementKind::Shape], selected, false),
             crate::ui::format::style_groups(&[ElementKind::Rectangle], selected, false)
         );
     }
-    assert_eq!(crate::ui::format::tool_kind(Tool::Shape), Some(ElementKind::Shape));
-    assert_eq!(crate::ui::format::tool_activity(Some("shape")), Some("drawing shapes"));
-    let id = h.place(def("flow.database"));
     assert_eq!(crate::ui::format::element_label(h.store.doc.get(id).unwrap()), "Database");
 }

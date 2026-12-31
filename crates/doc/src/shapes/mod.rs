@@ -11,12 +11,14 @@
 
 mod flowchart;
 mod geometry;
+mod search;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
 mod tests;
 
 pub use geometry::{Attachment, Geometry, MIN_TOLERANCE, Path, Rect};
+pub use search::search;
 
 use crate::{Element, ElementKind};
 
