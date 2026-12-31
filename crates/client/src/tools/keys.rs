@@ -72,7 +72,45 @@ fn coordinate(v: f32) -> String {
     format!("{}", (v * 100.0).round() / 100.0 + 0.0)
 }
 
+/// What Tab has to step through on the focused canvas. The frame keeps a copy for the key
+/// listener, which must decide at once whether the browser may move focus and never borrows
+/// the app to find out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabStops {
+    /// The chosen segment.
+    pub chosen: Option<usize>,
+    /// How many there are: none without an arrow to shape.
+    pub count: usize,
+}
+
+impl TabStops {
+    /// Tab (`back`: Shift+Tab): the segment it chooses, or none when focus should move on.
+    pub fn step(&mut self, back: bool) -> Option<usize> {
+        let next = match self.chosen {
+            None if back => None,
+            None => Some(0),
+            Some(n) if back => n.checked_sub(1),
+            Some(n) => Some(n + 1),
+        };
+        self.chosen = next.filter(|n| *n < self.count);
+        self.chosen
+    }
+}
+
 impl Tools {
+    /// What a Tab pressed now would step through.
+    pub fn tab_stops(&self, store: &Store) -> TabStops {
+        let idle = self.is_idle() && self.editing.is_none();
+        let Some(arrow) = self.segment_arrow(store).filter(|_| idle) else { return TabStops::default() };
+        let count = segments(&path_of(arrow)).len();
+        let chosen = self.chosen.filter(|c| c.arrow == arrow.id && c.count == count);
+        let chosen = chosen.map(|c| {
+            let PathItem::Segment(n) = c.item;
+            n
+        });
+        TabStops { chosen, count }
+    }
+
     /// The item Tab has chosen.
     pub fn chosen(&self) -> Option<PathItem> {
         self.chosen.map(|c| c.item)
@@ -127,13 +165,8 @@ impl Tools {
         self.sync_chosen(ctx.store);
         let Some(arrow) = self.segment_arrow(ctx.store) else { return false };
         let (id, of) = (arrow.id, segments(&path_of(arrow)));
-        let next = match self.chosen() {
-            None if back => None,
-            None => Some(0),
-            Some(PathItem::Segment(n)) if back => n.checked_sub(1),
-            Some(PathItem::Segment(n)) => Some(n + 1),
-        };
-        let Some(n) = next.filter(|n| *n < of.len()) else {
+        let chosen = self.chosen().map(|PathItem::Segment(n)| n);
+        let Some(n) = (TabStops { chosen, count: of.len() }).step(back) else {
             self.drop_chosen();
             return false;
         };

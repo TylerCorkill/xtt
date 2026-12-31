@@ -71,6 +71,20 @@ fn tab_visits_each_segment_and_leaves_past_either_end() {
     assert_eq!(chosen(&h), None);
 }
 
+/// The listener's copy takes and passes on exactly the presses the tools would.
+#[test]
+fn tab_stops_agree_with_the_tools() {
+    let (mut h, _) = selected(&Z);
+    let mut stops = h.tools.tab_stops(&h.store);
+    for back in [true, false, false, true, false, false, false, false] {
+        let taken = stops.step(back).is_some();
+        assert_eq!(h.key("Tab", if back { SHIFT } else { NONE }, false), taken);
+        assert_eq!(h.tools.tab_stops(&h.store), stops);
+    }
+    h.tools.select(Vec::new());
+    assert_eq!(h.tools.tab_stops(&h.store), Default::default());
+}
+
 #[test]
 fn zero_length_pieces_are_skipped_in_the_order_and_the_count() {
     let (mut h, _) = selected(&[(0.0, 0.0), (100.0, 0.0), (100.0, 0.0), (100.0, 100.0)]);

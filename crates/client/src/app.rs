@@ -124,6 +124,8 @@ mod imp {
         /// `window.__xtt_render_stats` (JSON string) after every rendered frame.
         stats: bool,
         queue: Queue,
+        /// Read by the keydown listener without borrowing the app.
+        tab_stops: Rc<Cell<tools::keys::TabStops>>,
     }
 
     fn now() -> f64 {
@@ -199,6 +201,7 @@ mod imp {
             debug: local_flag("xtt:debug"),
             stats: local_flag("xtt:stats") || local_flag("xtt:debug"),
             queue: queue.clone(),
+            tab_stops: Default::default(),
         }));
         app.borrow_mut().resize();
         install_listeners(&app, &queue)?;
@@ -405,7 +408,8 @@ mod imp {
 
         // Keyboard (window-level).
         {
-            let (q, app, canvas) = (q.clone(), app.clone(), canvas.clone());
+            let (q, canvas) = (q.clone(), canvas.clone());
+            let tab_stops = app.borrow().tab_stops.clone();
             listen::<KeyboardEvent>(&win, "keydown", None, move |e| {
                 if typing_target(&e) {
                     return;
@@ -413,17 +417,20 @@ mod imp {
                 let mods = Modifiers { shift: e.shift_key(), ctrl: e.ctrl_key(), alt: e.alt_key(), meta: e.meta_key() };
                 let key = e.key();
                 let code = e.code();
-                // Tab is the one key handled here and now, against the rule that listeners
-                // never borrow the app: whether the browser may move focus depends on the
-                // selection and the chosen segment, and can't wait for the next frame.
+                // Whether Tab chooses a segment or moves focus is decided from what the last
+                // frame left in `tab_stops`, stepped here so that quick presses stay right.
                 // A Tab from anywhere else must not reach the tools at all.
                 if key == "Tab" {
+                    let mut stops = tab_stops.get();
                     if !(mods.ctrl || mods.meta || mods.alt)
                         && e.target().is_some_and(|t| t.loose_eq(canvas.as_ref()))
-                        && let Ok(mut a) = app.try_borrow_mut()
-                        && a.tab(mods, e.repeat())
                     {
-                        e.prevent_default();
+                        let taken = stops.step(mods.shift).is_some();
+                        tab_stops.set(stops);
+                        if taken {
+                            e.prevent_default();
+                            push(&q, AppEvent::Input(InputEvent::KeyDown { key, code, mods, repeat: e.repeat() }));
+                        }
                     }
                     return;
                 }
@@ -682,21 +689,15 @@ mod imp {
                 if self.debug && !matches!(ev, AppEvent::Input(InputEvent::PointerMove(_))) {
                     web_sys::console::log_1(&format!("xtt ev {ev:?} tool={:?} editing={}", self.tools.tool, self.tools.editing.is_some()).into());
                 }
+                // What came before a Tab is announced first, so the segment's is heard last.
+                if matches!(&ev, AppEvent::Input(InputEvent::KeyDown { key, .. }) if key == "Tab") {
+                    self.handle_requests();
+                    self.sync_ui();
+                }
                 self.on_event(ev);
             }
             self.handle_requests();
-        }
-
-        /// Tab on the focused canvas. True when the arrow's segments took it.
-        fn tab(&mut self, mods: Modifiers, repeat: bool) -> bool {
-            // What came before it first, its announcements too.
-            self.drain_events();
-            self.sync_ui();
-            let (tools, mut ctx) = self.ctx();
-            let ev = InputEvent::KeyDown { key: "Tab".into(), code: "Tab".into(), mods, repeat };
-            let used = tools.handle(ev, &mut ctx);
-            self.handle_requests();
-            used
+            self.tab_stops.set(self.tools.tab_stops(&self.store));
         }
 
         fn frame(&mut self, t: f64) {
@@ -725,6 +726,8 @@ mod imp {
             let (tools, mut ctx) = self.ctx();
             tools.route_queued(&mut ctx);
             tools.begin_frame();
+            // Routing and remote changes can change the number of segments.
+            self.tab_stops.set(self.tools.tab_stops(&self.store));
 
             // Ops → network (live while dragging, throttled; immediately otherwise).
             let ops = self.tools.take_ops();
