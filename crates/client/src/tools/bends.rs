@@ -94,6 +94,35 @@ pub(crate) fn drag_segment(path: &[Point], index: usize, to: f32, attached: [boo
     tidy(&q)
 }
 
+// ───────────────────────── turning ─────────────────────────
+
+/// A square `path` turned by `angle` about `about`, staying square: to the nearest quarter
+/// turn (towards the smaller one at exactly half way) a horizontal segment stays horizontal
+/// or becomes vertical, and each segment runs through where its middle lands. The ends slide
+/// onto their segments' lines.
+pub(crate) fn turn(path: &[Point], about: Point, angle: f32) -> Vec<Point> {
+    let quarters = (angle.abs() / std::f32::consts::FRAC_PI_2 - 0.5 - 1e-4).ceil().max(0.0) as i64;
+    let odd = quarters % 2 == 1;
+    let spun = |p: Point| rotate_about(p, about, angle);
+    // Each segment's line: whether it is horizontal, and its y or x.
+    let lines: Vec<(bool, f32)> = path
+        .windows(2)
+        .map(|w| {
+            let level = orientation(w[0], w[1]).unwrap_or((w[0].y - w[1].y).abs() <= SQUARE_EPS) != odd;
+            let middle = spun(pt((w[0].x + w[1].x) / 2.0, (w[0].y + w[1].y) / 2.0));
+            (level, if level { middle.y } else { middle.x })
+        })
+        .collect();
+    let onto = |p: Point, (level, at): (bool, f32)| if level { pt(p.x, at) } else { pt(at, p.y) };
+    let Some((&first, &last)) = lines.first().zip(lines.last()) else { return path.iter().map(|p| spun(*p)).collect() };
+    let mut out = vec![onto(spun(path[0]), first)];
+    for (i, w) in lines.windows(2).enumerate() {
+        out.push(onto(onto(spun(path[i + 1]), w[0]), w[1]));
+    }
+    out.push(onto(spun(path[path.len() - 1]), last));
+    out
+}
+
 // ───────────────────────── following shapes ─────────────────────────
 
 /// A shape an end is attached to.

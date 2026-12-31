@@ -246,8 +246,9 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
             }
             tools.editor.begin();
             let ids: Vec<ElementId> = els.iter().map(|(id, _)| *id).collect();
+            tools.unbind_detached_arrows(ctx, &els);
             for (id, t) in els {
-                tools.editor.set(ctx.store, id, Field::Transform(Transform { x: t.x + dx, y: t.y + dy, ..t }));
+                arrows::carry(&mut tools.editor, ctx.store, id, Transform { x: t.x + dx, y: t.y + dy, ..t });
             }
             tools.release(ctx, &ids);
             tools.editor.commit();

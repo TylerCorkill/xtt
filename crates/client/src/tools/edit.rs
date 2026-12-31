@@ -51,6 +51,8 @@ struct Tx {
     /// Arrows whose path someone else wrote during this transaction: it is no longer part of
     /// its undo step.
     released: HashSet<ElementId>,
+    /// Hand-placed arrows the gesture moves, resizes or rotates itself.
+    carried: HashSet<ElementId>,
 }
 
 #[derive(Clone)]
@@ -160,6 +162,17 @@ impl Editor {
     pub fn tx_before(&self, id: ElementId, tag: FieldTag) -> Option<&Field> {
         let tx = self.tx.as_ref()?;
         tx.index.get(&(id, tag)).map(|&i| &tx.changes[i].before).filter(|_| !tx.created.contains(&id))
+    }
+
+    /// Note that the open transaction changes `arrow`'s bends itself.
+    pub(crate) fn carry(&mut self, arrow: ElementId) {
+        if let Some(tx) = self.tx.as_mut() {
+            tx.carried.insert(arrow);
+        }
+    }
+
+    pub(crate) fn carried(&self, arrow: ElementId) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.carried.contains(&arrow))
     }
 
     /// The path a hand-placed `arrow` is to be followed from, and where its shapes were

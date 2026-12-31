@@ -1,5 +1,6 @@
 //! Select tool: click / shift-click, marquee, move, 8-handle resize, rotate, double-click edit.
 
+use super::bends;
 use super::geom::*;
 use super::*;
 
@@ -188,12 +189,12 @@ impl Tools {
             .map(|(id, t)| (*id, Transform { x: t.x + d.x, y: t.y + d.y, ..*t }))
             .collect();
         for (id, t) in writes {
-            self.editor.set(ctx.store, id, Field::Transform(t));
+            arrows::carry(&mut self.editor, ctx.store, id, t);
         }
     }
 
     /// Arrows dragged without their bound targets lose those bindings.
-    fn unbind_detached_arrows(&mut self, ctx: &mut Ctx, moving: &[(ElementId, Transform)]) {
+    pub(crate) fn unbind_detached_arrows(&mut self, ctx: &mut Ctx, moving: &[(ElementId, Transform)]) {
         let ids: std::collections::HashSet<ElementId> = moving.iter().map(|(id, _)| *id).collect();
         for (id, _) in moving {
             let Some(e) = ctx.store.doc.get(*id) else { continue };
@@ -229,8 +230,12 @@ impl Tools {
                 let changed: Vec<ElementId> = origins.iter().map(|e| e.id).collect();
                 self.release(ctx, &changed);
                 // Attached arrows are done; a reshaped one with both ends free is not.
-                for id in origins.iter().filter(|e| arrows::is_elbow(e)).map(|e| e.id) {
-                    self.route_free_arrow(ctx, id);
+                for e in origins.iter().filter(|e| arrows::is_elbow(e)) {
+                    if arrows::is_hand_placed(e) {
+                        arrows::merge_bends(&mut self.editor, ctx.store, e.id);
+                    } else {
+                        self.route_free_arrow(ctx, e.id);
+                    }
                 }
                 self.editor.commit();
             }
@@ -241,12 +246,11 @@ impl Tools {
 
     /// Route an elbow arrow with both ends free, with the release limit.
     fn route_free_arrow(&mut self, ctx: &mut Ctx, id: ElementId) {
-        let arrow = ctx.store.doc.get_live(id).filter(|a| a.bindings == Default::default());
+        let arrow = ctx.store.doc.get_live(id).filter(|a| a.bindings == Default::default() && a.waypoints.is_empty());
         if self.editor.tx_changed()
             && let Some((t, pts)) = arrow.and_then(|a| arrows::elbow(ctx.store, a, arrows::RELEASE_OBSTACLE_LIMIT))
         {
-            let waypoints = arrow.map_or_else(Vec::new, |a| a.waypoints.clone());
-            arrows::write_path(&mut self.editor, ctx.store, id, t, pts, waypoints);
+            arrows::write_route(&mut self.editor, ctx.store, id, t, pts);
         }
     }
 
@@ -332,6 +336,14 @@ pub(crate) fn resize_elements(
             tools.editor.set(ctx.store, e.id, Field::FontSize((e.font_size * map.sy.abs()).max(1.0)));
         }
     }
+    // Bends scale by the same rule as points.
+    let scaled = |p: Point| add(frame.c, rotate(map.apply(rotate(sub(p, frame.c), -frame.rot)), frame.rot));
+    let selected = origins.iter().map(|e| e.id).collect();
+    for e in origins.iter().filter(|e| arrows::is_hand_placed(e)) {
+        let path: Vec<Point> = e.points.iter().map(|p| scaled(e.local_to_world(*p))).collect();
+        let bends = e.waypoints.iter().map(|p| scaled(*p)).collect();
+        arrows::place_bends(tools, ctx, e, &selected, &path, bends);
+    }
     reshape_elbows(tools, ctx, origins, |e| {
         let (transform, points) = resized(e, frame, &map);
         let points = points.unwrap_or_default();
@@ -347,11 +359,12 @@ fn reshape_elbows(
     origins: &[Element],
     ends: impl Fn(&Element) -> Option<[Point; 2]>,
 ) {
-    if !origins.iter().any(arrows::is_elbow) {
+    let automatic = |e: &&Element| arrows::is_elbow(e) && !arrows::is_hand_placed(e);
+    if !origins.iter().any(|e| automatic(&e)) {
         return;
     }
     let selected = origins.iter().map(|e| e.id).collect();
-    for e in origins.iter().filter(|e| arrows::is_elbow(e)) {
+    for e in origins.iter().filter(automatic) {
         if let Some(ends) = ends(e) {
             arrows::reshape_elbow(tools, ctx, e, &selected, ends);
         }
@@ -398,6 +411,23 @@ pub(crate) fn rotate_elements(tools: &mut Tools, ctx: &mut Ctx, frame: &Frame, o
         let rotation = normalize_angle(t.rotation + delta);
         let nt = Transform { x: c.x - t.w / 2.0, y: c.y - t.h / 2.0, rotation, ..t };
         tools.editor.set(ctx.store, e.id, Field::Transform(nt));
+        // A bound arrow is re-computed after each move, so turn the points it began with.
+        if e.kind == ElementKind::Arrow && ctx.store.doc.get(e.id).is_some_and(|now| now.points != e.points) {
+            tools.editor.set(ctx.store, e.id, Field::Points(e.points.clone()));
+        }
+    }
+    // A hand-placed path stays square, and upright.
+    let selected = origins.iter().map(|e| e.id).collect();
+    for e in origins.iter().filter(|e| arrows::is_hand_placed(e)) {
+        let path: Vec<Point> = e.points.iter().map(|p| e.local_to_world(*p)).collect();
+        let (path, bends) = if normalize_angle(delta) == 0.0 {
+            (path, e.waypoints.clone())
+        } else {
+            let turned = bends::turn(&path, frame.c, normalize_angle(delta));
+            let bends = bends::corners(&turned);
+            (turned, bends)
+        };
+        arrows::place_bends(tools, ctx, e, &selected, &path, bends);
     }
     reshape_elbows(tools, ctx, origins, |e| {
         arrows::path_ends(e).map(|ends| ends.map(|q| rotate_about(q, frame.c, delta)))

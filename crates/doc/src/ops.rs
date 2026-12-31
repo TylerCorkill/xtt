@@ -159,6 +159,9 @@ pub fn duplicate(
                     t.y += offset.y;
                     Field::Transform(t)
                 }
+                Field::Waypoints(bends) => {
+                    Field::Waypoints(bends.into_iter().map(|p| Point { x: p.x + offset.x, y: p.y + offset.y }).collect())
+                }
                 Field::Z(_) => Field::Z(z.clone()),
                 Field::Bindings(mut b) => {
                     b.start = b.start.and_then(|s| map.get(&s).copied());
