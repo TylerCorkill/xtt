@@ -1,6 +1,6 @@
 //! Pure geometry helpers used by the tools (no web-sys).
 
-use super::{library, pins};
+use super::{outline, pins};
 use xtt_doc::geom::round_rect_radius;
 use xtt_doc::shapes::{self, ShapeDef, Side};
 use xtt_doc::{Element, ElementId, ElementKind, Point, Transform};
@@ -178,7 +178,7 @@ pub fn hit_element(e: &Element, p: Point, tol: f32) -> bool {
     let c = center(t);
     // Into the element's unrotated frame.
     let q = rotate_about(p, c, -t.rotation);
-    if let Some(solid) = shapes::of(e).and_then(|def| library::Solid::new(def, t)) {
+    if let Some(solid) = shapes::of(e).and_then(|def| outline::Solid::new(def, t)) {
         return solid.contains(q, tol);
     }
     match e.kind {
@@ -333,7 +333,7 @@ pub fn outline_point(form: impl Into<Form>, t: &Transform, toward: Point, gap: f
     let b = (t.h / 2.0).max(0.01);
     // Distance r along u from center to boundary. A library shape the ray misses stops it
     // at the box.
-    let found = def.and_then(|def| library::reach(def, t, u));
+    let found = def.and_then(|def| outline::reach(def, t, u));
     let r = found.unwrap_or_else(|| match kind {
         ElementKind::Ellipse => 1.0 / ((u.x / a).powi(2) + (u.y / b).powi(2)).sqrt(),
         ElementKind::Diamond => 1.0 / (u.x.abs() / a + u.y.abs() / b),

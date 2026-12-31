@@ -28,6 +28,8 @@ use xtt_doc::{Applied, Bindings, Document, Element, ElementId, ElementKind, Fiel
 use xtt_protocol::Rect;
 
 pub use hit::hit_element;
+#[cfg(test)]
+mod library_tests;
 pub use obstacles::{obstacle_box, obstacle_for};
 
 #[derive(Clone, Debug, PartialEq)]

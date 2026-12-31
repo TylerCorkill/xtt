@@ -155,6 +155,11 @@ registration, production checklist) is `docs/AUTH.md`.
   export, answers `private, no-cache` with the seq as ETag, and keeps nothing for unowned
   boards (404). The default ink is a CSS class that `prefers-color-scheme: dark` flips, which
   an `<img>` follows from the page's `color-scheme`.
+  Arrowheads, the line's stops and gaps under them, and arrow labels come from the board's
+  geometry (`xtt_doc::geom`), sized from the thickened line width: heads stay solid on dashed
+  arrows, open heads have no fill, and a label is drawn as its wrapped lines, upright, in the
+  arrow's colour. Saved points are used as they are (no routing), and stored thumbnails are
+  redrawn only when the board is next edited.
 * `GET /api/auth/config` always answers 200 with the enabled providers and the signed-in user
   (or null, and `mfa_pending`), so the board page's chip never logs a 401.
 
@@ -218,7 +223,11 @@ registration, production checklist) is `docs/AUTH.md`.
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,
   overlay pass for selection/handles/marquee/remote cursors.
-* A `Shape` with an unknown catalogue id (today, every id) draws as a rectangle and keeps its id.
+* A `Shape` with a known catalogue id is drawn from `ShapeDef::geometry` through the path
+  pipeline (`render/paths.rs`): fill the outline, stroke its edges and extra lines, fill details in
+  the stroke colour. Meshes are cached like other paths (the key includes the id), selection is by
+  the same outline (`store/hit.rs`), and labels sit in the entry's label area. An unknown or empty
+  id draws as a rectangle and keeps its id.
 * Text editing uses a positioned DOM `<textarea>` over the canvas (IME + accessibility for free).
 
 ## Build / run
