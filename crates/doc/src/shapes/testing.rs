@@ -88,4 +88,16 @@ pub const SHAPES: &[ShapeDef] = &[
         own_label_sizing: true,
         ..ShapeDef::DEFAULT
     },
+    // A frame, such as a region, titled at the top left.
+    ShapeDef {
+        id: "test.frame",
+        name: "Test frame",
+        width: 80.0,
+        height: 40.0,
+        outline: BOX,
+        label: Label::TopLeft(Rect { x: 0.0, y: 0.0, w: 80.0, h: 40.0 }),
+        pins: SIDES,
+        frame: true,
+        ..ShapeDef::DEFAULT
+    },
 ];

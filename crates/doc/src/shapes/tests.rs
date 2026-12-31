@@ -288,3 +288,24 @@ fn curves_are_flat_to_the_tolerance() {
         assert!(top.iter().any(|q| q.y < tol + 1e-2));
     }
 }
+
+#[test]
+fn exactly_the_container_shapes_are_frames() {
+    // A pack that adds one of these marks it; no other shipped entry is a frame.
+    const FRAMES: [&str; 10] = [
+        "sys.region",
+        "net.trust-boundary",
+        "uml.package",
+        "uml.system-boundary",
+        "uml.fragment",
+        "uml.composite-state",
+        "bp.pool",
+        "bp.lane",
+        "bp.window",
+        "bp.phone-screen",
+    ];
+    for s in all() {
+        assert_eq!(s.frame, FRAMES.contains(&s.id), "{}", s.id);
+    }
+    assert!(get("test.frame").unwrap().frame);
+}

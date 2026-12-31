@@ -602,7 +602,7 @@ fn advance(c: char) -> f32 {
     em * 1.03
 }
 
-fn text_width(line: &str) -> f32 {
+pub(crate) fn text_width(line: &str) -> f32 {
     line.chars().map(advance).sum()
 }
 

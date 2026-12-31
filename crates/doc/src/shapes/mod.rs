@@ -120,6 +120,10 @@ pub struct ShapeDef {
     pub pins_only: bool,
     /// The label changes the size by the entry's own rule, not the general grow-to-fit.
     pub own_label_sizing: bool,
+    /// A container, such as a cloud region or a trust boundary. Elbow arrows run through it,
+    /// their ends attach to it only near its outline, and only its title area edits its
+    /// label ([`crate::title::title_area`]).
+    pub frame: bool,
 }
 
 impl ShapeDef {
@@ -140,6 +144,7 @@ impl ShapeDef {
         label_outside_outline: false,
         pins_only: false,
         own_label_sizing: false,
+        frame: false,
     };
 }
 
@@ -155,6 +160,11 @@ pub fn get(id: &str) -> Option<&'static ShapeDef> {
     #[cfg(any(test, feature = "testing"))]
     let found = found.or_else(|| testing::SHAPES.iter().find(|s| s.id == id));
     found
+}
+
+/// Whether `el` is drawn as an entry marked [`ShapeDef::frame`].
+pub fn is_frame(el: &Element) -> bool {
+    of(el).is_some_and(|d| d.frame)
 }
 
 /// The entry `el` is drawn as: `None` unless it is a `Shape` with a known id.
