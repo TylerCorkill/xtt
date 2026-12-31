@@ -9,11 +9,19 @@ export const arrowOf = (els: ExportedElement[]) => live(els).find((e) => e.kind 
 export const waypointsOf = (a: Arrow) => a.waypoints ?? [];
 export const corners = (a: Arrow): Pt[] => a.points.map((p) => ({ x: a.transform!.x + p.x, y: a.transform!.y + p.y }));
 
+// The server sees a drag as it goes, so these wait for where one ends.
+const boardOf = (page: Page) => new URL(page.url()).pathname.split('/').pop()!;
+const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
+
 /** An arrow from (300, 200) to (700, 450), left selected. */
 export async function drawArrow(page: Page) {
   await selectTool(page, 'arrow');
   await drag(page, 300, 200, 700, 450);
   await expect(page.locator('#style-panel [data-group="routing"]')).toBeVisible();
+  await expectExport(page.request, boardOf(page), (els) => {
+    const end = arrowOf(els) && corners(arrowOf(els)).at(-1)!;
+    return !!end && near(end.x, 700) && near(end.y, 450);
+  }, 'server has the whole arrow');
 }
 
 /** The middle of segment `i` of the arrow on the server. */
@@ -32,5 +40,10 @@ export async function dragSegment(page: Page, board: string, i: number, by: numb
   const level = Math.abs(a.y - b.y) < 0.01;
   const to = level ? { x: from.x, y: from.y + by } : { x: from.x + by, y: from.y };
   await drag(page, from.x, from.y, to.x, to.y);
-  await expectExport(page.request, board, (els) => waypointsOf(arrowOf(els)).length > 0, 'server has the bends');
+  await expectExport(page.request, board, (els) => {
+    const dropped = corners(arrowOf(els)).some((p, j, all) => j > 0 && (level
+      ? near(p.y, to.y) && near(all[j - 1].y, to.y)
+      : near(p.x, to.x) && near(all[j - 1].x, to.x)));
+    return dropped && waypointsOf(arrowOf(els)).length > 0;
+  }, 'server has the bends');
 }
