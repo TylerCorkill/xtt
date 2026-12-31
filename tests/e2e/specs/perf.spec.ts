@@ -51,7 +51,7 @@ async function waitFor(page: Page, what: string, pred: (s: Stats) => boolean, ti
 }
 
 /** Seed `n` elements, open the board with stats on, zoom to fit. Skips on software GPUs. */
-async function setup(page: Page, board: string, baseURL: string, info: TestInfo, n: number, mix: 'mixed' | 'text' = 'mixed') {
+async function setup(page: Page, board: string, baseURL: string, info: TestInfo, n: number, mix: 'mixed' | 'text' | 'bent' = 'mixed') {
   test.skip(!fs.existsSync(seedBin), `seed helper not built (${seedBin}); cargo build -p xtt-integration-tests`);
   const ws = baseURL.replace(/^http/, 'ws') + `/ws/${board}`;
   execFileSync(seedBin, [ws, board, String(n), mix], { stdio: 'inherit' });
@@ -178,10 +178,12 @@ test.describe('perf', () => {
 
   test('1k selection: drag', async ({ alice, board, baseURL }, info) => {
     const n = 1000;
-    await setup(alice, board, baseURL!, info, n);
+    const all = n + 200; // 'bent' adds 200 arrows with saved bends between the rows
+    await setup(alice, board, baseURL!, info, n, 'bent');
+    await waitFor(alice, `store holds ${all} elements`, (s) => s.store_elements >= all);
     await selectTool(alice, 'select');
     await alice.keyboard.press('ControlOrMeta+a');
-    await waitFor(alice, `all ${n} selected`, (s) => s.selected === n);
+    await waitFor(alice, `all ${all} selected`, (s) => s.selected === all);
     // Grab the sticky (always filled, so hit anywhere inside) nearest the middle of the grid.
     const mid = Math.floor(cols(n) / 2) * cols(n) + Math.floor(cols(n) / 2);
     let i = mid;
@@ -195,7 +197,7 @@ test.describe('perf', () => {
       await alice.mouse.up();
     });
     const s = await stats(alice);
-    expect(s.selected, 'selection kept after drag').toBe(n);
+    expect(s.selected, 'selection kept after drag').toBe(all);
   });
 
   test('5k elements: marquee select', async ({ alice, board, baseURL }, info) => {

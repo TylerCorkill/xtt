@@ -784,13 +784,20 @@ pub enum SeedMix {
     Mixed,
     /// Text and stickies only, with longer strings (text-shaping heavy).
     Text,
+    /// [`SeedMix::Mixed`], then [`BENT_ARROWS`] unattached elbow arrows with saved bends in the
+    /// gaps between its rows.
+    Bent,
 }
+
+/// Arrows [`SeedMix::Bent`] adds to the `n` elements asked for.
+pub const BENT_ARROWS: usize = 200;
 
 impl SeedMix {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "mixed" => Some(Self::Mixed),
             "text" => Some(Self::Text),
+            "bent" => Some(Self::Bent),
             _ => None,
         }
     }
@@ -803,7 +810,7 @@ impl SeedMix {
 /// [`SeedMix::Mixed`] the kind cycles rectangle, ellipse, diamond, freehand, text, sticky.
 pub async fn seed_board(c: &mut Client, n: usize, mix: SeedMix, verbose: bool) {
     let kinds: &[ElementKind] = match mix {
-        SeedMix::Mixed => &[
+        SeedMix::Mixed | SeedMix::Bent => &[
             ElementKind::Rectangle,
             ElementKind::Ellipse,
             ElementKind::Diamond,
@@ -839,7 +846,7 @@ pub async fn seed_board(c: &mut Client, n: usize, mix: SeedMix, verbose: bool) {
                     (0..40).map(|k| Point { x: k as f32 * 2.5, y: (k as f32 * 0.4).sin() * 25.0 + 30.0 }).collect(),
                 )),
                 ElementKind::Text | ElementKind::Sticky => fields.push(Field::Text(match mix {
-                    SeedMix::Mixed => format!("item {i}"),
+                    SeedMix::Mixed | SeedMix::Bent => format!("item {i}"),
                     SeedMix::Text => format!("item {i}: the quick brown fox jumps over the lazy dog"),
                 })),
                 _ => {}
@@ -859,6 +866,34 @@ pub async fn seed_board(c: &mut Client, n: usize, mix: SeedMix, verbose: bool) {
     if !batch.is_empty() {
         c.send_ops(batch);
     }
+    c.pump_until("seed ack", Duration::from_secs(60), |c| c.pending.is_empty()).await;
+    if mix == SeedMix::Bent {
+        seed_bent_arrows(c, cols).await;
+    }
+}
+
+/// Elbow arrows with two saved bends, one under each of the first [`BENT_ARROWS`] cells.
+async fn seed_bent_arrows(c: &mut Client, cols: usize) {
+    let at = |x, y| Point { x, y };
+    let mut batch = Vec::new();
+    for i in 0..BENT_ARROWS {
+        let (x, y) = ((i % cols) as f32 * 130.0 + 10.0, (i / cols) as f32 * 90.0 + 64.0);
+        let (_, mut op) = c.create(ElementKind::Arrow, x, y);
+        if let Op::Create { fields, .. } = &mut op {
+            fields.retain(|f| !matches!(f, Field::Transform(_)));
+            fields.extend([
+                Field::Transform(xtt_doc::Transform { x, y, w: 90.0, h: 20.0, rotation: 0.0 }),
+                Field::Points(vec![at(0.0, 0.0), at(40.0, 0.0), at(40.0, 20.0), at(90.0, 20.0)]),
+                Field::Routing(xtt_doc::Routing::Elbow),
+                Field::Waypoints(vec![at(x + 40.0, y), at(x + 40.0, y + 20.0)]),
+                Field::StrokeColor(xtt_doc::Color::BLACK),
+                Field::StrokeWidth(2.0),
+            ]);
+        }
+        c.doc.apply(&op);
+        batch.push(op);
+    }
+    c.send_ops(batch);
     c.pump_until("seed ack", Duration::from_secs(60), |c| c.pending.is_empty()).await;
 }
 
