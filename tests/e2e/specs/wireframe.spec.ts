@@ -1,6 +1,6 @@
 // The wireframe shapes (XTT-34): placed from the panel, their text edited, two connected.
 import { test, expect, drag, prepContext } from './fixtures';
-import { ready, elements, centre, labelSelected } from './finish-helpers';
+import { ready, elements, centre, labelSelected, saved, type El } from './finish-helpers';
 
 const SHAPES = [
   ['Window', 'bp.window'],
@@ -39,14 +39,15 @@ test('the eight wireframe shapes keep their text and arrows over a reload', asyn
   await drag(page, at('bp.button').x, at('bp.button').y, at('bp.table').x, at('bp.table').y);
   await count(9);
 
-  const state = async () =>
-    (await all()).map((e) => [e.kind, e.shape ?? '', e.text ?? '', JSON.stringify(e.transform)].join('|')).sort();
-  await expect.poll(async () => (await all()).find((e) => e.shape === 'bp.button')!.text).toContain('Save');
-  const before = await state();
-  const arrow = (await all()).find((e) => e.kind === 'Arrow')!;
+  const state = (els: El[]) =>
+    els.map((e) => [e.kind, e.shape ?? '', e.text ?? '', JSON.stringify(e.transform)].join('|')).sort();
+  const done = await saved(page, request, board);
+  expect(done.find((e) => e.shape === 'bp.button')!.text).toContain('Save');
+  const before = state(done);
+  const arrow = done.find((e) => e.kind === 'Arrow')!;
   expect(arrow.bindings?.start && arrow.bindings?.end).toBeTruthy();
   await page.reload();
   await ready(page);
-  expect(await state()).toEqual(before);
+  expect(state(await all())).toEqual(before);
   await page.screenshot({ path: info.outputPath('wireframe.png') });
 });

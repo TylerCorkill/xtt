@@ -80,6 +80,34 @@ export async function ownCopy(page: Page): Promise<El[]> {
   return text ? (JSON.parse(text).elements as El[]) : [];
 }
 
+const FIELDS = [
+  'id', 'kind', 'shape', 'text', 'transform', 'points', 'bindings', 'arrowheads', 'routing', 'waypoints', 'anchors',
+] as const;
+
+/** Each element's stored fields, numbers at the precision they are stored in, in id order. */
+function stored(els: El[]) {
+  const round = (v: unknown): unknown =>
+    typeof v === 'number' ? Math.fround(v)
+    : Array.isArray(v) ? v.map(round)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, round(x)]))
+    : v;
+  return els.map((e) => Object.fromEntries(FIELDS.map((f) => [f, round((e as Record<string, unknown>)[f] ?? '')])))
+    .sort((a, b) => (JSON.stringify(a.id) < JSON.stringify(b.id) ? -1 : 1));
+}
+
+/** The server's board once it has everything this person's own copy has. An edit reaches the
+ * server a frame or more after the gesture, and a drag is sent as it goes, so an element being
+ * there doesn't say its last state is. Leaves the select tool on and nothing selected. */
+export async function saved(page: Page, request: APIRequestContext, board: string): Promise<El[]> {
+  let server: El[] = [];
+  await expect(async () => {
+    const own = await ownCopy(page);
+    server = await elements(request, board);
+    expect(stored(server)).toEqual(stored(own));
+  }).toPass({ timeout: 10_000 });
+  return server;
+}
+
 /** The downloaded "Export as PNG" of the whole board (nothing must be selected). */
 export async function exportPng(page: Page, info: TestInfo, name: string): Promise<PNG> {
   const download = page.waitForEvent('download');
@@ -143,6 +171,9 @@ export const svgTexts = (svg: string) =>
 /** Drag the panel's search result `id` onto the board, its centre at (x, y). The panel opens
  * beside a pointer well away from there, so it doesn't cover the drop. */
 export async function dragShape(page: Page, query: string, id: string, x: number, y: number) {
+  // A style panel about to go after a deselect would otherwise be under the parked pointer, and
+  // the shapes panel would open over the board's middle instead of beside it.
+  await settle(page);
   await page.mouse.move(x < 420 ? 1260 : 20, 100);
   await page.keyboard.press('/');
   await page.locator('#shapes-search').fill(query);

@@ -269,6 +269,9 @@ pub struct ShapeDef {
     pub dashed_lines: bool,
     /// Arrows attach anywhere in the box, not only on the outline and lines.
     pub attach_box: bool,
+    /// [`ShapeDef::lines`] are decoration, such as a firewall's bricks: arrows don't attach
+    /// to them, even where one reaches an attachment point.
+    pub lines_decorate: bool,
     /// Elbow arrows run across it: it is never an obstacle.
     pub crossable: bool,
     /// Arrow ends always pin to it, and keep their height on the board when it is resized
@@ -317,6 +320,7 @@ impl ShapeDef {
         label_top: false,
         dashed_lines: false,
         attach_box: false,
+        lines_decorate: false,
         crossable: false,
         level_pins: false,
         lifeline: false,

@@ -3,7 +3,7 @@
 import { test, expect, selectTool, drag, prepContext, type Page } from './fixtures';
 import {
   signIn, userName, ready, panel, tile, placeAt, labelSelected, elements, centre, pathOf, exportPng,
-  thumbnail, svgTexts, pathStarts, pngInk, contentBox, type El,
+  thumbnail, svgTexts, pathStarts, pngInk, contentBox, saved, type El,
 } from './finish-helpers';
 
 // Much the same layout as the Rust test (tools/tests/finish.rs), around the middle of the view.
@@ -74,7 +74,7 @@ test('a labelled flowchart from the panel is right on the board, in the PNG and 
     await labelSelected(page, label);
   }
   await count(6);
-  const placed = await all();
+  const placed = await saved(page, page.request, board);
   expect(placed.map((e) => e.text).sort()).toEqual([...LABELS].sort());
 
   // Attachment points over a library shape's outline.
@@ -99,7 +99,7 @@ test('a labelled flowchart from the panel is right on the board, in the PNG and 
   const summary = (els: El[]) => els.map((e) => ({
     id: e.id, shape: e.shape, text: e.text, bindings: e.bindings, heads: e.arrowheads,
   }));
-  const before = await all();
+  const before = await saved(page, page.request, board);
 
   // Move the decision: the "yes" arrow's longest segment turns level.
   const at = (els: El[]) => els.find((e) => e.text === 'In stock?')!;

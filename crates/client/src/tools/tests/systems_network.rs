@@ -89,6 +89,22 @@ fn a_firewalls_bricks_are_not_somewhere_to_attach() {
 }
 
 #[test]
+fn a_junctions_and_a_sorts_lines_take_arrow_ends_and_a_firewalls_bricks_do_not() {
+    // Just off an inner line, well inside the outline, and the nearest point an end takes.
+    for (id, near, on) in [
+        ("flow.or", pt(502.0, 390.0), pt(500.0, 390.0)),
+        ("flow.or", pt(490.0, 402.0), pt(490.0, 400.0)),
+        ("flow.sort", pt(490.0, 402.0), pt(490.0, 400.0)),
+        ("net.firewall", pt(480.0, 402.0), pt(456.0, 402.0)),
+    ] {
+        let mut h = H::new();
+        let e = h.placed_at(def(id), pt(500.0, 400.0));
+        let got = geom::nearest_outline_point(&h.el(e), near);
+        assert!(dist(got, on) < 0.1, "{id} from {near:?}: {got:?}");
+    }
+}
+
+#[test]
 fn an_arrow_dropped_in_the_middle_of_any_of_them_attaches() {
     let mut missed = Vec::new();
     for d in pack().filter(|d| !d.frame) {

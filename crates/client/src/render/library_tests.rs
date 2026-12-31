@@ -167,6 +167,19 @@ fn geometry_key_includes_the_shape_id() {
 }
 
 #[test]
+fn an_unversioned_mesh_follows_the_text_of_a_shape_with_cells() {
+    let mut e = shape("th.array", at(0.0, 0.0, 240.0, 40.0, 0.0));
+    e.text = "1\n2".into();
+    let mut cache = PathCache::default();
+    cache.begin_frame();
+    let two = cache.get(&e, 0, 0, Theme::Light).verts.len();
+    e.text = "1\n2\n3\n4".into();
+    let four = cache.get(&e, 0, 0, Theme::Light).verts.len();
+    assert_ne!(two, four, "cells of the old text");
+    assert_eq!(four, paths::tessellate_element(&e, 0.2, Theme::Light).verts.len());
+}
+
+#[test]
 fn hover_and_remote_outlines_follow_the_shape_and_leave_the_content_alone() {
     let e = shape("flow.decision", at(100.0, 100.0, 144.0, 96.0, 0.0));
     let plain = build(std::slice::from_ref(&e), &Overlay::default());

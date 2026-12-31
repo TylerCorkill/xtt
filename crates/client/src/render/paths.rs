@@ -732,9 +732,16 @@ pub fn geometry_key(el: &Element, theme: Theme) -> u64 {
     h.add(u32::from_le_bytes(el.stroke_color.0) as u64);
     h.add(u32::from_le_bytes(el.fill_color.0) as u64);
     h.add(el.stroke_style as u64);
-    // A lifeline's head follows its text.
-    if let Some(def) = shapes::of(el).filter(|d| d.lifeline) {
-        h.f(def.height);
+    if let Some(def) = shapes::of(el) {
+        // A lifeline's head follows its text.
+        if def.lifeline {
+            h.f(def.height);
+        }
+        // Cells are drawn from the text.
+        if def.cells.is_some() {
+            h.add(el.text.len() as u64);
+            el.text.bytes().for_each(|b| h.add(b as u64));
+        }
     }
     h.add(el.shape.len() as u64);
     for b in el.shape.bytes() {

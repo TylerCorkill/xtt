@@ -1,6 +1,6 @@
 //! A library shape's outline as arrows meet it (XTT-53): the catalogue's contours, and the
-//! extra lines that hold an attachment point off those contours, stretched to the shape's
-//! unrotated box. Other extra lines, details and labels are ignored. Pure geometry: points are the board's with the
+//! extra lines that hold an attachment point, stretched to the shape's unrotated box. Other
+//! extra lines, details and labels are ignored. Pure geometry: points are the board's with the
 //! shape's rotation taken off.
 
 use super::geom::{add, center, dist, pt, sub};
@@ -22,7 +22,7 @@ struct Piece {
     contour: Option<usize>,
 }
 
-/// Outline contours, and the extra lines that hold an attachment point off them.
+/// Outline contours, and the extra lines that hold an attachment point.
 pub(crate) struct Solid {
     pub contours: Vec<Path>,
     pub lines: Vec<Path>,
@@ -43,17 +43,22 @@ fn nearest_on(p: Point, a: Point, b: Point) -> Point {
     pt(a.x + d.x * u, a.y + d.y * u)
 }
 
-/// Which of the entry's extra lines hold one of its attachment points that isn't on its
-/// outline: a decoration that only runs up to the outline, such as a firewall's bricks, is
-/// not somewhere to attach. Asked at the default size, so the answer doesn't change with the
-/// box.
+/// Which of the entry's extra lines hold one of its attachment points: none of them where
+/// they are decoration ([`ShapeDef::lines_decorate`]). Asked at the default size, so the
+/// answer doesn't change with the box.
 fn held(def: &ShapeDef) -> Vec<bool> {
     let bx = Rect { x: 0.0, y: 0.0, w: def.width, h: def.height };
-    let Some(g) = def.geometry(bx, TOLERANCE) else { return Vec::new() };
-    let on = |path: &Path, p: Point| pieces(path).any(|(a, b)| dist(nearest_on(p, a, b), p) <= HELD);
-    let off: Vec<Point> =
-        def.pins.iter().map(|p| pt(p.x, p.y)).filter(|p| !g.outline.iter().any(|c| on(c, *p))).collect();
-    g.lines.iter().map(|l| off.iter().any(|p| on(l, *p))).collect()
+    let lines = def.geometry(bx, TOLERANCE).map(|g| g.lines).unwrap_or_default();
+    lines
+        .iter()
+        .map(|l| {
+            !def.lines_decorate
+                && def.pins.iter().any(|p| {
+                    let p = pt(p.x, p.y);
+                    pieces(l).any(|(a, b)| dist(nearest_on(p, a, b), p) <= HELD)
+                })
+        })
+        .collect()
 }
 
 impl Solid {

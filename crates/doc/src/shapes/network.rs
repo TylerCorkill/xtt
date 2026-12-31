@@ -190,6 +190,7 @@ const SHAPES: &[ShapeDef] = &[
             Line(73.0, 80.0),
         ],
         pins: &middles(88.0, 80.0),
+        lines_decorate: true,
         ..BELOW
     },
     // Points only: beside its aerial there is nothing for an arrow along the outline to meet.

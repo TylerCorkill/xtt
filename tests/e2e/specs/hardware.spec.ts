@@ -1,6 +1,6 @@
 // The hardware pack (XTT-51): a NAND from the shapes panel, wired at one of its pins.
 import { test, expect, drag, prepContext } from './fixtures';
-import { ready, elements, pathOf } from './finish-helpers';
+import { ready, elements, pathOf, saved } from './finish-helpers';
 
 test('a NAND placed from the panel takes a wire on its pin', async ({ page, request, board }, info) => {
   await prepContext(page.context(), 'Ada', info);
@@ -24,7 +24,7 @@ test('a NAND placed from the panel takes a wire on its pin', async ({ page, requ
   await page.keyboard.press('a');
   await drag(page, 420, 250, pin.x + 3, pin.y - 2);
   await count(2);
-  const arrow = (await all()).find((e) => e.kind === 'Arrow')!;
+  const arrow = (await saved(page, request, board)).find((e) => e.kind === 'Arrow')!;
   expect(arrow.bindings?.end).toBeTruthy();
   const tip = pathOf(arrow).at(-1)!;
   expect(Math.hypot(tip.x - pin.x, tip.y - pin.y)).toBeLessThan(0.1);

@@ -238,6 +238,30 @@ fn messages_keep_their_height_when_a_line_or_bar_is_resized() {
 }
 
 #[test]
+fn messages_stay_level_when_both_their_ends_are_resized_together() {
+    for (id, w) in [("uml.lifeline", 160.0), ("uml.activation", 60.0)] {
+        let mut h = H::new();
+        let from = lib(&mut h, "uml.lifeline", 0.0, 0.0);
+        let to = lib_sized(&mut h, id, 300.0, 0.0, w, 320.0);
+        let line = 300.0 + if id == "uml.lifeline" { 80.0 } else { 0.0 };
+        // One message each way, so each shape is at the start of one and the end of one.
+        let there = h.arrow(Tool::Arrow, &[(80.0, 160.0), (line, 160.0)]);
+        let back = h.arrow(Tool::Arrow, &[(line, 240.0), (80.0, 240.0)]);
+        assert_eq!(h.ends(there), (Some(from), Some(to)), "{id}");
+        assert_eq!(h.ends(back), (Some(to), Some(from)), "{id}");
+        h.click_select(&[from, to]);
+        let p = h.tools.selection_frame(&h.store).unwrap().handle_pos(Handle::S, h.cam.zoom);
+        h.drag((p.x, p.y), (p.x, p.y + 160.0), NONE);
+        assert_eq!((h.t_of(from).h, h.t_of(to).h), (480.0, 480.0), "{id}");
+        for (m, y) in [(there, 160.0), (back, 240.0)] {
+            let path = h.path(m);
+            assert_eq!(path.len(), 2, "{id}: {path:?}");
+            assert!(path.iter().all(|p| (p.y - y).abs() < 0.2), "{id}: {path:?}");
+        }
+    }
+}
+
+#[test]
 fn a_lifelines_head_follows_its_text() {
     let mut h = H::new();
     let id = placed(&mut h, "uml.lifeline", 20.0);

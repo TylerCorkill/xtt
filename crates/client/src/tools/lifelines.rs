@@ -111,9 +111,11 @@ impl Tools {
                     let lowest = if def.lifeline { head_in(def, h) } else { 0.0 };
                     Some(pt(a.x, (y - top).clamp(lowest, h) / h))
                 };
+                // The other end keeps what it has now: its line or bar may have been
+                // resized too, and levelled by its own turn of this loop.
                 let anchors = Anchors {
-                    start: level(bindings.start, start.start).or(start.start),
-                    end: level(bindings.end, start.end).or(start.end),
+                    start: level(bindings.start, start.start).or(arrow.anchors.start),
+                    end: level(bindings.end, start.end).or(arrow.anchors.end),
                 };
                 arrows::attach(&mut self.editor, ctx.store, id, bindings, anchors);
             }
