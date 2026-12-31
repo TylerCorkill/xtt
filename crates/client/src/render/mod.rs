@@ -15,6 +15,8 @@
 pub mod frame;
 pub mod gpu;
 #[cfg(test)]
+mod catalogue_tests;
+#[cfg(test)]
 mod library_tests;
 pub mod paths;
 pub mod style;

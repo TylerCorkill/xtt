@@ -35,7 +35,7 @@ use crate::store::Store;
 use edit::Editor;
 use geom::*;
 use xtt_doc::geom::{LabelAlign, arrow_label, height_for_label, label_box};
-use xtt_doc::shapes::Label;
+use xtt_doc::shapes::{Band, Label};
 use xtt_doc::{Arrowhead, Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
@@ -300,6 +300,8 @@ pub struct TextEdit {
     /// can start at the top left, or at the top), an arrow's is aligned towards its line.
     /// Text and stickies ignore it.
     pub align: (LabelAlign, LabelAlign),
+    /// A fixed band's label: one line, which the editor doesn't wrap.
+    pub one_line: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1464,6 +1466,7 @@ impl Tools {
             color: e.stroke_color,
             text: e.text.clone(),
             align: CENTRED,
+            one_line: false,
         };
         // The renderer draws labels upright, so the editor isn't rotated either.
         if let Some(l) = arrow_label(e) {
@@ -1471,9 +1474,12 @@ impl Tools {
             edit.align = (l.align_x, l.align_y);
         } else if let Some((origin, size)) = label_box(e) {
             (edit.origin, edit.size, edit.rotation) = (origin, size, 0.0);
-            edit.align = match xtt_doc::shapes::of(e).map(|d| d.label) {
-                Some(Label::TopLeft(_)) => (LabelAlign::Start, LabelAlign::Start),
-                Some(Label::Below) => (LabelAlign::Middle, LabelAlign::Start),
+            let def = xtt_doc::shapes::of(e);
+            edit.one_line = def.is_some_and(|d| d.band != Band::None);
+            edit.align = match def.map(|d| (d.label, d.label_left)) {
+                Some((Label::TopLeft(_), _)) => (LabelAlign::Start, LabelAlign::Start),
+                Some((Label::Below, _)) => (LabelAlign::Middle, LabelAlign::Start),
+                Some((_, true)) => (LabelAlign::Start, LabelAlign::Middle),
                 _ => CENTRED,
             };
         }

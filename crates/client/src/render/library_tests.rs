@@ -292,7 +292,7 @@ fn every_entry_keeps_its_label_box_inside_its_box() {
             let (o, s) = label_box(&e).unwrap();
             assert!(o.x >= 10.0 && o.y >= 20.0 && o.x + s.x <= 10.0 + w && o.y + s.y <= 20.0 + h, "{}: {o:?} {s:?}", def.id);
             // And the height rule is the inverse of the box.
-            if !def.own_label_sizing {
+            if !def.own_label_sizing && def.band == shapes::Band::None {
                 let mut grown = e.clone();
                 grown.transform.h = xtt_doc::geom::height_for_label(&e, 1000.0);
                 assert!((label_box(&grown).unwrap().1.y - 1000.0).abs() < 1e-2, "{}", def.id);

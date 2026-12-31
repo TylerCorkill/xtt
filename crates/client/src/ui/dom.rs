@@ -695,7 +695,8 @@ impl Ui {
             let _ = s.set_property("min-height", "");
             let _ = s.set_property("padding", "0px");
             let _ = s.set_property("box-sizing", "border-box");
-            let _ = s.set_property("white-space", "pre-wrap");
+            // A fixed band holds one line, which scrolls rather than wraps.
+            let _ = s.set_property("white-space", if edit.one_line { "pre" } else { "pre-wrap" });
             let align = match align_x {
                 LabelAlign::Start => "left",
                 LabelAlign::Middle => "center",

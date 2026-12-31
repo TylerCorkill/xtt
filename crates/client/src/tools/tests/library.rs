@@ -72,7 +72,8 @@ fn hovering_and_erasing_an_empty_corner_leave_the_shape_alone() {
 #[test]
 fn a_tall_label_grows_every_entry_about_its_centre() {
     for d in shapes::all().chain(testing::SHAPES) {
-        if d.own_label_sizing || matches!(d.label, shapes::Label::Below | shapes::Label::None) {
+        let fixed = d.own_label_sizing || d.band != shapes::Band::None;
+        if fixed || matches!(d.label, shapes::Label::Below | shapes::Label::None) {
             continue;
         }
         let mut h = H::new();

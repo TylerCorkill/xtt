@@ -28,8 +28,8 @@
 //! thumbnail scale are skipped.
 
 use std::fmt::Write;
-use xtt_doc::geom::{Head, LabelAlign, arrow_heads, arrow_label, arrow_line, drawn_points};
-use xtt_doc::shapes::{self, Label, Path, Rect, ShapeDef};
+use xtt_doc::geom::{Head, LabelAlign, arrow_heads, arrow_label, arrow_line, drawn_points, estimated_width, one_line};
+use xtt_doc::shapes::{self, Band, Label, Path, Rect, ShapeDef};
 use xtt_doc::{Color, Element, ElementKind, Point, Routing, StrokeStyle};
 
 /// The SVG's coordinate box (16:10).
@@ -183,14 +183,23 @@ fn stroke_width(e: &Element, fit: &Fit) -> f32 {
 
 /// Stroke color, width and dash; `stroke="none"` for a transparent stroke.
 fn stroke_attr(out: &mut String, e: &Element, fit: &Fit) {
-    paint_attr(out, e, fit);
+    stroke_attr_wide(out, e, stroke_width(e, fit));
+}
+
+/// [`stroke_attr`] at `width`.
+fn stroke_attr_wide(out: &mut String, e: &Element, width: f32) {
+    paint_attr_wide(out, e, width);
     if e.stroke_color.0[3] > 0 {
-        dash_attr(out, e.stroke_style, stroke_width(e, fit));
+        dash_attr(out, e.stroke_style, width);
     }
 }
 
 /// [`stroke_attr`] without the dash.
 fn paint_attr(out: &mut String, e: &Element, fit: &Fit) {
+    paint_attr_wide(out, e, stroke_width(e, fit));
+}
+
+fn paint_attr_wide(out: &mut String, e: &Element, width: f32) {
     let c = e.stroke_color;
     if c.0[3] == 0 {
         out.push_str(r#" stroke="none""#);
@@ -204,7 +213,7 @@ fn paint_attr(out: &mut String, e: &Element, fit: &Fit) {
             write!(out, r#" stroke-opacity="{}""#, n(c.0[3] as f32 / 255.0)).unwrap();
         }
     }
-    write!(out, r#" stroke-width="{}""#, n(stroke_width(e, fit))).unwrap();
+    write!(out, r#" stroke-width="{}""#, n(width)).unwrap();
 }
 
 fn dash_attr(out: &mut String, style: StrokeStyle, w: f32) {
@@ -267,6 +276,13 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
                     stroke_attr(out, e, fit);
                     out.push_str("/>");
                 }
+            }
+            if !g.heavy.is_empty() {
+                path_start(out, &g.heavy);
+                out.push_str(r#" fill="none""#);
+                // Twice the width it is drawn at here, the minimum included.
+                stroke_attr_wide(out, e, 2.0 * stroke_width(e, fit));
+                out.push_str("/>");
             }
             if !g.details.is_empty() && e.stroke_color.0[3] > 0 {
                 path_start(out, &g.details);
@@ -372,7 +388,11 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
         Some(ShapeDef { label: Label::Below, .. }) => label_below(e).map(|(r, _)| ((r.x, r.y, r.w, r.h), Ink::Below)),
         def => {
             // A top-left label reads like a Text element's.
-            let ink = if matches!(def, Some(ShapeDef { label: Label::TopLeft(_), .. })) { Ink::Text } else { Ink::Label };
+            let ink = match def {
+                Some(ShapeDef { label: Label::TopLeft(_), .. }) => Ink::Text,
+                Some(ShapeDef { label_left: true, .. }) => Ink::Left,
+                _ => Ink::Label,
+            };
             xtt_doc::geom::label_box(e).map(|(o, sz)| ((o.x, o.y, sz.x, sz.y), ink))
         }
     };
@@ -451,6 +471,8 @@ enum Ink {
     Sticky,
     /// Shape label: centred (overflowing evenly), in the shape's stroke colour.
     Label,
+    /// Left-aligned shape label, centred from top to bottom.
+    Left,
     /// Label below a library shape: centred, wrapped, growing down.
     Below,
     /// Arrow label: the shared wrapped lines, aligned towards the arrow, in its stroke colour.
@@ -542,11 +564,14 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
     if !(fs.is_finite() && fs > 0.0) || fs * fit.s < 0.5 {
         return false;
     }
+    // A fixed band's label is one line, cut at the band's end.
+    let band = shapes::of(e).is_some_and(|d| d.band != Band::None);
     let lines: Vec<String> = match ink {
         Ink::Below => label_below(e).map(|l| l.1).unwrap_or_default(),
         Ink::Arrow(_) => arrow_label(e).map(|l| l.lines.iter().take(MAX_LINES).map(|s| clean(s)).collect()).unwrap_or_default(),
         // A library shape's label wraps between words to its area, as on the board.
-        Ink::Label | Ink::Text if shapes::of(e).is_some() => {
+        _ if band => vec![clean(&one_line(&e.text))],
+        Ink::Label | Ink::Left | Ink::Text if shapes::of(e).is_some() => {
             let source: String = e.text.chars().take(MAX_LINES * MAX_LINE_CHARS).collect();
             xtt_doc::geom::wrap_words(&source, area.2 / fs).iter().take(MAX_LINES).map(|l| clean(l)).collect()
         }
@@ -561,7 +586,10 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
     let (tx, anchor, top) = match ink {
         Ink::Text => (x, "", y),
         Ink::Sticky => (x + w / 2.0, r#" text-anchor="middle""#, y + ((h - block) / 2.0).max(0.0)),
+        // A line too long for its band starts at the band's beginning.
+        Ink::Label if band && estimated_width(&lines[0]) * fs > w => (x, "", y + (h - block) / 2.0),
         Ink::Label => (x + w / 2.0, r#" text-anchor="middle""#, y + (h - block) / 2.0),
+        Ink::Left => (x, "", y + (h - block) / 2.0),
         Ink::Below => (x + w / 2.0, r#" text-anchor="middle""#, y),
         Ink::Arrow(align) => {
             let anchor = match align {
@@ -572,6 +600,11 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
             (x + w * align.fraction(), anchor, y)
         }
     };
+    // A viewport of its own cuts a band's line at the sides; a font size above and below is room.
+    if band {
+        let (cy, ch) = (n(y - fs), n(h + 2.0 * fs));
+        write!(out, r#"<svg x="{0}" y="{cy}" width="{1}" height="{ch}" viewBox="{0} {cy} {1} {ch}" overflow="hidden">"#, n(x), n(w)).unwrap();
+    }
     write!(out, r#"<text font-size="{}"{anchor}"#, n(fs)).unwrap();
     if ink == Ink::Sticky {
         out.push_str(r##" fill="#1e1e1e""##);
@@ -587,6 +620,9 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
         out.push_str("</tspan>");
     }
     out.push_str("</text>");
+    if band {
+        out.push_str("</svg>");
+    }
     true
 }
 
@@ -644,6 +680,8 @@ fn points_d(out: &mut String, pts: &[Point]) {
     }
 }
 
+#[cfg(test)]
+mod option_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

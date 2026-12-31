@@ -1,6 +1,6 @@
 //! Element geometry shared by client (hit-testing, culling, tools) and server (export).
 
-use crate::shapes::{self, Label, Rect, ShapeDef};
+use crate::shapes::{self, Band, Label, Rect, ShapeDef};
 use crate::{Arrowhead, Arrowheads, Element, ElementKind, Point, Routing};
 use std::borrow::Cow;
 
@@ -868,11 +868,49 @@ fn shape_label_box(def: &ShapeDef, el: &Element) -> Option<(Point, Point)> {
         Label::Centred(_) | Label::TopLeft(_) => {
             let area = def.label_area(Rect::from(t))?;
             let inset = 2.0 * LABEL_PADDING + sw;
-            let size = Point { x: (area.w - inset).max(1.0), y: (area.h - inset).max(1.0) };
-            let mid = rotate(Point { x: area.x + area.w / 2.0, y: area.y + area.h / 2.0 }, c, t.rotation);
-            Some((Point { x: mid.x - size.x / 2.0, y: mid.y - size.y / 2.0 }, size))
+            // A band has no padding above or below its one line.
+            let inset_y = if def.band == Band::None { inset } else { 0.0 };
+            let size = Point { x: (area.w - inset).max(1.0), y: (area.h - inset_y).max(1.0) };
+            Some(upright(el, area, size))
         }
     }
+}
+
+/// An upright box of `size` centred where the centre of `area` turns to.
+fn upright(el: &Element, area: Rect, size: Point) -> (Point, Point) {
+    let mid = Point { x: area.x + area.w / 2.0, y: area.y + area.h / 2.0 };
+    let mid = rotate(mid, el.center(), el.transform.rotation);
+    (Point { x: mid.x - size.x / 2.0, y: mid.y - size.y / 2.0 }, size)
+}
+
+/// The whole label area of a library shape that can be clicked even when empty, because it is
+/// outside the outline: upright like the text in it, `(top_left, size)`.
+pub fn outside_label_area(el: &Element) -> Option<(Point, Point)> {
+    let def = shapes::of(el).filter(|d| d.label_outside_outline)?;
+    let area = def.label_area(Rect::from(&el.transform))?;
+    Some(upright(el, area, Point { x: area.w, y: area.h }))
+}
+
+/// Whether world point `p` is on the title band of `el`, turned with it: false for a shape
+/// without one.
+pub fn on_title_band(el: &Element, p: Point) -> bool {
+    let t = &el.transform;
+    let Some(def) = shapes::of(el) else { return false };
+    let Some(a) = def.title_area(Rect { x: 0.0, y: 0.0, w: t.w, h: t.h }) else { return false };
+    let l = el.world_to_local(p);
+    // The local point is from (x, y); the area from the normalised box's corner.
+    let l = Point { x: l.x - t.w.min(0.0), y: l.y - t.h.min(0.0) };
+    (a.x..=a.x + a.w).contains(&l.x) && (a.y..=a.y + a.h).contains(&l.y)
+}
+
+/// A fixed band's text as it is drawn: one line, typed line breaks as spaces.
+pub fn one_line(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\n', '\r'], " ")
+}
+
+/// The estimated width of a line of text, in font sizes.
+pub fn estimated_width(line: &str) -> f32 {
+    text_width(line)
 }
 
 /// Estimated height of a label below a shape, wrapped at [`shapes::LABEL_BELOW_WIDTH`]
@@ -888,15 +926,13 @@ fn below_height(el: &Element) -> f32 {
 }
 
 /// Shape height whose [`label_box`] is `label_h` tall (the inverse of its height rule). A
-/// library shape whose label doesn't size it (below, none, or its own rule) keeps its height.
+/// library shape whose label doesn't size it (below, none, a band, an area that keeps its
+/// height, or its own rule) keeps its height.
 pub fn height_for_label(el: &Element, label_h: f32) -> f32 {
     if let Some(def) = shapes::of(el) {
-        return match def.label {
-            Label::Centred(a) | Label::TopLeft(a) if !def.own_label_sizing => {
-                (label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0)) * def.height / a.h
-            }
-            _ => el.transform.h.abs(),
-        };
+        let area_h = label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0);
+        let sized = if def.own_label_sizing || def.band != Band::None { None } else { def.height_for_area(area_h) };
+        return sized.unwrap_or(el.transform.h.abs());
     }
     (label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0)) / label_fractions(el.kind).1
 }

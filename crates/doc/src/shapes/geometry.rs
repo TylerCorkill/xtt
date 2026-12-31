@@ -1,6 +1,7 @@
 //! A catalogue entry stretched to a box, with curves flattened.
 
-use super::{LABEL_BELOW_WIDTH, Label, Seg, ShapeDef, Side};
+use super::fixed::Axis;
+use super::{Band, LABEL_BELOW_WIDTH, Label, Seg, ShapeDef, Side};
 use crate::{Point, Transform};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -52,7 +53,7 @@ pub struct Attachment {
 }
 
 /// A shape's paths in a box. Draw: fill `outline` (non-zero), stroke [`Geometry::stroked`],
-/// stroke `lines`, fill `details` in the stroke colour.
+/// stroke `lines`, stroke `heavy` at twice the width, fill `details` in the stroke colour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Geometry {
     /// Closed contours. Empty for a shape made only of lines.
@@ -60,6 +61,8 @@ pub struct Geometry {
     /// Set for an outline that is not fully stroked: what to stroke of it.
     pub edges: Option<Vec<Path>>,
     pub lines: Vec<Path>,
+    /// Stroked at twice the stroke width.
+    pub heavy: Vec<Path>,
     /// Closed contours.
     pub details: Vec<Path>,
 }
@@ -74,22 +77,23 @@ impl Geometry {
 /// Maps the entry's coordinates into a box.
 #[derive(Clone, Copy)]
 struct Stretch {
-    x: f32,
-    y: f32,
-    sx: f32,
-    sy: f32,
+    x: Axis,
+    y: Axis,
 }
 
 impl Stretch {
     fn point(self, x: f32, y: f32) -> Point {
-        Point { x: self.x + x * self.sx, y: self.y + y * self.sy }
+        Point { x: self.x.at(x), y: self.y.at(y) }
     }
 }
 
 impl ShapeDef {
     fn stretch(&self, bx: Rect) -> Option<Stretch> {
         let r = bx.normalised()?;
-        Some(Stretch { x: r.x, y: r.y, sx: r.w / self.width, sy: r.h / self.height })
+        Some(Stretch {
+            x: Axis::new(r.x, r.w, self.width, self.fixed_x),
+            y: Axis::new(r.y, r.h, self.height, self.fixed_y),
+        })
     }
 
     /// The paths stretched to `bx` (unrotated, results in the same space), curves flattened to
@@ -102,6 +106,7 @@ impl ShapeDef {
             outline: flatten(self.outline, s, tol),
             edges: self.edges.map(|e| flatten(e, s, tol)),
             lines: flatten(self.lines, s, tol),
+            heavy: flatten(self.heavy, s, tol),
             details: flatten(self.details, s, tol),
         })
     }
@@ -115,13 +120,26 @@ impl ShapeDef {
         match self.label {
             Label::Centred(a) | Label::TopLeft(a) => {
                 let o = s.point(a.x, a.y);
-                Some(Rect { x: o.x, y: o.y, w: a.w * s.sx, h: a.h * s.sy })
+                Some(Rect { x: o.x, y: o.y, w: s.x.length(a.x, a.w), h: s.y.length(a.y, a.h) })
             }
             Label::Below => {
                 Some(Rect { x: r.x + r.w / 2.0 - LABEL_BELOW_WIDTH / 2.0, y: r.y + r.h, w: LABEL_BELOW_WIDTH, h: 0.0 })
             }
             Label::None => None,
         }
+    }
+
+    /// The title band stretched to `bx`, the only place that edits the title. `None` for an
+    /// entry without one or a non-finite box.
+    pub fn title_area(&self, bx: Rect) -> Option<Rect> {
+        if self.band == Band::Title { self.label_area(bx) } else { None }
+    }
+
+    /// The box height whose label area is `area_h` tall. `None` where the height doesn't
+    /// change the area: no label area, or one that keeps its height.
+    pub fn height_for_area(&self, area_h: f32) -> Option<f32> {
+        let (Label::Centred(a) | Label::TopLeft(a)) = self.label else { return None };
+        Axis::size_for(self.height, self.fixed_y, a.y, a.h, area_h)
     }
 
     /// The attachment points stretched to `bx`, in the entry's order (any number of them).
@@ -224,7 +242,7 @@ fn arc(
     }
     let centre = (cx + (from.0 + to.0) / 2.0, cy + (from.1 + to.1) / 2.0);
     // The sagitta of a chord, on the larger stretched radius.
-    let r = (rx * s.sx).max(ry * s.sy);
+    let r = (rx * s.x.most()).max(ry * s.y.most());
     let step = 2.0 * (1.0 - tol / r).clamp(-1.0, 1.0).acos().min(PI);
     // At least one segment a quarter turn, so a coarse tolerance keeps the shape.
     let least = (delta.abs() / FRAC_PI_2 - 1e-3).ceil().max(1.0) as usize;

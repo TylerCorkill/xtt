@@ -101,7 +101,7 @@ fn ports(end: &End, wall: Edges) -> Vec<Port> {
         End::Shape { form, transform, .. } => (form, normalized(transform)),
     };
     if form.def.is_some_and(|d| !d.pins.is_empty()) {
-        return pins::dot_anchors(form).into_iter().flat_map(|a| ports_at(form, &t, a, wall)).collect();
+        return pins::dot_anchors(form, &t).into_iter().flat_map(|a| ports_at(form, &t, a, wall)).collect();
     }
     let c = center(&t);
     let b = upright(end);

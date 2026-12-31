@@ -295,6 +295,14 @@ impl Store {
         hits.last().map(|e| e.id)
     }
 
+    /// The element whose text a double-click or the text tool at `p` edits, if any: the
+    /// topmost one hit there, else the topmost shape `p` is inside, passing over shapes whose
+    /// title band is elsewhere (see [`hit::edits_text_at`]).
+    pub fn text_target(&self, p: Point, tolerance: f32) -> Option<ElementId> {
+        let takes = |id: &ElementId| self.doc.get_live(*id).is_some_and(|e| hit::edits_text_at(e, p));
+        self.hit_test_all(p, tolerance).into_iter().find(takes).or_else(|| self.shape_at(p).filter(takes))
+    }
+
     /// Live elements whose bounds intersect `r`, in paint order ("touch" marquee).
     pub fn query(&self, r: Rect) -> Vec<&Element> {
         self.query_intersecting(r)
