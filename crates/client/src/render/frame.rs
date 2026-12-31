@@ -34,6 +34,8 @@ pub const KIND_STICKY: u32 = 3;
 pub const KIND_GRID: u32 = 4;
 /// Flag bit (in `kind`, bit 16): skip stroke.
 pub const FLAG_NO_STROKE: u32 = 1 << 16;
+/// Remote-selection outlines of library shapes drawn along their paths, per frame.
+pub(crate) const MAX_SHAPE_OUTLINES: usize = 300;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -625,9 +627,21 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
     }
 
     cache.begin_outlines();
+    let view = cam.view_rect();
+    let mut shape_outlines = 0;
     for (id, color) in &ov.remote_selections {
-        if let Some(e) = src.get(*id) {
-            push_outline(out, cache, e, cam, *color, REMOTE_SEL_STROKE_PX, REMOTE_SEL_OFFSET_PX);
+        if let Some(e) = src.get(*id)
+            && outline_in_view(e, zoom, view, REMOTE_SEL_STROKE_PX + REMOTE_SEL_OFFSET_PX)
+        {
+            if shapes::of(e).is_some() {
+                shape_outlines += 1;
+            }
+            // Peers may select thousands: past the cap, a library shape gets its box.
+            if shape_outlines > MAX_SHAPE_OUTLINES {
+                out.shapes.push(element_outline(e, zoom, *color, REMOTE_SEL_STROKE_PX, REMOTE_SEL_OFFSET_PX));
+            } else {
+                push_outline(out, cache, e, cam, *color, REMOTE_SEL_STROKE_PX, REMOTE_SEL_OFFSET_PX);
+            }
         }
     }
     if let Some(e) = ov.hover.and_then(|h| src.get(h)) {
@@ -839,6 +853,15 @@ pub fn grid_instance(view: Rect, zoom: f32, dot: Color) -> ShapeInstance {
 
 fn outline_rect(center: [f32; 2], half: [f32; 2], rotation: f32, kind: u32, radius: f32, sw: f32, color: Color) -> ShapeInstance {
     ShapeInstance { center, half, params: [rotation, sw, radius, 1.0], kind, fill: [0; 4], stroke: color.0, _pad: 0 }
+}
+
+/// Whether the outline of `el`, up to `reach_px` outside it, may show in `view`: the circle
+/// round its box, so no labels or paths are measured.
+fn outline_in_view(el: &Element, zoom: f32, view: Rect, reach_px: f32) -> bool {
+    let t = &el.transform;
+    let r = t.w.hypot(t.h) * 0.5 + el.stroke_width.max(0.0) + reach_px / zoom;
+    let (cx, cy) = (t.x + t.w * 0.5, t.y + t.h * 0.5);
+    intersects(&Rect { x: cx - r, y: cy - r, w: r * 2.0, h: r * 2.0 }, &view)
 }
 
 /// Draw [`element_outline`], or for a library shape a mesh along its catalogue outline.

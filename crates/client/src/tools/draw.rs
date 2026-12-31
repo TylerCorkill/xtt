@@ -350,7 +350,7 @@ impl Tools {
         let mut out = already.to_vec();
         let mut seen: std::collections::HashSet<ElementId> = already.iter().copied().collect();
         for e in store.query(r) {
-            if !e.locked && !seen.contains(&e.id) && segment_hits(e, a, b, tol) {
+            if !e.locked && !seen.contains(&e.id) && crate::store::hit_segment(e, a, b, tol) {
                 seen.insert(e.id);
                 out.push(e.id);
             }
@@ -395,15 +395,6 @@ pub fn shape_rect(start: Point, cur: Point, square: bool, from_center: bool) -> 
     let (a, b) = if from_center { (sub(start, d), add(start, d)) } else { (start, add(start, d)) };
     let r = rect_from_points(a, b);
     Transform { x: r.x, y: r.y, w: r.w, h: r.h, rotation: 0.0 }
-}
-
-/// Does the segment a→b pass within `tol` of the element (precise store hit test)?
-fn segment_hits(e: &Element, a: Point, b: Point, tol: f32) -> bool {
-    let steps = ((dist(a, b) / tol.max(0.5)).ceil() as usize).clamp(1, 256);
-    (0..=steps).any(|i| {
-        let f = i as f32 / steps as f32;
-        crate::store::hit_element(e, pt(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f), tol)
-    })
 }
 
 /// Is `c` one of the sticky colours (DESIGN.md §9.4), current or from before the OKLCH palette?

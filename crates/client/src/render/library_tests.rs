@@ -187,6 +187,25 @@ fn hover_and_remote_outlines_follow_the_shape_and_leave_the_content_alone() {
 }
 
 #[test]
+fn many_or_offscreen_remote_outlines_are_cheap() {
+    let blue = Color([0, 0, 255, 255]);
+    let over = MAX_SHAPE_OUTLINES + 5;
+    let mut els: Vec<Element> = (0..over).map(|_| shape("flow.decision", at(100.0, 100.0, 144.0, 96.0, 0.0))).collect();
+    let off = shape("flow.decision", at(5000.0, 100.0, 144.0, 96.0, 0.0));
+    els.push(off.clone());
+    let selected = |ids: &[Element]| Overlay { remote_selections: ids.iter().map(|e| (e.id, blue)).collect(), ..Default::default() };
+
+    let f = build(&els, &selected(std::slice::from_ref(&off)));
+    assert!(f.overlay.shapes.is_empty() && f.overlay.mesh.is_empty(), "out of view");
+
+    let f = build(&els, &selected(&els));
+    assert_eq!(f.overlay.shapes.len(), 5, "boxes past the cap");
+    let capped = build(&els, &selected(&els[..MAX_SHAPE_OUTLINES]));
+    assert!(capped.overlay.shapes.is_empty());
+    assert_eq!(f.overlay.mesh.indices.len(), capped.overlay.mesh.indices.len());
+}
+
+#[test]
 fn a_live_preview_is_drawn_as_the_shape() {
     let e = shape("flow.delay", at(0.0, 0.0, 144.0, 76.0, 0.0));
     let f = build(&[], &Overlay { preview: Some(e.clone()), ..Default::default() });

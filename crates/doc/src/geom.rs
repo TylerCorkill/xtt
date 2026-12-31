@@ -607,17 +607,31 @@ fn text_width(line: &str) -> f32 {
 }
 
 /// `line` broken to at most `max` wide (in font sizes): between words, or within a word that
-/// is wider than that on its own.
+/// is wider than that on its own. Whitespace that would not fit is dropped.
 fn wrap_line(line: &str, max: f32, out: &mut Vec<String>) {
     let mut current = String::new();
     let mut width = 0.0;
+    // Whether `current` holds more than whitespace (a flag: rescanning it is quadratic).
+    let mut has_word = false;
     for word in line.split_inclusive(' ') {
+        if word.chars().all(char::is_whitespace) {
+            let w = text_width(word);
+            if width + w <= max {
+                current.push_str(word);
+                width += w;
+            }
+            continue;
+        }
         let w = text_width(word.trim_end_matches(' '));
-        if width + w > max && !current.trim().is_empty() {
-            out.push(current.trim_end().to_string());
+        if width + w > max {
+            // Leading whitespace goes rather than making a line of its own.
+            if has_word {
+                out.push(current.trim_end().to_string());
+            }
             current.clear();
             width = 0.0;
         }
+        has_word = true;
         if width + w <= max {
             current.push_str(word);
             width += text_width(word);
@@ -625,7 +639,8 @@ fn wrap_line(line: &str, max: f32, out: &mut Vec<String>) {
         }
         for c in word.chars() {
             if width + advance(c) > max && !current.is_empty() && c != ' ' {
-                out.push(std::mem::take(&mut current));
+                out.push(current.trim_end().to_string());
+                current.clear();
                 width = 0.0;
             }
             current.push(c);
@@ -1476,6 +1491,23 @@ mod tests {
         let l = arrow_label(&arrow(&[(0.0, 0.0), (300.0, 0.0)], &"W".repeat(30))).unwrap();
         assert!(l.lines.len() > 2 && l.size.x <= ARROW_LABEL_WRAP);
         assert_eq!(l.lines.concat(), "W".repeat(30));
+    }
+
+    #[test]
+    fn whitespace_never_widens_a_label() {
+        let lines = |text: &str| {
+            let l = arrow_label(&arrow(&[(0.0, 0.0), (300.0, 0.0)], text)).unwrap();
+            assert!(l.size.x <= ARROW_LABEL_WRAP, "{}", l.size.x);
+            l.lines
+        };
+        let pad = " ".repeat(19_999);
+        assert_eq!(lines(&format!("{pad}x")), ["x"]);
+        assert_eq!(lines(&format!("a\n{pad}\nb")), ["a", "", "b"]);
+        assert_eq!(lines(&format!("a{pad}b")), ["a", "b"]);
+        assert_eq!(lines(&format!("{} x", "\t".repeat(500))), ["x"]);
+        assert_eq!(lines("  x"), ["  x"], "indentation that fits stays");
+        let long = lines(&format!("{pad}{}", "W".repeat(30)));
+        assert_eq!(long.concat(), "W".repeat(30));
     }
 
     #[test]
