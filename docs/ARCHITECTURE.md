@@ -42,17 +42,18 @@ over every entry. Ids are permanent once released. Entries that exist only for t
 `shapes/testing.rs` (feature `testing`).
 
 ### Shape catalogue size
-Brotli bytes of the board page's assets after `make dist`, with the flowchart pack as is, cut to
-slice 2.1's twelve shapes, and empty (measured 30 December 2026):
+Brotli bytes of the board page's assets (`index.html` and the `/_astro/` files it loads) after
+`make dist`, with the flowchart pack as is and with its `SHAPES` emptied (measured 30 December
+2026, shapes panel included):
 
 | Flowchart pack | Bytes | Added to empty | Per shape |
 |---|---|---|---|
-| empty | 1,520,837 | | |
-| 12 shapes | 1,521,907 | 1,070 | 89 |
-| 24 shapes, with search words | 1,523,406 | 2,569 | 107 |
+| empty | 1,534,580 | | |
+| 24 shapes, with search words | 1,539,805 | 5,225 | 218 |
 
-At 107 bytes a shape, 152 shapes come to about 16,300 bytes, under the 150,000 above which
-packs would load on demand.
+The difference includes library code the empty build's optimiser drops, so it errs high. At
+218 bytes a shape, 152 shapes come to about 33,000 bytes, under the 150,000 above which packs
+would load on demand.
 
 ## Consistency model
 * Element fields are **LWW registers** stamped `(lamport, client_id)`; `Document::apply` is
@@ -158,7 +159,8 @@ registration, production checklist) is `docs/AUTH.md`.
   Arrowheads, the line's stops and gaps under them, and arrow labels come from the board's
   geometry (`xtt_doc::geom`), sized from the thickened line width: heads stay solid on dashed
   arrows, open heads have no fill, and a label is drawn as its wrapped lines, upright, in the
-  arrow's colour. Saved points are used as they are (no routing), and stored thumbnails are
+  arrow's colour. A library shape's label wraps in its label area with the same line breaker
+  (`geom::wrap_text`); built-in shapes' labels break only where typed. Saved points are used as they are (no routing), and stored thumbnails are
   redrawn only when the board is next edited.
 * `GET /api/auth/config` always answers 200 with the enabled providers and the signed-in user
   (or null, and `mfa_pending`), so the board page's chip never logs a 401.

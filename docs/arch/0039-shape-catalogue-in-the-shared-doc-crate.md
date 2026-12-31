@@ -39,6 +39,7 @@ the client and the server must turn it into the same picture.
 ## Consequences
 - Adding a shape is data only; renderer, hit testing, arrows, thumbnails and menus don't change.
 - Both binaries carry every shape. If the full library adds more than 150 kB compressed, packs
-  would have to load on demand (slice 2.1 measures this).
+  would have to load on demand (with the 24 flowchart
+  shapes: 5,225 bytes, about 33,000 for 152).
 - The format grows by adding a field to `ShapeDef` with a default, which leaves other packs as
   they are. Nothing about it is on the wire or in stored boards.

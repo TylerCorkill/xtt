@@ -187,7 +187,7 @@ struct Swatch {
 
 /// What [`Ui::sync_style`] reflects: style, mixed, has a selection, kinds, the select tool,
 /// Straight disabled, Reset path shown.
-type StyleKey = (Style, Mixed, bool, Vec<ElementKind>, bool, bool, bool);
+type StyleKey = (Style, Mixed, bool, Vec<ElementKind>, bool, bool, bool, bool);
 
 pub struct Ui {
     pub doc: Document,
@@ -485,7 +485,7 @@ impl Ui {
     }
 
     fn sync_style(&mut self, v: &View) {
-        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled, v.can_reset_path);
+        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled, v.can_reset_path, v.labelled_arrow);
         if self.last_style.as_ref() == Some(&key) {
             return;
         }

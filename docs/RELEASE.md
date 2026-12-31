@@ -16,6 +16,16 @@ circle, bar and crow's-foot heads. There is no format change, but they are writt
 and to format 4 snapshots, which an older server (1.1 included) can't read. Once anyone has
 used one, the deploy can't be rolled back: fix forward, or restore a copy taken before it.
 
+## Releasing 2.3 (arrow labels and new heads)
+
+1. Copy the database first, as in steps 1 and 2 below (name it `xtt-pre-2.3.db`).
+2. Deploy as in step 3. The protocol version rises (to 6 with all of phase 2), so tabs left
+   open get the "new version" reload notice. The snapshot format stays 4.
+3. Check `/healthz`, then on a throwaway board label an arrow, give it a filled diamond, and
+   reload.
+4. Once anyone has used a new head, the previous server can't open that board, so **fix
+   forward**. Restoring the copy (step 5) loses every edit made since it was taken.
+
 ## 1. Copy the database
 
 The server keeps running, and no deploy is needed for this.

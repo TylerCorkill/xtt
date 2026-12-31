@@ -117,6 +117,8 @@ test('a labelled composition reads the same after its shapes move, for both peop
   await alice.keyboard.type('1..*');
   await alice.keyboard.press('Escape');
   await expect(editor).toBeHidden();
+  // The arrow is still selected, and its label can now be sized.
+  await expect(alice.locator('#style-panel [data-group="font"]')).toBeVisible();
   const labelled = (a: El) => { expect(a.arrowheads).toEqual(heads); expect(a.text).toBe('1..*'); };
   await agreed('typed', (a) => { labelled(a); expect(longestIsLevel(a), 'longest segment is level').toBe(true); });
 
