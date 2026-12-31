@@ -151,8 +151,12 @@ const ERRORS: Record<string, string> = {
   last_identity: 'You need at least one way to sign in, so the last one can’t be unlinked.',
   invalid_code: 'That code didn’t work. Check it and try again.',
 };
+/* Own keys only: `#error=constructor` must not find an inherited property. */
+export function isKnownError(code: string | null | undefined): code is string {
+  return !!code && Object.prototype.hasOwnProperty.call(ERRORS, code);
+}
 export function errorText(code: string | null | undefined): string {
-  return (code && ERRORS[code]) || 'Something went wrong. Please try again.';
+  return isKnownError(code) ? ERRORS[code] : 'Something went wrong. Please try again.';
 }
 
 export function initials(n: string | null | undefined): string {

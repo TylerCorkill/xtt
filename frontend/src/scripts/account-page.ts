@@ -1,6 +1,7 @@
 /* /account: linked sign-in methods (link with intent=link, unlink), TOTP enrolment with
  * recovery codes shown once, disabling TOTP, and a preview of the 3 most recently edited
  * boards (the full list is /boards). Sign-out is the header's account chip (account.ts). */
+import { track } from './analytics';
 import {
   api, boardTitle, errorCode, errorText, fmtAgo, providerLabel, roleLabel, takeHashError, visLabel,
   type ApiResult, type BoardPage, type BoardSummary, type Me, type TotpSetup,
@@ -120,7 +121,10 @@ enableForm.addEventListener('submit', (e) => {
   b.disabled = true;
   api<{ recovery_codes: string[] }>('POST', '/api/me/totp/enable', { code: enableCode.value.trim() }).then((res) => {
     b.disabled = false;
-    if (res.ok) return showCodes(res.data.recovery_codes);
+    if (res.ok) {
+      track('totp-change', { on: true });
+      return showCodes(res.data.recovery_codes);
+    }
     if (errorCode(res) === 'setup_required') totpView('off');
     failed(res, totpError);
     enableCode.select();
@@ -178,6 +182,7 @@ disableForm.addEventListener('submit', (e) => {
   api('POST', '/api/me/totp/disable', { code: input.value.trim() }).then((res) => {
     b.disabled = false;
     if (res.ok) {
+      track('totp-change', { on: false });
       input.value = '';
       if (me) me.totp = false;
       totpView('off');

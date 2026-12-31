@@ -67,6 +67,10 @@ Event list (add each new event here):
 | `app-failed` | none | The board failed to start: no WebGPU or WebGL2, or the wasm didn't load, once |
 | `access-refused` | `gate`: `sign-in`, `forbidden`; `from`: `home`, `board` | The server refuses the board (`body[data-gate]`), once; `from` is the address the page was opened at |
 | `connection-lost` | none | A connection that was online first drops (not by a refusal), once |
+| `signin-start` | `provider`: `github`, `google`, `apple` or `dev` | A provider button on `/login` is used, or the dev form is submitted |
+| `signin-done` | `provider` | A signed-in user is next seen in that tab, within 20 minutes of the start and after any two-factor code (`scripts/signin-stats.ts`) |
+| `signin-error` | `code`: an own key of `ERRORS` in `scripts/auth.ts` | `/login` shows an error from `#error=`, or a submitted two-factor code fails |
+| `totp-change` | `on`: `true` or `false` | The server accepts turning two-factor on or off |
 
 ## Architecture
 
