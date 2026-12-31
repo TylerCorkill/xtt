@@ -1,6 +1,7 @@
 /* /login: provider buttons, dev sign-in, and the #2fa code step. `next` (a board, an
  * invite or /account) is passed through every path back to where the user started. */
-import { api, errorCode, errorText, safeNext, signOut, takeHashError, type AuthConfig } from './auth';
+import { track } from './analytics';
+import { api, errorCode, errorText, isKnownError, safeNext, signOut, takeHashError, type AuthConfig } from './auth';
 import { all, byId, req } from './dom';
 import { finishSignin, forgetSignin, startSignin } from './signin-stats';
 
@@ -26,6 +27,11 @@ function showError(el: HTMLElement, msg: string | null) {
 }
 
 function go() { location.replace(next); }
+
+/* Only codes the app knows: anyone can put any text after `#error=`. */
+function countError(code: string | null | undefined) {
+  if (isKnownError(code)) track('signin-error', { code });
+}
 
 function withNext(url: string) {
   return next === '/' ? url : url + (url.includes('?') ? '&' : '?') + 'next=' + encodeURIComponent(next);
@@ -54,8 +60,10 @@ let cfg: AuthConfig | null = null;
 
 function start() {
   /* A sign-in that ended in an error is over, whatever the code and whoever is signed in. */
-  if (location.hash.startsWith('#error=')) forgetSignin();
+  const failed = location.hash.startsWith('#error=');
   const error = takeHashError();
+  countError(error);
+  if (failed) forgetSignin();
   const wants2fa = location.hash === '#2fa';
   api<AuthConfig>('GET', '/api/auth/config').then((res) => {
     cfg = res.ok ? res.data : null;
@@ -118,6 +126,7 @@ twoFaForm.addEventListener('submit', (e) => {
     btn.disabled = false;
     if (res.ok || res.status === 409 /* not_pending: already fully signed in */) return go();
     const err = errorCode(res);
+    countError(err);
     if (res.status === 401) {
       /* Locked out, or the pending session expired: back to the first factor. */
       forgetSignin();

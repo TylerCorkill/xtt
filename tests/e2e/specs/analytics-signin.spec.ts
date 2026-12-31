@@ -1,4 +1,5 @@
-// The sign-in events: what a tab records from the start of a sign-in to its end.
+// The sign-in events: what a tab records from the start of a sign-in to its end, the errors
+// on the way, and two-factor being turned on or off.
 import { createHmac } from 'node:crypto';
 import { test, expect, boardId, type BrowserContext, type Page } from './fixtures';
 import { stubUmami, type UmamiStub } from './umami-stub';
@@ -65,19 +66,24 @@ function totp(secret: string, offset = 0) {
   return String((mac.readUInt32BE(mac[mac.length - 1] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
 
+/** Six digits the server will not take for `secret`. */
+function wrongCode(secret: string) {
+  const near = [-2, -1, 0, 1, 2].map((offset) => totp(secret, offset));
+  return ['135790', '246801', '975310', '864209', '112233', '445566'].find((c) => !near.includes(c))!;
+}
+
 /** Turn two-factor on from `/account`, signed in. */
 async function enableTotp(page: Page) {
   await page.goto('/account');
   await page.locator('#totp-setup').click();
   await expect(page.locator('#totp-secret')).not.toBeEmpty();
   const secret = (await page.locator('#totp-secret').textContent())!;
-  const code = totp(secret);
-  await page.locator('#totp-enable-code').fill(code);
+  await page.locator('#totp-enable-code').fill(totp(secret));
   await page.locator('#totp-enable-form button[type=submit]').click();
   await expect(page.locator('#totp-codes-list li').first()).toBeVisible();
   const recovery = await page.locator('#totp-codes-list li').allTextContents();
   await page.locator('#totp-codes-done').click();
-  return { secret, code, recovery };
+  return { secret, recovery };
 }
 
 test.beforeEach(async ({ request }) => {
@@ -177,14 +183,96 @@ test('no done after a sign-in that ended in an error', async ({ context, page, b
   await startGithub(page, umami);
   await page.goto('/login#error=denied');
   await expect(page.locator('#login-error')).toHaveText('Sign-in was cancelled.');
+  await expect.poll(() => sent(umami, 'signin-error')).toEqual([{ code: 'denied' }]);
   await apiSignIn(context, baseURL!);
   await seeSignedIn(page, umami);
   expect(sent(umami, 'signin-start')).toHaveLength(1);
   expect(sent(umami, 'signin-done')).toEqual([]);
 });
 
+test('an error code the app does not know is not sent', async ({ context, page }) => {
+  const umami = await stubUmami(context);
+  for (const hash of ['#error=made_up_code', '#error=constructor', '#error=', '#2fa']) {
+    const views = umami.views().length;
+    await page.goto('about:blank');
+    await page.goto(`/login${hash}`);
+    await expect(page.locator('#login-providers')).toBeVisible();
+    if (hash === '#error=made_up_code' || hash === '#error=constructor') {
+      await expect(page.locator('#login-error')).toHaveText('Something went wrong. Please try again.');
+    }
+    await expect.poll(() => umami.views().length).toBeGreaterThan(views);
+    await settle(page);
+    expect(sent(umami, 'signin-error'), hash).toEqual([]);
+  }
+
+  // A known one is sent even when the server can't say who is signed in.
+  await page.route('**/api/auth/config', (route) => route.abort());
+  await page.goto('about:blank');
+  await page.goto('/login#error=bad_state');
+  await expect.poll(() => sent(umami, 'signin-error')).toEqual([{ code: 'bad_state' }]);
+});
+
+test('a wrong two-factor code is counted, and the right one still finishes', async ({ context, page, baseURL }) => {
+  const umami = await stubUmami(context);
+  const name = newName();
+  await apiSignIn(context, baseURL!, name);
+  const { secret, recovery } = await enableTotp(page);
+  await context.clearCookies();
+  await devForm(page, name, '/account');
+  const wrong = wrongCode(secret);
+  await page.locator('#login-2fa-code').fill(wrong);
+  await page.locator('#login-2fa-form button[type=submit]').click();
+  await expect(page.locator('#login-2fa-error')).toBeVisible();
+  await page.locator('#login-2fa-code').fill(recovery[0]);
+  await page.locator('#login-2fa-form button[type=submit]').click();
+  await page.waitForURL((u) => u.pathname === '/account');
+  await expect.poll(() => umami.events('signin-done').length).toBe(1);
+  await settle(page);
+  expect(sent(umami, 'signin-error')).toEqual([{ code: 'invalid_code' }]);
+  expect(sent(umami, 'signin-done')).toEqual([{ provider: 'dev' }]);
+  const all = JSON.stringify(umami.messages);
+  for (const hidden of [wrong, recovery[0], secret.replace(/\s/g, '')]) expect(all).not.toContain(hidden);
+});
+
+test('two-factor turned on and off is counted once each way', async ({ context, page, baseURL }) => {
+  const umami = await stubUmami(context);
+  await apiSignIn(context, baseURL!);
+  await page.goto('/account');
+  await page.locator('#totp-setup').click();
+  await expect(page.locator('#totp-secret')).not.toBeEmpty();
+  const secret = (await page.locator('#totp-secret').textContent())!;
+  const wrong = wrongCode(secret);
+
+  await page.locator('#totp-enable-code').fill(wrong);
+  await page.locator('#totp-enable-form button[type=submit]').click();
+  await expect(page.locator('#totp-error')).toBeVisible();
+  await expect.poll(() => umami.views().length).toBeGreaterThan(0);
+  await settle(page);
+  expect(sent(umami, 'totp-change')).toEqual([]);
+
+  const code = totp(secret);
+  await page.locator('#totp-enable-code').fill(code);
+  await page.locator('#totp-enable-form button[type=submit]').click();
+  // Sent when the server accepts, before "Done" on the recovery codes.
+  await expect.poll(() => sent(umami, 'totp-change')).toEqual([{ on: true }]);
+  const recovery = await page.locator('#totp-codes-list li').allTextContents();
+  await page.locator('#totp-codes-done').click();
+
+  await page.locator('#totp-disable-code').fill(wrong);
+  await page.locator('#totp-disable-form button[type=submit]').click();
+  await expect(page.locator('#totp-error')).toBeVisible();
+  await page.locator('#totp-disable-code').fill(recovery[0]);
+  await page.locator('#totp-disable-form button[type=submit]').click();
+  await expect(page.locator('#totp-off')).toBeVisible();
+  await expect.poll(() => sent(umami, 'totp-change').length).toBe(2);
+  await settle(page);
+  expect(sent(umami, 'totp-change')).toEqual([{ on: true }, { on: false }]);
+  const all = JSON.stringify(umami.messages);
+  for (const hidden of [wrong, code, ...recovery, secret.replace(/\s/g, ''), secret]) expect(all).not.toContain(hidden);
+});
+
 test('a sign-in that fails forgets the start, and a passing fault keeps it', async ({ context, page }) => {
-  await stubUmami(context);
+  const umami = await stubUmami(context);
   const stored = () => page.evaluate((key) => sessionStorage.getItem(key), STORE);
   const remember = () => page.evaluate(
     (key) => sessionStorage.setItem(key, JSON.stringify({ provider: 'github', at: Date.now() })), STORE);
@@ -241,6 +329,10 @@ test('a sign-in that fails forgets the start, and a passing fault keeps it', asy
   await page.locator('#login-2fa-form button[type=submit]').click();
   await expect(page.locator('#login-providers')).toBeVisible();
   expect(await stored()).toBeNull();
+
+  // Sent: the known codes from `#error=` and the code step, not the refused dev sign-in.
+  await expect.poll(() => sent(umami, 'signin-error'))
+    .toEqual([{ code: 'denied' }, { code: 'invalid_code' }, { code: 'locked_out' }]);
 });
 
 test('sign-in works when sessionStorage throws', async ({ context, page }) => {

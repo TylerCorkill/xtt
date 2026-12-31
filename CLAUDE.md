@@ -65,6 +65,8 @@ Event list (add each new event here):
 | page view | none | A page loads, or its cleaned path changes |
 | `signin-start` | `provider`: `github`, `google`, `apple` or `dev` | A provider button on `/login` is used, or the dev form is submitted |
 | `signin-done` | `provider` | A signed-in user is next seen in that tab, within 20 minutes of the start and after any two-factor code (`scripts/signin-stats.ts`) |
+| `signin-error` | `code`: an own key of `ERRORS` in `scripts/auth.ts` | `/login` shows an error from `#error=`, or a submitted two-factor code fails |
+| `totp-change` | `on`: `true` or `false` | The server accepts turning two-factor on or off |
 
 ## Architecture
 
