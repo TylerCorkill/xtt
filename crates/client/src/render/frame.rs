@@ -1115,4 +1115,21 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn export_and_board_build_the_same_rounded_mesh() {
+        let mut e = el(ElementKind::Arrow, 0.0, 0.0);
+        e.routing = xtt_doc::Routing::Elbow;
+        e.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 100.0, y: 0.0 }, Point { x: 100.0, y: 60.0 }];
+        // Export hands the builder a slice (no element versions); the board has versions.
+        let export = build(std::slice::from_ref(&e), &Overlay::default()).content.mesh;
+        let (bucket, tol) = paths::tolerance_for_zoom(cam().zoom * cam().dpr);
+        let mut cache = PathCache::default();
+        cache.begin_frame();
+        let board = cache.get(&e, 7, bucket, Theme::Light);
+        assert_eq!((&export.verts, &export.indices), (&board.verts, &board.indices));
+        assert_eq!(board.verts, paths::tessellate_element(&e, tol, Theme::Light).verts);
+        e.routing = xtt_doc::Routing::Straight;
+        assert_ne!(export.verts, paths::tessellate_element(&e, tol, Theme::Light).verts);
+    }
 }

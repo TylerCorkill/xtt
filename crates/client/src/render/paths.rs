@@ -14,7 +14,8 @@ use lyon::tessellation::{
 };
 use std::cell::RefCell;
 use crate::idmap::IdMap;
-use xtt_doc::{Arrowhead, Color, Element, ElementId, ElementKind, Point, StrokeStyle};
+use xtt_doc::geom::{corners, drawn_points};
+use xtt_doc::{Arrowhead, Color, Element, ElementId, ElementKind, Point, Routing, StrokeStyle};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -456,20 +457,26 @@ pub fn tessellate_element(el: &Element, tol: f32, theme: Theme) -> Mesh {
         }
         ElementKind::Line | ElementKind::Arrow => {
             let closed = pts.len() > 2 && dist(pts[0], pts[pts.len() - 1]) < sw.max(1.0);
+            let path = drawn_points(el, &pts, tol);
             if closed && fill[3] > 0 {
-                fill_polygon(&mut mesh, &pts, false, fill, tol);
+                fill_polygon(&mut mesh, &path, false, fill, tol);
             }
-            styled_stroke(&mut mesh, &pts, el.stroke_style, sw, stroke, tol);
+            styled_stroke(&mut mesh, &path, el.stroke_style, sw, stroke, tol);
             if el.kind == ElementKind::Arrow && pts.len() >= 2 {
+                // Heads are aimed from the saved points, never the curve. An elbow head follows
+                // its end segment however short.
+                let elbow = el.routing == Routing::Elbow;
+                let pts = if elbow { corners(&pts) } else { pts };
                 let (start, end) = (el.arrowheads.start != Arrowhead::None, el.arrowheads.end != Arrowhead::None);
                 let rev: Vec<Point> = if start { pts.iter().rev().copied().collect() } else { Vec::new() };
                 for (on, pts) in [(end, &pts[..]), (start, &rev[..])] {
-                    if !on {
+                    if !on || pts.len() < 2 {
                         continue;
                     }
                     let tip = pts[pts.len() - 1];
                     // Use the last point that's meaningfully far from the tip for direction.
-                    let from = pts.iter().rev().skip(1).find(|p| dist(**p, tip) > sw).copied().unwrap_or(pts[0]);
+                    let near = if elbow { 0.0 } else { sw };
+                    let from = pts.iter().rev().skip(1).find(|p| dist(**p, tip) > near).copied().unwrap_or(pts[0]);
                     if let Some(h) = arrowhead(from, tip, sw, dist(pts[pts.len() - 2], tip).max(dist(from, tip))) {
                         stroke_polyline(&mut mesh, &h, false, sw, LineCap::Round, stroke, tol);
                     }
@@ -511,6 +518,7 @@ pub fn geometry_key(el: &Element, theme: Theme) -> u64 {
     h.add(u32::from_le_bytes(el.stroke_color.0) as u64);
     h.add(u32::from_le_bytes(el.fill_color.0) as u64);
     h.add(el.stroke_style as u64);
+    h.add(el.routing as u64);
     h.add((el.arrowheads.start as u64) << 8 | el.arrowheads.end as u64);
     h.add(theme as u64);
     h.add(el.points.len() as u64);
@@ -1026,5 +1034,95 @@ mod tests {
         assert_eq!(tolerance_for_zoom(1.5).0, 1);
         assert_eq!(tolerance_for_zoom(2.0).0, 1);
         assert!(tolerance_for_zoom(8.0).1 < tolerance_for_zoom(1.0).1);
+    }
+
+    /// An arrow from (10, 20): 100 right, then 100 down.
+    fn elbow(style: StrokeStyle) -> Element {
+        let mut e = line(ElementKind::Arrow, &[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)]);
+        e.routing = Routing::Elbow;
+        e.stroke_style = style;
+        e.arrowheads = xtt_doc::Arrowheads::NONE;
+        e
+    }
+
+    /// Distance from the nearest vertex to the sharp corner at (110, 20), and to the middle of
+    /// the curve that replaces it.
+    fn corner_and_curve(m: &Mesh) -> (f32, f32) {
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let mid = Point { x: 96.0 + 14.0 * s, y: 34.0 - 14.0 * s };
+        let near = |p: Point| m.verts.iter().map(|v| dist(Point { x: v.pos[0], y: v.pos[1] }, p)).fold(f32::MAX, f32::min);
+        (near(Point { x: 110.0, y: 20.0 }), near(mid))
+    }
+
+    #[test]
+    fn elbow_bends_are_rounded() {
+        let e = elbow(StrokeStyle::Solid);
+        let (corner, curve) = corner_and_curve(&tessellate_element(&e, 0.02, Theme::Light));
+        assert!(corner > 4.0 && curve < 1.5, "{corner} {curve}");
+        let mut sharp = e.clone();
+        sharp.routing = Routing::Straight;
+        let (corner, curve) = corner_and_curve(&tessellate_element(&sharp, 0.02, Theme::Light));
+        assert!(corner < 1.5 && curve > 2.0, "{corner} {curve}");
+        assert_ne!(geometry_key(&e, Theme::Light), geometry_key(&sharp, Theme::Light), "only the routing differs");
+    }
+
+    #[test]
+    fn dashes_and_dots_follow_the_curve() {
+        for style in [StrokeStyle::Dashed, StrokeStyle::Dotted] {
+            let e = elbow(style);
+            let m = tessellate_element(&e, 0.02, Theme::Light);
+            let path = drawn_points(&e, &world_points(&e), 0.02).into_owned();
+            // Every vertex is within half a stroke of the rounded path, so none is at the corner.
+            for v in &m.verts {
+                let d = xtt_doc::geom::dist_to_polyline(Point { x: v.pos[0], y: v.pos[1] }, &path);
+                assert!(d <= 1.0 + 0.05, "{style:?} {d}");
+            }
+            assert!(corner_and_curve(&m).0 > 4.0, "{style:?}");
+            // The same pattern, measured along the curve.
+            let mut want = Mesh::default();
+            styled_stroke(&mut want, &path, style, 2.0, with_opacity(Theme::Light.color(e.stroke_color), 1.0), 0.02);
+            assert_eq!((m.verts, m.indices), (want.verts, want.indices));
+        }
+    }
+
+    #[test]
+    fn elbow_heads_follow_their_end_segments_however_short() {
+        // Both end segments (1 long) are shorter than the stroke.
+        let mut e = line(ElementKind::Arrow, &[(0.0, 0.0), (0.0, 1.0), (100.0, 1.0), (100.0, 2.0), (100.0, 2.0)]);
+        e.routing = Routing::Elbow;
+        e.arrowheads = xtt_doc::Arrowheads::BOTH;
+        e.stroke_width = 4.0;
+        let m = tessellate_element(&e, 0.02, Theme::Light);
+        let pts = world_points(&e);
+        let color = with_opacity(Theme::Light.color(e.stroke_color), 1.0);
+        let mut want = Mesh::default();
+        styled_stroke(&mut want, &drawn_points(&e, &pts, 0.02), e.stroke_style, 4.0, color, 0.02);
+        // The last head points down and the first points up: along the end segments.
+        for (from, tip) in [(pts[2], pts[3]), (pts[1], pts[0])] {
+            let h = arrowhead(from, tip, 4.0, 1.0).unwrap();
+            assert!((h[0].x + h[2].x - 2.0 * tip.x).abs() < 1e-3, "{h:?}");
+            stroke_polyline(&mut want, &h, false, 4.0, LineCap::Round, color, 0.02);
+        }
+        assert_eq!((m.verts, m.indices), (want.verts, want.indices));
+    }
+
+    #[test]
+    fn straight_arrows_tessellate_as_before() {
+        let mut e = line(ElementKind::Arrow, &[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (200.0, 100.0)]);
+        e.arrowheads = xtt_doc::Arrowheads::BOTH;
+        let pts = world_points(&e);
+        let color = with_opacity(Theme::Light.color(e.stroke_color), 1.0);
+        let mut want = Mesh::default();
+        stroke_polyline(&mut want, &pts, false, 2.0, LineCap::Round, color, 0.1);
+        for (from, tip) in [(pts[2], pts[3]), (pts[1], pts[0])] {
+            stroke_polyline(&mut want, &arrowhead(from, tip, 2.0, 100.0).unwrap(), false, 2.0, LineCap::Round, color, 0.1);
+        }
+        let m = tessellate_element(&e, 0.1, Theme::Light);
+        assert_eq!((m.verts, m.indices), (want.verts, want.indices));
+        // Lines keep their corners whatever their routing says.
+        let mut l = line(ElementKind::Line, &[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)]);
+        let sharp = tessellate_element(&l, 0.1, Theme::Light);
+        l.routing = Routing::Elbow;
+        assert_eq!(tessellate_element(&l, 0.1, Theme::Light).verts, sharp.verts);
     }
 }
