@@ -3,6 +3,7 @@
 Real-time collaborative whiteboard (Excalidraw/tldraw scope). Rust everywhere:
 native server, wasm32 client rendering with WebGPU (via `wgpu`, WebGL2 fallback).
 Decisions and their reasons are recorded as ADRs in [`arch/`](arch/README.md).
+Releasing a change to the stored format is in [`RELEASE.md`](RELEASE.md).
 
 ```
  Browser (wasm32)                                     Server (tokio)
@@ -59,9 +60,10 @@ Limits: frame ≤ 1 MiB, per-connection rate limit, protocol version mismatch �
 Server frames ≥ 1 KiB go out lz4-compressed (`ServerMsg::Compressed`) when that saves ≥ 1/8;
 `decode_server_msg` unwraps them. Snapshots pack each element's stamps (`xtt-doc` `stamps.rs`):
 a stamp equal to the element's `kind_stamp` costs one bit. Protocol history: `PROTOCOL_VERSION` docs.
-The current version is **4**: v2 packed stamps, batched presence and compressed frames; v3
+The current version is **5**: v2 packed stamps, batched presence and compressed frames; v3
 added access control (the error codes and close codes above); v4 added the `Arrowheads` field
-(heads at either end of an arrow), which widens the packed stamp masks to 14 fields. Identity never travels in
+(heads at either end of an arrow); v5 added the `Routing`, `Waypoints`, `Anchors` and `Shape`
+fields and `ElementKind::Shape`, which widens the packed stamps to 18 fields. Identity never travels in
 `Hello`: the server reads the `xtt_session` cookie on the WebSocket upgrade.
 
 ## Server
@@ -73,8 +75,10 @@ added access control (the error codes and close codes above); v4 added the `Arro
 * Persistence: SQLite `ops(board_id, seq, bytes)` appended per batch; snapshot every N ops / on
   idle eviction, then older ops are truncated beyond a retention window used for deltas.
   `snapshots.format` says how a snapshot is encoded (`server/src/legacy.rs`); a board loaded from
-  an older format rewrites its snapshot in the current one straight away. Format 3 is current;
-format 2 (before `arrowheads`) decodes with every arrow's heads at the default, an end head.
+  an older format rewrites its snapshot in the current one straight away. Format 4 is current.
+  Formats 3 (before `routing`, `waypoints`, `anchors` and `shape`) and 2 (also before
+  `arrowheads`) decode with the missing fields at their defaults: arrows are straight, nothing
+  is pinned, and they have an end head.
 * Access: the actor also holds the board's ACL and decides every join and export (see
   [Accounts and access](#accounts-and-access)).
 * Scaling path (not built): boards are independent → shard by `board_id` behind a sticky
@@ -130,10 +134,21 @@ registration, production checklist) is `docs/AUTH.md`.
 
 ## Client
 * `app.rs` owns everything and runs a `requestAnimationFrame` loop; renders only when dirty.
+* `tools/router.rs` is the elbow arrow router (pure geometry). It keeps a 16-unit margin around
+  every box, the arrow's own two included. Where two boxes are closer than 32 units each keeps
+  half the gap (a free end closer than 16 takes the whole gap), and boxes that touch or overlap
+  leave no way between them. The cost of a path is its length plus 60 per bend; equal costs are
+  settled by the side left, then the side entered (bottom, top, right, left), then by staying on
+  the line halfway between the two ends, then by a fixed direction order.
+* New arrows have `Routing::Elbow`. `tools/arrows.rs` routes them while they are drawn and, through
+  `update_bound_arrows`, when an attached shape changes; only the client making the change
+  routes, and the finished points are what gets stored and sent. The style panel's Arrow type
+  switches existing arrows (`arrows::set_routing`).
 * `camera.rs` is the shared world↔screen contract (CSS px; renderer applies DPR).
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,
   overlay pass for selection/handles/marquee/remote cursors.
+* A `Shape` with an unknown catalogue id (today, every id) draws as a rectangle and keeps its id.
 * Text editing uses a positioned DOM `<textarea>` over the canvas (IME + accessibility for free).
 
 ## Build / run

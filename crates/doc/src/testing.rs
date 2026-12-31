@@ -27,6 +27,7 @@ pub fn arb_kind() -> impl Strategy<Value = ElementKind> {
         Just(ElementKind::Text),
         Just(ElementKind::Sticky),
         Just(ElementKind::RoundedRectangle),
+        Just(ElementKind::Shape),
     ]
 }
 
@@ -65,7 +66,17 @@ pub fn arb_field() -> impl Strategy<Value = Field> {
             .prop_map(|(start, end)| Field::Bindings(Bindings { start, end })),
         any::<bool>().prop_map(Field::Deleted),
         (arb_arrowhead(), arb_arrowhead()).prop_map(|(start, end)| Field::Arrowheads(Arrowheads { start, end })),
+        prop_oneof![Just(Routing::Straight), Just(Routing::Elbow)].prop_map(Field::Routing),
+        proptest::collection::vec(arb_point(), 0..5).prop_map(Field::Waypoints),
+        (proptest::option::of(arb_anchor()), proptest::option::of(arb_anchor()))
+            .prop_map(|(start, end)| Field::Anchors(Anchors { start, end })),
+        "[a-z0-9._-]{0,12}".prop_map(Field::Shape),
     ]
+}
+
+/// A point with both coordinates in 0..=1.
+pub fn arb_anchor() -> impl Strategy<Value = Point> {
+    (0.0f32..=1.0, 0.0f32..=1.0).prop_map(|(x, y)| Point { x, y })
 }
 
 pub fn arb_arrowhead() -> impl Strategy<Value = Arrowhead> {
@@ -86,7 +97,7 @@ pub fn arb_op() -> impl Strategy<Value = Op> {
 
 /// An element built by applying random fields with random stamps.
 pub fn arb_element() -> impl Strategy<Value = Element> {
-    (arb_element_id(), arb_kind(), arb_stamp(), proptest::collection::vec((arb_stamp(), arb_field()), 0..6))
+    (arb_element_id(), arb_kind(), arb_stamp(), proptest::collection::vec((arb_stamp(), arb_field()), 0..10))
         .prop_map(|(id, kind, ks, fields)| {
             let mut d = Document::new();
             d.apply(&Op::Create { id, kind, stamp: ks, fields: vec![] });

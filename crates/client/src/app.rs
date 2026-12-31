@@ -55,8 +55,8 @@ mod imp {
     use crate::store::Store;
     use crate::tools::{self, Command, Ctx, InputEvent, Modifiers, PointerInfo, Tool, Tools, UiRequest};
     use crate::ui::dom::{self, PeerView, Ui, View};
-    use crate::ui::{format, selection_style};
-    use std::cell::RefCell;
+    use crate::ui::{format, selection_style, straight_disabled};
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::rc::Rc;
     use wasm_bindgen::JsCast;
@@ -381,6 +381,22 @@ mod imp {
             listen::<web_sys::Event>(&doc, "gesturestart", Some(false), |e| e.prevent_default())?;
         }
 
+        // Whether the focused element got its focus from the keyboard. Recorded as it gets it:
+        // by the next key press Chromium calls a clicked button `:focus-visible` too.
+        let key_focus = Rc::new(Cell::new(false));
+        {
+            let key_focus = key_focus.clone();
+            listen::<web_sys::Event>(&doc, "focusin", None, move |e| {
+                let target = e.target().and_then(|t| t.dyn_into::<Element>().ok());
+                key_focus.set(target.is_some_and(|t| t.matches(":focus-visible").unwrap_or(false)));
+            })?;
+        }
+        {
+            // Clicking the button that already has focus moves no focus.
+            let key_focus = key_focus.clone();
+            listen::<web_sys::Event>(&doc, "pointerdown", None, move |_| key_focus.set(false))?;
+        }
+
         // Keyboard (window-level).
         {
             let q = q.clone();
@@ -391,6 +407,21 @@ mod imp {
                 let mods = Modifiers { shift: e.shift_key(), ctrl: e.ctrl_key(), alt: e.alt_key(), meta: e.meta_key() };
                 let key = e.key();
                 let code = e.code();
+                // Enter and Space press a button the keyboard focused; Enter follows a link.
+                let pressed = match key.as_str() {
+                    " " => "button",
+                    "Enter" => "button, a[href]",
+                    _ => "",
+                };
+                if key_focus.get()
+                    && !pressed.is_empty()
+                    && !(mods.ctrl || mods.meta || mods.alt)
+                    && e.target()
+                        .and_then(|t| t.dyn_into::<Element>().ok())
+                        .is_some_and(|t| t.closest(pressed).ok().flatten().is_some())
+                {
+                    return;
+                }
                 // Decide preventDefault synchronously from the key map (the app handles it next frame).
                 let handled = key == " " || key == "Escape" || tools::command_for_key(&key, &code, mods).is_some();
                 if handled {
@@ -1046,6 +1077,7 @@ mod imp {
                 tool_lock: self.tools.tool_lock,
                 style,
                 mixed,
+                straight_disabled: straight_disabled(&self.store, &sel),
                 kinds: &kinds,
                 has_selection,
                 zoom: self.camera.zoom,

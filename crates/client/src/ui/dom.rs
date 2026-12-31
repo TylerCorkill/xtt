@@ -100,6 +100,8 @@ pub struct View<'a> {
     pub tool_lock: bool,
     pub style: Style,
     pub mixed: Mixed,
+    /// Every selected arrow is a self-loop (`ui::straight_disabled`).
+    pub straight_disabled: bool,
     /// Kinds of the selected elements (or of the active drawing tool).
     pub kinds: &'a [ElementKind],
     pub has_selection: bool,
@@ -192,7 +194,7 @@ pub struct Ui {
     el: HashMap<&'static str, Element>,
     // diff caches
     last_tool: Option<(Tool, Tool, Tool)>,
-    last_style: Option<(Style, Mixed, bool, Vec<ElementKind>, bool)>,
+    last_style: Option<(Style, Mixed, bool, Vec<ElementKind>, bool, bool)>,
     last_cursor: Option<Option<&'static str>>,
     reflected: Reflected,
     last_peers: Option<Vec<PeerView>>,
@@ -460,7 +462,7 @@ impl Ui {
     }
 
     fn sync_style(&mut self, v: &View) {
-        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select);
+        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled);
         if self.last_style.as_ref() == Some(&key) {
             return;
         }
@@ -495,11 +497,19 @@ impl Ui {
                 "width" => (v.mixed.width, num_value(s.stroke_width)),
                 "dash" => (v.mixed.dash, dash_value(s.stroke_style).to_string()),
                 "arrowheads" => (v.mixed.arrowheads, arrowheads_value(s.arrowheads).to_string()),
+                "routing" => (v.mixed.routing, routing_value(s.routing).to_string()),
                 "font" => (v.mixed.font, num_value(s.font_size)),
                 _ => continue,
             };
             let pressed = !mixed && sw.value.eq_ignore_ascii_case(&current);
             set_attr(&sw.el, "aria-pressed", if pressed { "true" } else { "false" });
+            if sw.style == "routing" && sw.value == "straight" {
+                if v.straight_disabled {
+                    set_attr(&sw.el, "disabled", "");
+                } else {
+                    remove_attr(&sw.el, "disabled");
+                }
+            }
         }
         if let Some(o) = &self.opacity {
             if v.mixed.opacity {

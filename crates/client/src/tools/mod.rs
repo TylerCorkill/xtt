@@ -16,6 +16,7 @@ pub mod commands;
 pub mod draw;
 pub mod edit;
 pub mod geom;
+pub mod router;
 pub mod select;
 #[cfg(test)]
 mod tests;
@@ -26,7 +27,7 @@ use crate::store::Store;
 use edit::Editor;
 use geom::*;
 use xtt_doc::geom::{height_for_label, label_box};
-use xtt_doc::{Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, StrokeStyle, Transform};
+use xtt_doc::{Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
 pub use commands::{Command, command_for_key};
@@ -309,6 +310,8 @@ pub struct Style {
     /// Shown for selected arrows only: new arrows take their heads from the arrow tool
     /// ([`Tool::arrowheads`]), not from here.
     pub arrowheads: Arrowheads,
+    /// Shown for selected arrows only: new arrows are always elbow.
+    pub routing: Routing,
 }
 
 impl Default for Style {
@@ -321,6 +324,7 @@ impl Default for Style {
             opacity: 1.0,
             font_size: 20.0,
             arrowheads: Arrowheads::default(),
+            routing: Routing::default(),
         }
     }
 }
@@ -335,12 +339,14 @@ impl Style {
             opacity: e.opacity,
             font_size: e.font_size,
             arrowheads: e.arrowheads,
+            routing: e.routing,
         }
     }
     /// Initial style fields for a new element of `kind`. The default fill is for box shapes
     /// only: lines, arrows, freehand and text start without one.
     pub fn fields(&self, kind: ElementKind) -> Vec<Field> {
-        let boxy = matches!(kind, ElementKind::Rectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky);
+        use ElementKind::{Diamond, Ellipse, Rectangle, Shape, Sticky};
+        let boxy = matches!(kind, Rectangle | Ellipse | Diamond | Sticky | Shape);
         let fill = if self.fill_color == DEFAULT_FILL && !boxy { Color::TRANSPARENT } else { self.fill_color };
         vec![
             Field::StrokeColor(self.stroke_color),
@@ -477,8 +483,10 @@ pub(crate) enum State {
     DrawShape { kind: ElementKind, start: Point, start_screen: Point, id: Option<ElementId> },
     /// Line/arrow/pen drag. For the pen, `abs` is the whole stroke in world space and lives
     /// only here (drawn through `Overlay::preview`); the store element gets a throttled,
-    /// simplified copy for peers (`live`) and the final points on pointer-up.
-    DrawPath { kind: ElementKind, id: ElementId, abs: Vec<Point>, start_binding: Option<ElementId>, live: draw::LiveSync },
+    /// simplified copy for peers (`live`) and the final points on pointer-up. For arrows,
+    /// `from` is the shapes under the drag's start, topmost first, each with whether the
+    /// pointer has since left it: a shape never left takes neither end.
+    DrawPath { kind: ElementKind, id: ElementId, abs: Vec<Point>, from: Vec<(ElementId, bool)>, live: draw::LiveSync },
     Erasing { last: Point, hits: Vec<ElementId> },
     Pinch,
 }
@@ -639,6 +647,12 @@ impl Tools {
 
     /// Change a style field: updates the current style and the selection (one undo step).
     pub fn set_style(&mut self, ctx: &mut Ctx, field: Field) {
+        // Changes paths, and isn't remembered for new arrows (they are always elbow).
+        if let Field::Routing(r) = field {
+            arrows::set_routing(self, ctx, r);
+            self.touch();
+            return;
+        }
         self.style.apply(&field);
         let arrows_only = matches!(field, Field::Arrowheads(_));
         let ids: Vec<ElementId> = self
@@ -662,6 +676,7 @@ impl Tools {
                 }
                 self.editor.set(ctx.store, id, field.clone());
             }
+            self.reroute_moved(ctx);
             self.editor.commit();
         }
         self.touch();
@@ -777,6 +792,13 @@ impl Tools {
         };
         self.after_event(ctx);
         consumed
+    }
+
+    /// Re-route arrows bound to what the open transaction just changed, so they are part of
+    /// its undo step. For writes followed by `commit`, which `after_event` would miss.
+    pub(crate) fn reroute_moved(&mut self, ctx: &mut Ctx) {
+        let moved = self.editor.take_moved();
+        arrows::update_bound_arrows(self, ctx, &moved);
     }
 
     fn after_event(&mut self, ctx: &mut Ctx) {
@@ -1011,6 +1033,7 @@ impl Tools {
                     self.editor.set(ctx.store, e.id, Field::Transform(e.transform));
                     if is_path_kind(e.kind) {
                         self.editor.set(ctx.store, e.id, Field::Points(e.points.clone()));
+                        self.editor.set(ctx.store, e.id, Field::Bindings(e.bindings));
                     }
                     self.editor.set(ctx.store, e.id, Field::FontSize(e.font_size));
                 }
@@ -1271,6 +1294,7 @@ impl Tools {
                         self.editor.set(ctx.store, edit.id, Field::Transform(t));
                     }
                 }
+                self.reroute_moved(ctx);
                 self.editor.commit();
             }
             (k, _) if k.has_label() => {
@@ -1288,8 +1312,7 @@ impl Tools {
                     t.h = height_for_label(e, m.y).copysign(t.h);
                     t.y = cy - t.h / 2.0;
                     self.editor.set(ctx.store, edit.id, Field::Transform(t));
-                    let moved = self.editor.take_moved();
-                    arrows::update_bound_arrows(self, ctx, &moved);
+                    self.reroute_moved(ctx);
                 }
                 self.editor.commit();
             }
@@ -1304,6 +1327,7 @@ impl Tools {
                     t.h = m.y;
                     self.editor.set(ctx.store, edit.id, Field::Transform(t));
                 }
+                self.reroute_moved(ctx);
                 self.editor.commit();
             }
         }

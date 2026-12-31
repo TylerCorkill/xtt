@@ -244,8 +244,7 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
             for (id, t) in els {
                 tools.editor.set(ctx.store, id, Field::Transform(Transform { x: t.x + dx, y: t.y + dy, ..t }));
             }
-            let moved = tools.editor.take_moved();
-            arrows::update_bound_arrows(tools, ctx, &moved);
+            tools.reroute_moved(ctx);
             tools.editor.commit();
             tools.touch();
         }

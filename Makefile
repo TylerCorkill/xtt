@@ -31,6 +31,8 @@ lint: $(NPM_DEPS)
 	[ -f frontend/src/pkg/xtt_client.d.ts ] || $(WASM_DEV)
 	cd frontend && npm run check
 e2e: web-release
+	cargo build -p xtt-server
+	cargo build -p xtt-integration-tests --bin xtt-seed
 	cd tests/e2e && npx playwright test
 clean:
 	cargo clean; rm -rf web frontend/src/pkg frontend/.astro

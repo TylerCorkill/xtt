@@ -4,7 +4,8 @@
 //!   keep an `rstar` R-tree of live elements in sync incrementally. The tree holds the
 //!   renderer's box ([`crate::render::frame::element_aabb`]: stroke, shadow, text overflow,
 //!   arrowheads), so render culling is one query; selection queries filter candidates by the
-//!   exact `Element::bounds()`.
+//!   exact `Element::bounds()`. Arrow routing's queries (`obstacles.rs`) use each shape's
+//!   upright box instead, and don't sort by paint order.
 //! * `store.doc` is public for reads and for the `xtt_doc::ops` builders (which only
 //!   bump the clock); never call `store.doc.apply` / `restore` directly or the index
 //!   goes stale (if you must, call [`Store::rebuild_index`]).
@@ -15,6 +16,7 @@
 //!   on top) assigns the next rank in O(1); other z changes renumber lazily on the next query.
 
 pub mod hit;
+mod obstacles;
 
 use std::cell::RefCell;
 use crate::idmap::{IdMap, IdSet};
@@ -26,6 +28,7 @@ use xtt_doc::{Applied, Bindings, Document, Element, ElementId, ElementKind, Fiel
 use xtt_protocol::Rect;
 
 pub use hit::hit_element;
+pub use obstacles::{obstacle_box, obstacle_for};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Entry {

@@ -67,7 +67,11 @@ pub fn rect_intersects(a: Rect, b: Rect) -> bool {
 
 /// Axis-aligned bounds of an element including its rotation.
 pub fn element_aabb(e: &Element) -> Rect {
-    let t = &e.transform;
+    transform_aabb(&e.transform)
+}
+
+/// [`element_aabb`] from a transform alone.
+pub fn transform_aabb(t: &Transform) -> Rect {
     if t.rotation == 0.0 {
         return Rect { x: t.x, y: t.y, w: t.w, h: t.h };
     }
@@ -232,7 +236,11 @@ fn ray_to_round_rect(u: Point, a: f32, b: f32, r: f32) -> f32 {
 /// Point on the outline of a (possibly rotated) shape in direction of `toward`
 /// from the shape's center, pushed out by `gap`. Used to attach arrow endpoints.
 pub fn boundary_point(e: &Element, toward: Point, gap: f32) -> Point {
-    let t = &e.transform;
+    outline_point(e.kind, &e.transform, toward, gap)
+}
+
+/// [`boundary_point`] from a kind and transform alone.
+pub fn outline_point(kind: ElementKind, t: &Transform, toward: Point, gap: f32) -> Point {
     let c = center(t);
     let dir_world = sub(toward, c);
     if dir_world.x == 0.0 && dir_world.y == 0.0 {
@@ -244,7 +252,7 @@ pub fn boundary_point(e: &Element, toward: Point, gap: f32) -> Point {
     let a = (t.w / 2.0).max(0.01);
     let b = (t.h / 2.0).max(0.01);
     // Distance r along u from center to boundary.
-    let r = match e.kind {
+    let r = match kind {
         ElementKind::Ellipse => 1.0 / ((u.x / a).powi(2) + (u.y / b).powi(2)).sqrt(),
         ElementKind::Diamond => 1.0 / (u.x.abs() / a + u.y.abs() / b),
         ElementKind::RoundedRectangle => ray_to_round_rect(u, a, b, round_rect_radius(t.w, t.h)),
