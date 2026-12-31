@@ -28,6 +28,7 @@ make e2e            # Playwright, two browser contexts per board (WebGPU + WebGL
 ## Docs
 - `docs/ARCHITECTURE.md` — system design, consistency model, protocol, scaling path
 - `docs/DESIGN.md` — UX spec, DOM contract, tokens, shortcuts
+- `docs/RELEASE.md` — releasing 1.1: copy the database, deploy, check, restore
 - `docs/TEST_PLAN.md` — QA plan; `docs/notes/bugs.md` — bug tracker; `docs/notes/*` — team notes
 
 ## License

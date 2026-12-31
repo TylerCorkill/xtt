@@ -1,0 +1,125 @@
+# Releasing 1.1 (elbow arrows)
+
+**This release can't be undone by redeploying the old version.** It stores boards in snapshot
+format 4. The old server reads format 3 and answers `load failed` for any board the new one has
+written. The only way back is to restore a copy of the database, which loses every edit made
+since the copy. **Prefer fixing forward.**
+
+Production is one Fly machine with SQLite at `/data/xtt.db` on the `xtt_data` volume
+([ADR 0014](arch/0014-one-fly-machine-with-sqlite-volume.md)). Treat its boards as ones to keep.
+
+The copy holds private account data (users, sessions, sealed TOTP secrets, every board). Keep it
+out of the repo, off shared drives, and delete it when you no longer need it.
+
+## 1. Copy the database
+
+The server keeps running, and no deploy is needed for this.
+
+```sh
+fly ssh console -C "sh -c 'df -h /data; du -h /data/xtt.db*'"
+```
+
+Free space should be at least three times the size of `xtt.db` and `xtt.db-wal` together (the
+copy, a restored database, and room to run). Then, in a shell on the machine:
+
+```sh
+fly ssh console
+apt-get update && apt-get install -y sqlite3     # gone again after the next deploy
+sqlite3 /data/xtt.db ".timeout 5000" ".backup /data/xtt-pre-1.1.db"
+sqlite3 /data/xtt-pre-1.1.db "PRAGMA integrity_check;"      # must print: ok
+exit
+```
+
+Use `.backup`, not `cp`: recent writes are in `xtt.db-wal`. If it doesn't finish because the
+server keeps writing, run it again at a quiet time.
+
+## 2. Check the copy opens, and download it
+
+```sh
+mkdir -p ~/xtt-backups && chmod 700 ~/xtt-backups
+fly ssh sftp get /data/xtt-pre-1.1.db ~/xtt-backups/xtt-pre-1.1.db
+chmod 600 ~/xtt-backups/xtt-pre-1.1.db
+sqlite3 ~/xtt-backups/xtt-pre-1.1.db "PRAGMA integrity_check; SELECT count(*) FROM boards;"
+```
+
+## 3. Deploy
+
+Note the image that is running now; restoring needs it.
+
+```sh
+fly image show
+fly releases --image
+```
+
+Then, from a clean checkout of `main`:
+
+```sh
+fly deploy
+```
+
+Tabs left open across the deploy are told to reload.
+
+## 4. Check after deploying
+
+1. `curl -fsS https://xtt.me/healthz`
+2. Sign in. Open an existing board: its arrows are unchanged and still straight.
+3. On a new throwaway board, draw an elbow arrow between two shapes. It has only horizontal and
+   vertical segments, and is still there after a reload.
+
+## 5. If something is wrong
+
+Fix forward where you can: a fix deployed on top keeps everyone's edits.
+
+### Restore the copy (loses every edit made since it was taken)
+
+The server must not be running while its database is replaced. Start the machine on a command
+that does nothing, which takes the site down:
+
+```sh
+fly machine list
+fly machine update <machine-id> --command "sleep infinity" --skip-health-checks --yes
+fly ssh console
+```
+
+On the machine, move the database **and its `-wal` and `-shm` files** aside (a leftover WAL
+would be applied to the restored file), then put the copy in place:
+
+```sh
+mkdir /data/broken
+mv /data/xtt.db* /data/broken/
+cp /data/xtt-pre-1.1.db /data/xtt.db
+apt-get update && apt-get install -y sqlite3
+sqlite3 /data/xtt.db "PRAGMA integrity_check;"              # must print: ok
+exit
+```
+
+If the copy on the volume is gone, upload yours first with
+`fly ssh sftp put ~/xtt-backups/xtt-pre-1.1.db /data/xtt-pre-1.1.db`.
+
+Then start the previous image from step 3:
+
+```sh
+fly deploy --image <previous image reference>
+curl -fsS https://xtt.me/healthz
+```
+
+If `/healthz` doesn't answer, check that the machine isn't still set to `sleep infinity`
+(`fly machine status <machine-id> --display-config`). Then open an old board. `/data/broken`
+holds the edits that were lost; delete it once you're sure you don't need them.
+
+## 6. Clean up
+
+Once the checks in step 4 pass:
+
+```sh
+fly ssh console -C "rm /data/xtt-pre-1.1.db"
+```
+
+Keep the copy on your computer for as long as you might want it, then delete it.
+
+## What has been rehearsed
+
+Steps 1 and 5 were run locally against a database a server was writing to, with the previous
+version (`a7af4cf`) and this one: the copy passed `integrity_check`, both versions exported the
+copied boards unchanged, the previous version failed on a board the new one had written, and
+opened the restored boards. The `fly` commands have **not** been run.

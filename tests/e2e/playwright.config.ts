@@ -1,6 +1,7 @@
 // xtt browser e2e. Builds NOTHING: run `make web` (or `make web-release`: the wasm client and
 // the Astro pages, into web/) and
-// `cargo build -p xtt-server` first — or just `make e2e` from the repo root.
+// `cargo build -p xtt-server` (and `-p xtt-integration-tests --bin xtt-seed` for perf.spec.ts)
+// first — or just `make e2e` from the repo root, which builds all of them.
 //
 // Env:
 //   XTT_E2E_URL   use an already-running server (e.g. http://127.0.0.1:8085) instead of spawning one;

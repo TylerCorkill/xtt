@@ -1,4 +1,6 @@
-// The style panel's Straight / Elbow choice with a mouse, a keyboard and a touch screen.
+// Elbow arrows end to end: two people on one board (the release's finish line), and the style
+// panel's Straight / Elbow choice with a mouse, a keyboard and a touch screen.
+import { PNG } from 'pngjs';
 import { test, expect, openBoard, waitForBoard, prepContext, drawRect, drag, selectTool, exportBoard, expectExport, live,
   type Page, type ExportedElement } from './fixtures';
 
@@ -20,6 +22,66 @@ async function drawLinked(page: Page) {
   await selectTool(page, 'arrow');
   await drag(page, 420, 240, 720, 460);
 }
+
+/** The 9×9 screen pixels around each of `at`. A fresh page's camera maps board to screen 1:1. */
+async function patches(page: Page, at: Pt[]): Promise<Buffer[]> {
+  const out: Buffer[] = [];
+  for (const p of at) {
+    const shot = await page.screenshot({ clip: { x: Math.round(p.x) - 4, y: Math.round(p.y) - 4, width: 9, height: 9 } });
+    out.push(PNG.sync.read(shot).data);
+  }
+  return out;
+}
+
+/** Pixels that stand out from the patch's first one. */
+const ink = (d: Buffer) => {
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 40) n++;
+  }
+  return n;
+};
+
+/** Both pages draw the same pixels all along the path, and there is a path there. */
+async function expectSamePath(a: Page, b: Page, pts: Pt[]) {
+  // Two places on each segment, clear of the rounded bends and of the tips.
+  const at = pts.slice(1).flatMap((q, i) => [0.35, 0.65].map((f) => ({ x: pts[i].x + (q.x - pts[i].x) * f, y: pts[i].y + (q.y - pts[i].y) * f })));
+  await expect.poll(async () => {
+    const [pa, pb] = [await patches(a, at), await patches(b, at)];
+    return pa.every((p, i) => ink(p) > 0 && p.equals(pb[i]));
+  }, { message: 'the same path in both pages' }).toBe(true);
+}
+
+/** Drop the selection and take the pointer (a remote cursor in the other page) off the drawing. */
+async function deselect(page: Page) {
+  await page.keyboard.press('Escape');
+  await page.mouse.move(1100, 700);
+}
+
+test('two people see the same elbow arrow, after a move and after a reload', async ({ alice, bob, board, request }) => {
+  await openBoard(alice, board);
+  await openBoard(bob, board);
+  await drawLinked(alice);
+  await expectExport(request, board, (els) => arrowsOf(els).some((a) => a.routing === 'Elbow'), 'server has an elbow arrow');
+  const drawn = corners(arrowsOf(await exportBoard(request, board))[0]);
+
+  // Move the second box by its left side; the arrow follows.
+  await selectTool(alice, 'select');
+  await drag(alice, 660, 460, 600, 560);
+  await expect.poll(async () => JSON.stringify(corners(arrowsOf(await exportBoard(request, board))[0])), { message: 'arrow routed again' })
+    .not.toBe(JSON.stringify(drawn));
+  await deselect(alice);
+
+  const path = corners(arrowsOf(await exportBoard(request, board))[0]);
+  expect(path.length).toBeGreaterThan(2);
+  expect(upright(path), `horizontal and vertical segments only: ${JSON.stringify(path)}`).toBe(true);
+  await expectSamePath(alice, bob, path);
+
+  await Promise.all([alice.reload(), bob.reload()]);
+  await Promise.all([waitForBoard(alice), waitForBoard(bob)]);
+  expect(corners(arrowsOf(await exportBoard(request, board))[0])).toEqual(path);
+  await expectSamePath(alice, bob, path);
+});
 
 test.describe('arrow type', () => {
   const straightButton = (p: Page) => p.getByRole('button', { name: 'Straight arrow' });

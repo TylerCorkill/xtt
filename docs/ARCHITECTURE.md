@@ -3,6 +3,7 @@
 Real-time collaborative whiteboard (Excalidraw/tldraw scope). Rust everywhere:
 native server, wasm32 client rendering with WebGPU (via `wgpu`, WebGL2 fallback).
 Decisions and their reasons are recorded as ADRs in [`arch/`](arch/README.md).
+Releasing a change to the stored format is in [`RELEASE.md`](RELEASE.md).
 
 ```
  Browser (wasm32)                                     Server (tokio)
@@ -141,7 +142,8 @@ registration, production checklist) is `docs/AUTH.md`.
   the line halfway between the two ends, then by a fixed direction order.
 * New arrows have `Routing::Elbow`. `tools/arrows.rs` routes them while they are drawn and, through
   `update_bound_arrows`, when an attached shape changes; only the client making the change
-  routes, and the finished points are what gets stored and sent.
+  routes, and the finished points are what gets stored and sent. The style panel's Arrow type
+  switches existing arrows (`arrows::set_routing`).
 * `camera.rs` is the shared world↔screen contract (CSS px; renderer applies DPR).
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,
