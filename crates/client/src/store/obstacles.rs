@@ -110,6 +110,21 @@ impl Store {
         Some([end(arrow.bindings.start, first), end(arrow.bindings.end, last)])
     }
 
+    /// The obstacles whose box touches `area`, with their boxes. `own` and `ends` are as for
+    /// [`Store::obstacles_crossed`]. In no particular order.
+    pub fn obstacles_near(&self, area: Rect, own: [Option<ElementId>; 2], ends: &[End; 2]) -> Vec<(ElementId, Rect)> {
+        let near = |r: &Rect| {
+            let ([a0, b0, a1, b1], [x0, y0, x1, y1]) = (edges(area), edges(*r));
+            x0 <= a1 && x1 >= a0 && y0 <= b1 && y1 >= b0
+        };
+        self.tree
+            .locate_in_envelope_intersecting(rect_aabb(area))
+            .filter(|entry| !own.contains(&Some(entry.id)))
+            .filter_map(|entry| Some((entry.id, obstacle_for(self.doc.get_live(entry.id)?, ends)?)))
+            .filter(|(_, r)| near(r))
+            .collect()
+    }
+
     /// The obstacles that `path` (world points, any directions) crosses when each box is grown
     /// by `margin`, with their boxes *without* the margin. `own` are the shapes the arrow is
     /// bound to, which are left out, as is any shape surrounding one of `ends`. In id order,

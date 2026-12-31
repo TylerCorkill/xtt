@@ -142,6 +142,15 @@ registration, production checklist) is `docs/AUTH.md`.
 * New arrows have `Routing::Elbow`. `tools/arrows.rs` routes them while they are drawn and, through
   `update_bound_arrows`, when an attached shape changes; only the client making the change
   routes, and the finished points are what gets stored and sent.
+* Elbow arrows go around shapes and sticky notes (`arrows::clear_route`), found in rounds: start
+  with the obstacles within 32 units of the two end shapes, route, ask the store what the path
+  comes within 16 units of, add that and route again until nothing is new. The limit is 64
+  obstacles while a gesture is in progress (`DRAG_OBSTACLE_LIMIT`) and 256 when the change is
+  final (`RELEASE_OBSTACLE_LIMIT`: release, nudge, paste…), end shapes not counted. Past the
+  limit, or with no way through, the arrow is the plain elbow, which may cross shapes. Straight
+  arrows, arrows with waypoints and self-loops are never routed around anything. Undo, redo and
+  Escape put saved paths back without routing, unless someone else has since moved an attached
+  shape.
 * `camera.rs` is the shared world↔screen contract (CSS px; renderer applies DPR).
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,

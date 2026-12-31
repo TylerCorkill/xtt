@@ -75,7 +75,7 @@ impl H {
         let mut e = self.store.doc.get(id).unwrap().clone();
         e.routing = Routing::Straight;
         (e.transform, e.points) = geom::path_from_abs(&arrows::path_ends(&e).unwrap(), 0.0);
-        let (t, pts) = arrows::routed(&self.store, &e).unwrap_or((e.transform, e.points.clone()));
+        let (t, pts) = arrows::routed(&self.store, &e, arrows::RELEASE_OBSTACLE_LIMIT).unwrap_or((e.transform, e.points.clone()));
         let store = &mut self.store;
         self.tools.editor.derived(|ed| {
             ed.set(store, id, Field::Routing(Routing::Straight));
@@ -1186,7 +1186,7 @@ impl H {
         assert_eq!(e.transform.rotation, 0.0);
         let path = self.path(id);
         assert!(path.windows(2).all(|w| approx(w[0].x, w[1].x) || approx(w[0].y, w[1].y)), "{path:?}");
-        let (t, pts) = arrows::elbow(&self.store, &e).unwrap();
+        let (t, pts) = arrows::elbow(&self.store, &e, arrows::RELEASE_OBSTACLE_LIMIT).unwrap();
         let want: Vec<Point> = pts.iter().map(|p| pt(t.x + p.x, t.y + p.y)).collect();
         assert_eq!(path.len(), want.len(), "{path:?} != {want:?}");
         assert!(path.iter().zip(&want).all(|(a, b)| dist(*a, *b) < 1e-2), "{path:?} != {want:?}");
@@ -1487,3 +1487,5 @@ fn moving_a_shape_routes_only_its_own_arrows() {
     assert!(ops.iter().any(|o| matches!(o, Op::Set { id, field: Field::Points(_), .. } if *id == arrow)));
     assert!(ops.iter().all(|o| !matches!(o, Op::Set { id, .. } if *id == other)));
 }
+
+mod avoid;

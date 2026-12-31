@@ -195,18 +195,39 @@ impl Tools {
         }
     }
 
-    pub(crate) fn select_up(&mut self, _p: PointerInfo, _ctx: &mut Ctx) {
+    pub(crate) fn select_up(&mut self, _p: PointerInfo, ctx: &mut Ctx) {
         let state = std::mem::replace(&mut self.state, State::Idle);
         match state {
             State::Pressing { select_on_up: Some(id), .. } => {
                 self.selection = vec![id];
             }
-            State::Moving { .. } | State::Resizing { .. } | State::Rotating { .. } => {
+            State::Moving { origins, .. } => {
+                let changed: Vec<ElementId> = origins.into_iter().map(|(id, _)| id).collect();
+                self.release(ctx, &changed);
+                self.editor.commit();
+            }
+            State::Resizing { origins, .. } | State::Rotating { origins, .. } => {
+                let changed: Vec<ElementId> = origins.iter().map(|e| e.id).collect();
+                self.release(ctx, &changed);
+                // Attached arrows are done; a reshaped one with both ends free is not.
+                for id in origins.iter().filter(|e| arrows::is_elbow(e)).map(|e| e.id) {
+                    self.route_free_arrow(ctx, id);
+                }
                 self.editor.commit();
             }
             _ => {}
         }
         self.touch();
+    }
+
+    /// Route an elbow arrow with both ends free, with the release limit.
+    fn route_free_arrow(&mut self, ctx: &mut Ctx, id: ElementId) {
+        let arrow = ctx.store.doc.get_live(id).filter(|a| a.bindings == Default::default());
+        if self.editor.tx_changed()
+            && let Some((t, pts)) = arrow.and_then(|a| arrows::elbow(ctx.store, a, arrows::RELEASE_OBSTACLE_LIMIT))
+        {
+            arrows::write_route(&mut self.editor, ctx.store, id, t, pts);
+        }
     }
 
     pub(crate) fn new_text_at(&mut self, world: Point) {
