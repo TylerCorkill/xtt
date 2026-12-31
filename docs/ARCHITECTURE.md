@@ -41,6 +41,25 @@ and its line in `shapes::PACKS`, in the order given there. The tests in `shapes/
 over every entry. Ids are permanent once released. Entries that exist only for tests are in
 `shapes/testing.rs` (feature `testing`).
 
+An entry can also say, all without any stored field:
+
+* `label_left`: the label is left-aligned, still centred from top to bottom.
+* `label_outside_outline`: the label area is in the box but off the outline. It is clicked and
+  double-clicked even when empty (`geom::outside_label_area`); arrows still attach to the
+  outline only.
+* `fixed_x` / `fixed_y`: spans of the default width or height that keep their size while the
+  rest stretches, and shrink together in a box smaller than they are. The map applies to
+  everything the entry draws or places (outline, lines, label area, pins), so a centred part
+  needs as much held, and as much free, on both sides of it. Because a resize can then leave a
+  saved pin fraction off the outline, `tools::pins::settle` moves it back.
+* `heavy`: lines stroked at twice the element's stroke width (in thumbnails, twice the width
+  after the minimum).
+* `band`: `Band::Fixed` makes the label one line with no padding above or below, typed line
+  breaks as spaces, cut off at the area's end; the shape never grows for it. `Band::Title` is
+  a fixed band that alone edits the title: a double-click elsewhere in the shape acts as on
+  empty board, and the band selects the shape even unfilled (`geom::on_title_band`;
+  `ShapeDef::title_area` is the band in a box).
+
 ### Shape catalogue size
 Brotli bytes of the board page's assets (`index.html` and the `/_astro/` files it loads) after
 `make dist`, with the flowchart pack as is and with its `SHAPES` emptied (measured 30 December
