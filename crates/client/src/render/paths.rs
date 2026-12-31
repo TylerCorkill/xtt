@@ -13,9 +13,11 @@ use lyon::tessellation::{
     StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use crate::idmap::IdMap;
-use xtt_doc::geom::{corners, drawn_points};
-use xtt_doc::{Arrowhead, Color, Element, ElementId, ElementKind, Point, Routing, StrokeStyle};
+use xtt_doc::geom::{Head, arrow_heads, arrow_line, drawn_points, rotate};
+use xtt_doc::shapes::{self, Geometry, Rect, ShapeDef};
+use xtt_doc::{Color, Element, ElementId, ElementKind, Point, Routing, StrokeStyle};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -67,6 +69,11 @@ thread_local! {
 
 /// Stroke an open/closed polyline with constant width.
 pub fn stroke_polyline(mesh: &mut Mesh, pts: &[Point], closed: bool, width: f32, cap: LineCap, color: [u8; 4], tol: f32) {
+    stroke_capped(mesh, pts, closed, width, (cap, cap), color, tol);
+}
+
+/// [`stroke_polyline`] with a cap for each end.
+fn stroke_capped(mesh: &mut Mesh, pts: &[Point], closed: bool, width: f32, caps: (LineCap, LineCap), color: [u8; 4], tol: f32) {
     if pts.is_empty() || color[3] == 0 {
         return;
     }
@@ -83,7 +90,8 @@ pub fn stroke_polyline(mesh: &mut Mesh, pts: &[Point], closed: bool, width: f32,
     let path = b.build();
     let opts = StrokeOptions::tolerance(tol)
         .with_line_width(width.max(0.01))
-        .with_line_cap(cap)
+        .with_start_cap(caps.0)
+        .with_end_cap(caps.1)
         .with_line_join(LineJoin::Round);
     let mut buf = mesh.buffers();
     STROKER.with_borrow_mut(|t| {
@@ -233,6 +241,72 @@ fn styled_stroke(mesh: &mut Mesh, pts: &[Point], style: StrokeStyle, width: f32,
     }
 }
 
+/// Points to draw a circle of radius `r` within `tol`.
+fn circle_segments(r: f32, tol: f32) -> usize {
+    let step = 2.0 * (1.0 - tol / r).clamp(-1.0, 1.0).acos();
+    ((std::f32::consts::TAU / step).ceil() as usize).clamp(12, 128)
+}
+
+/// The convex polygon `pts` grown by `r`, with round corners: what filling it and stroking
+/// its outline `2r` wide would cover, in one layer, so translucent heads have no dark rim.
+fn grow_convex(pts: &[Point], r: f32, tol: f32) -> Vec<Point> {
+    let n = pts.len();
+    // Twice the signed area: which side of each edge is outside.
+    let area: f32 = (0..n).map(|i| pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y).sum();
+    let normal = |a: Point, b: Point| {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let l = dx.hypot(dy).max(1e-6) * area.signum();
+        dy.atan2(dx) - std::f32::consts::FRAC_PI_2 * l.signum()
+    };
+    let per_turn = circle_segments(r, tol) as f32 / std::f32::consts::TAU;
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (prev, p, next) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let (from, to) = (normal(prev, p), normal(p, next));
+        let sweep = (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        let steps = (sweep.abs() * per_turn).ceil().max(1.0) as usize;
+        for k in 0..=steps {
+            let a = from + sweep * k as f32 / steps as f32;
+            out.push(Point { x: p.x + r * a.cos(), y: p.y + r * a.sin() });
+        }
+    }
+    out
+}
+
+/// One head, solid whatever the arrow's line style.
+fn draw_head(mesh: &mut Mesh, head: &Head, width: f32, color: [u8; 4], tol: f32) {
+    for l in &head.lines {
+        stroke_polyline(mesh, l, false, width, LineCap::Round, color, tol);
+    }
+    if head.filled {
+        fill_polygon(mesh, &grow_convex(&head.outline, width / 2.0, tol), false, color, tol);
+    } else if !head.outline.is_empty() {
+        stroke_polyline(mesh, &head.outline, true, width, LineCap::Round, color, tol);
+    }
+    if let Some((c, r)) = head.circle {
+        stroke_polyline(mesh, &circle(c, r, circle_segments(r, tol)), true, width, LineCap::Round, color, tol);
+    }
+}
+
+/// An arrow's line and heads. `pts` are its saved points, `path` the line they're drawn along.
+fn draw_arrow(mesh: &mut Mesh, el: &Element, pts: &[Point], path: &[Point], width: f32, color: [u8; 4], tol: f32) {
+    let heads = arrow_heads(pts, el.routing == Routing::Elbow, el.arrowheads, width);
+    let split = el.stroke_style != StrokeStyle::Solid;
+    for part in arrow_line(path, &heads, width, split) {
+        let style = if part.solid { StrokeStyle::Solid } else { el.stroke_style };
+        if style == StrokeStyle::Solid {
+            let cap = |end: bool| if end { LineCap::Round } else { LineCap::Butt };
+            stroke_capped(mesh, &part.pts, false, width, (cap(part.caps.0), cap(part.caps.1)), color, tol);
+        } else {
+            styled_stroke(mesh, &part.pts, style, width, color, tol);
+        }
+    }
+    let [start, end] = heads;
+    for head in [end, start].into_iter().flatten() {
+        draw_head(mesh, &head, width, color, tol);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Element-level geometry
 // ---------------------------------------------------------------------------------------------
@@ -254,20 +328,6 @@ pub fn world_points(el: &Element) -> Vec<Point> {
             }
         })
         .collect()
-}
-
-/// Two-sided open arrowhead lines ending at `tip`, pointing along `from → tip`.
-pub fn arrowhead(from: Point, tip: Point, stroke_width: f32, seg_len: f32) -> Option<[Point; 3]> {
-    let d = dist(from, tip);
-    if d < 1e-4 {
-        return None;
-    }
-    let (ux, uy) = ((tip.x - from.x) / d, (tip.y - from.y) / d);
-    let len = (4.0 * stroke_width + 8.0).min(seg_len * 0.6).max(stroke_width * 2.0);
-    let ang = 0.45f32; // ~26°
-    let (s, c) = ang.sin_cos();
-    let rot = |x: f32, y: f32, s: f32| Point { x: tip.x - len * (x * c - y * s), y: tip.y - len * (x * s + y * c) };
-    Some([rot(ux, uy, s), tip, rot(ux, uy, -s)])
 }
 
 /// Perfect-freehand-style outline: simulated pressure from speed, tapered ends, round caps.
@@ -436,9 +496,105 @@ fn cap_arc(c: Point, start: Point, r: f32, segs: usize) -> Vec<Point> {
         .collect()
 }
 
-/// Tessellate a Line / Arrow / Freehand element in world space.
+// ---------------------------------------------------------------------------------------------
+// Library shapes
+// ---------------------------------------------------------------------------------------------
+
+/// The catalogue paths of a library shape, its box grown by `grow` on every side, turned
+/// about the box centre into world space.
+fn world_geometry(def: &ShapeDef, el: &Element, grow: f32, tol: f32) -> Option<Geometry> {
+    let t = &el.transform;
+    let c = el.center();
+    let (w, h) = (t.w.abs() + 2.0 * grow, t.h.abs() + 2.0 * grow);
+    let mut g = def.geometry(Rect { x: c.x - w * 0.5, y: c.y - h * 0.5, w, h }, tol)?;
+    if t.rotation != 0.0 {
+        let paths = g.outline.iter_mut().chain(g.edges.iter_mut().flatten()).chain(&mut g.lines).chain(&mut g.details);
+        for p in paths.flat_map(|path| &mut path.points) {
+            *p = rotate(*p, c, t.rotation);
+        }
+    }
+    Some(g)
+}
+
+/// Fill closed contours that don't overlap, as one path (non-zero).
+fn fill_contours(mesh: &mut Mesh, contours: &[shapes::Path], color: [u8; 4], tol: f32) {
+    if color[3] == 0 || contours.iter().all(|c| c.points.len() < 3) {
+        return;
+    }
+    let mut b = Path::builder();
+    for c in contours.iter().filter(|c| c.points.len() >= 3) {
+        b.begin(point(c.points[0].x, c.points[0].y));
+        for p in &c.points[1..] {
+            b.line_to(point(p.x, p.y));
+        }
+        b.end(true);
+    }
+    let path = b.build();
+    let mut buf = mesh.buffers();
+    FILLER.with_borrow_mut(|t| {
+        let _ = t.tessellate_path(
+            &path,
+            &FillOptions::tolerance(tol).with_fill_rule(FillRule::NonZero),
+            &mut BuffersBuilder::new(&mut buf, |v: FillVertex| PathVertex { pos: v.position().to_array(), color }),
+        );
+    });
+    mesh.restore(buf);
+}
+
+/// Stroke one catalogue path with the element's dash style. Around a closed contour the dashes
+/// or dots are fitted so that a whole number of them goes round.
+fn stroke_contour(mesh: &mut Mesh, path: &shapes::Path, style: StrokeStyle, width: f32, color: [u8; 4], tol: f32) {
+    if !path.closed {
+        styled_stroke(mesh, &path.points, style, width, color, tol);
+        return;
+    }
+    if style == StrokeStyle::Solid {
+        stroke_polyline(mesh, &path.points, true, width, LineCap::Round, color, tol);
+        return;
+    }
+    let mut ring = path.points.clone();
+    ring.extend(path.points.first());
+    let len: f32 = ring.windows(2).map(|w| dist(w[0], w[1])).sum();
+    if len <= 0.0 || !len.is_finite() {
+        return;
+    }
+    if style == StrokeStyle::Dashed {
+        let (d, g) = style::dash_pattern(width);
+        let k = len / ((len / (d + g)).round().max(1.0) * (d + g));
+        for seg in dash_polyline(&ring, d * k, g * k) {
+            stroke_polyline(mesh, &seg, false, width, LineCap::Butt, color, tol);
+        }
+    } else {
+        let n = (len / style::dot_spacing(width)).round().max(1.0);
+        // The last dot would sit on the first.
+        for c in dots_along(&ring, len / n).into_iter().take(n as usize) {
+            stroke_polyline(mesh, &[c], false, width, LineCap::Round, color, tol);
+        }
+    }
+}
+
+/// A library shape: fill the outline, stroke it (or the part the entry strokes), stroke the
+/// extra lines, then fill the details in the stroke colour. A stroke width of 0 strokes nothing.
+fn tessellate_shape(mesh: &mut Mesh, def: &ShapeDef, el: &Element, tol: f32, theme: Theme) {
+    let Some(g) = world_geometry(def, el, 0.0, tol) else { return };
+    let stroke = with_opacity(theme.color(el.stroke_color), el.opacity);
+    fill_contours(mesh, &g.outline, with_opacity(theme.color(el.fill_color), el.opacity), tol);
+    let sw = el.stroke_width;
+    if sw > 0.0 {
+        for path in g.stroked().iter().chain(&g.lines) {
+            stroke_contour(mesh, path, el.stroke_style, sw, stroke, tol);
+        }
+    }
+    fill_contours(mesh, &g.details, stroke, tol);
+}
+
+/// Tessellate a Line / Arrow / Freehand element, or a library shape, in world space.
 pub fn tessellate_element(el: &Element, tol: f32, theme: Theme) -> Mesh {
     let mut mesh = Mesh::default();
+    if let Some(def) = shapes::of(el) {
+        tessellate_shape(&mut mesh, def, el, tol, theme);
+        return mesh;
+    }
     let pts = world_points(el);
     if pts.is_empty() {
         return mesh;
@@ -461,26 +617,10 @@ pub fn tessellate_element(el: &Element, tol: f32, theme: Theme) -> Mesh {
             if closed && fill[3] > 0 {
                 fill_polygon(&mut mesh, &path, false, fill, tol);
             }
-            styled_stroke(&mut mesh, &path, el.stroke_style, sw, stroke, tol);
             if el.kind == ElementKind::Arrow && pts.len() >= 2 {
-                // Heads are aimed from the saved points, never the curve. An elbow head follows
-                // its end segment however short.
-                let elbow = el.routing == Routing::Elbow;
-                let pts = if elbow { corners(&pts) } else { pts };
-                let (start, end) = (el.arrowheads.start != Arrowhead::None, el.arrowheads.end != Arrowhead::None);
-                let rev: Vec<Point> = if start { pts.iter().rev().copied().collect() } else { Vec::new() };
-                for (on, pts) in [(end, &pts[..]), (start, &rev[..])] {
-                    if !on || pts.len() < 2 {
-                        continue;
-                    }
-                    let tip = pts[pts.len() - 1];
-                    // Use the last point that's meaningfully far from the tip for direction.
-                    let near = if elbow { 0.0 } else { sw };
-                    let from = pts.iter().rev().skip(1).find(|p| dist(**p, tip) > near).copied().unwrap_or(pts[0]);
-                    if let Some(h) = arrowhead(from, tip, sw, dist(pts[pts.len() - 2], tip).max(dist(from, tip))) {
-                        stroke_polyline(&mut mesh, &h, false, sw, LineCap::Round, stroke, tol);
-                    }
-                }
+                draw_arrow(&mut mesh, el, &pts, &path, sw, stroke, tol);
+            } else {
+                styled_stroke(&mut mesh, &path, el.stroke_style, sw, stroke, tol);
             }
         }
         _ => {}
@@ -518,6 +658,10 @@ pub fn geometry_key(el: &Element, theme: Theme) -> u64 {
     h.add(u32::from_le_bytes(el.stroke_color.0) as u64);
     h.add(u32::from_le_bytes(el.fill_color.0) as u64);
     h.add(el.stroke_style as u64);
+    h.add(el.shape.len() as u64);
+    for b in el.shape.bytes() {
+        h.add(b as u64);
+    }
     h.add(el.routing as u64);
     h.add((el.arrowheads.start as u64) << 8 | el.arrowheads.end as u64);
     h.add(theme as u64);
@@ -605,6 +749,15 @@ pub struct PathCache {
     /// Elements drawn this frame with a mesh from another zoom bucket, waiting for the budget.
     pub pending: u32,
     cursor: Option<(Mesh, Mesh)>,
+    /// Hover and selection outlines of library shapes, by element and colour.
+    outlines: HashMap<(ElementId, [u8; 4]), Outline>,
+}
+
+struct Outline {
+    key: u64,
+    mesh: Mesh,
+    /// Drawn since [`PathCache::begin_outlines`].
+    used: bool,
 }
 
 impl PathCache {
@@ -719,6 +872,52 @@ impl PathCache {
         &e.mesh
     }
 
+    /// Start an overlay: outlines not drawn before [`Self::end_outlines`] are dropped.
+    pub fn begin_outlines(&mut self) {
+        self.outlines.values_mut().for_each(|o| o.used = false);
+    }
+
+    pub fn end_outlines(&mut self) {
+        self.outlines.retain(|_, o| o.used);
+    }
+
+    /// The outline of the library shape `el` for its box grown by `grow`, `width` wide,
+    /// without the extra lines (unless there is nothing else). Kept while it is drawn, apart
+    /// from the element's own mesh.
+    #[allow(clippy::too_many_arguments)]
+    pub fn outline(
+        &mut self,
+        def: &ShapeDef,
+        el: &Element,
+        grow: f32,
+        width: f32,
+        color: [u8; 4],
+        tol_bucket: i32,
+    ) -> &Mesh {
+        let mut h = Fx(0x0517_1b3d);
+        let t = &el.transform;
+        for v in [t.x, t.y, t.w, t.h, t.rotation, grow, width] {
+            h.f(v);
+        }
+        for b in def.id.bytes() {
+            h.add(b as u64);
+        }
+        h.add(tol_bucket as u64);
+        let o = self.outlines.entry((el.id, color)).or_insert_with(|| Outline { key: !h.0, mesh: Mesh::default(), used: true });
+        o.used = true;
+        if o.key != h.0 {
+            o.key = h.0;
+            o.mesh = Mesh::default();
+            let tol = tol_of_bucket(tol_bucket);
+            if let Some(g) = world_geometry(def, el, grow, tol) {
+                for path in if g.outline.is_empty() { &g.lines } else { &g.outline } {
+                    stroke_polyline(&mut o.mesh, &path.points, path.closed, width, LineCap::Round, color, tol);
+                }
+            }
+        }
+        &o.mesh
+    }
+
     /// Remote-cursor arrow in CSS px with its tip at the origin: (white outline, fill). The fill
     /// is tessellated white; callers recolor it.
     pub fn cursor_mesh(&mut self, shape: &[(f32, f32)]) -> &(Mesh, Mesh) {
@@ -765,6 +964,8 @@ pub fn extend_transformed(out: &mut Mesh, src: &Mesh, origin: Point, scale: f32,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xtt_doc::Arrowhead;
+    use xtt_doc::geom::open_arrowhead;
     use xtt_doc::Transform;
 
     fn line(kind: ElementKind, pts: &[(f32, f32)]) -> Element {
@@ -835,6 +1036,111 @@ mod tests {
         let k = geometry_key(&e, Theme::Light);
         e.arrowheads = Arrowheads::BOTH;
         assert_ne!(geometry_key(&e, Theme::Light), k);
+    }
+
+    /// The arrows in `fixtures/open-heads.bin`: no head and the open arrow at either or both
+    /// ends, on a bent and a short arrow, at widths 1, 2 and 4.
+    fn open_head_cases() -> Vec<Element> {
+        use xtt_doc::Arrowheads;
+        let mut out = Vec::new();
+        for width in [1.0, 2.0, 4.0] {
+            for pts in [&[(0.0, 0.0), (100.0, 0.0), (100.0, 60.0)][..], &[(0.0, 0.0), (6.0, 3.0)]] {
+                for heads in [Arrowheads::NONE, Arrowheads::START, Arrowheads::END, Arrowheads::BOTH] {
+                    let mut e = line(ElementKind::Arrow, pts);
+                    e.stroke_width = width;
+                    e.arrowheads = heads;
+                    out.push(e);
+                }
+            }
+        }
+        out
+    }
+
+    /// Recorded before the ten new heads were drawn: these arrows look the same as before.
+    #[test]
+    fn the_open_arrow_and_no_head_are_unchanged() {
+        let mut bytes = &include_bytes!("fixtures/open-heads.bin")[..];
+        let mut word = || {
+            let (w, rest) = bytes.split_first_chunk::<4>().expect("fixture ends early");
+            bytes = rest;
+            *w
+        };
+        for e in open_head_cases() {
+            let m = tessellate_element(&e, 0.1, Theme::Light);
+            assert_eq!(u32::from_le_bytes(word()) as usize, m.verts.len());
+            for v in &m.verts {
+                for c in v.pos {
+                    assert!((f32::from_le_bytes(word()) - c).abs() < 1e-3, "{:?} {}", e.arrowheads, e.stroke_width);
+                }
+            }
+            assert_eq!(u32::from_le_bytes(word()) as usize, m.indices.len());
+            for &i in &m.indices {
+                assert_eq!(u32::from_le_bytes(word()), i);
+            }
+        }
+        assert!(bytes.is_empty());
+    }
+
+    fn covered(m: &Mesh, p: Point) -> usize {
+        let cross = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (p.y - a[1]) - (b[1] - a[1]) * (p.x - a[0]);
+        m.indices
+            .chunks(3)
+            .filter(|t| {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.verts[i as usize].pos);
+                let d = [cross(a, b), cross(b, c), cross(c, a)];
+                d.iter().all(|&v| v > 1e-4) || d.iter().all(|&v| v < -1e-4)
+            })
+            .count()
+    }
+
+    /// A 100 long arrow from (10, 20) to (110, 20) with `head` at its end.
+    fn headed(head: Arrowhead, style: StrokeStyle) -> Mesh {
+        let mut e = line(ElementKind::Arrow, &[(0.0, 0.0), (100.0, 0.0)]);
+        e.arrowheads = xtt_doc::Arrowheads { start: Arrowhead::None, end: head };
+        e.stroke_style = style;
+        tessellate_element(&e, 0.02, Theme::Light)
+    }
+
+    #[test]
+    fn filled_heads_are_solid_in_one_layer_and_open_ones_are_empty() {
+        let at = |x: f32, y: f32| Point { x: 110.0 + x, y: 20.0 + y };
+        let filled = headed(Arrowhead::FilledTriangle, StrokeStyle::Solid);
+        // Inside, beside the line and on the outline: once each, nothing stacked.
+        for p in [at(-10.0, 2.3), at(-10.0, -2.3), at(-14.6, 4.3), at(-7.0, 4.3)] {
+            assert_eq!(covered(&filled, p), 1, "{p:?}");
+        }
+        let open = headed(Arrowhead::OpenTriangle, StrokeStyle::Solid);
+        assert_eq!(covered(&open, at(-10.0, 0.1)), 0, "no line and no fill inside");
+        assert!(covered(&open, at(-15.0, 4.3)) > 0, "its outline");
+        let circle = headed(Arrowhead::ZeroOrOne, StrokeStyle::Solid);
+        assert_eq!(covered(&circle, at(-19.0, 0.1)), 0, "the line is gapped");
+        assert!(covered(&circle, at(-30.0, 0.1)) > 0 && covered(&circle, at(-4.0, 0.1)) > 0);
+    }
+
+    #[test]
+    fn the_line_under_a_new_head_is_solid_on_dashed_and_dotted_arrows() {
+        for style in [StrokeStyle::Dashed, StrokeStyle::Dotted] {
+            let m = headed(Arrowhead::OneOrMany, style);
+            for x in 0..20 {
+                assert!(covered(&m, Point { x: 90.2 + x as f32 * 0.9, y: 20.1 }) > 0, "{style:?} {x}");
+            }
+            // The rest of the line still has its gaps.
+            assert!((0..60).any(|x| covered(&m, Point { x: 14.0 + x as f32, y: 20.1 }) == 0), "{style:?}");
+        }
+    }
+
+    #[test]
+    fn every_head_draws_and_widths_0_and_1000_are_finite() {
+        for head in Arrowhead::ALL {
+            for width in [0.0, 1.0, 1000.0] {
+                let mut e = line(ElementKind::Arrow, &[(0.0, 0.0), (100.0, 0.0)]);
+                e.arrowheads = xtt_doc::Arrowheads { start: head, end: head };
+                e.stroke_width = width;
+                let m = tessellate_element(&e, 0.5, Theme::Light);
+                assert!(!m.is_empty(), "{head:?} {width}");
+                assert!(m.verts.iter().all(|v| v.pos.iter().all(|c| c.is_finite())), "{head:?} {width}");
+            }
+        }
     }
 
     #[test]
@@ -1099,7 +1405,7 @@ mod tests {
         styled_stroke(&mut want, &drawn_points(&e, &pts, 0.02), e.stroke_style, 4.0, color, 0.02);
         // The last head points down and the first points up: along the end segments.
         for (from, tip) in [(pts[2], pts[3]), (pts[1], pts[0])] {
-            let h = arrowhead(from, tip, 4.0, 1.0).unwrap();
+            let h = open_arrowhead(from, tip, 4.0, 1.0).unwrap();
             assert!((h[0].x + h[2].x - 2.0 * tip.x).abs() < 1e-3, "{h:?}");
             stroke_polyline(&mut want, &h, false, 4.0, LineCap::Round, color, 0.02);
         }
@@ -1115,7 +1421,7 @@ mod tests {
         let mut want = Mesh::default();
         stroke_polyline(&mut want, &pts, false, 2.0, LineCap::Round, color, 0.1);
         for (from, tip) in [(pts[2], pts[3]), (pts[1], pts[0])] {
-            stroke_polyline(&mut want, &arrowhead(from, tip, 2.0, 100.0).unwrap(), false, 2.0, LineCap::Round, color, 0.1);
+            stroke_polyline(&mut want, &open_arrowhead(from, tip, 2.0, 100.0).unwrap(), false, 2.0, LineCap::Round, color, 0.1);
         }
         let m = tessellate_element(&e, 0.1, Theme::Light);
         assert_eq!((m.verts, m.indices), (want.verts, want.indices));

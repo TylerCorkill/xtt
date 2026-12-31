@@ -67,7 +67,7 @@ fn drawn_anchors(
 ) -> Anchors {
     let at = |id: Option<ElementId>, i: usize| {
         let s = store.doc.get_live(id?)?;
-        snapped[i].or_else(|| pins::anchor_at(s.kind, &s.transform, ends[i], zoom))
+        snapped[i].or_else(|| pins::anchor_at(s, &s.transform, ends[i], zoom))
     };
     Anchors { start: at(bindings.start, 0), end: at(bindings.end, 1) }
 }
@@ -115,6 +115,15 @@ impl Tools {
         xtt_doc::zindex::between(store.doc.top_z(), None)
     }
 
+    /// The box of a `kind` placed by a click at `c`.
+    pub(crate) fn default_box(&self, kind: ElementKind, c: Point) -> Transform {
+        let (w, h) = match kind {
+            ElementKind::Sticky => (STICKY_SIZE, STICKY_SIZE),
+            _ => (DEFAULT_SHAPE_SIZE, DEFAULT_SHAPE_SIZE),
+        };
+        Transform { x: c.x - w / 2.0, y: c.y - h / 2.0, w, h, rotation: 0.0 }
+    }
+
     fn base_fields(&self, store: &Store, kind: ElementKind) -> Vec<Field> {
         let mut f = self.style.fields(kind);
         f.push(Field::Z(Self::new_z(store)));
@@ -122,7 +131,7 @@ impl Tools {
     }
 
     /// Initial fields for a box-like element of `kind` placed at `t`.
-    fn shape_fields(&self, store: &Store, kind: ElementKind, t: Transform) -> Vec<Field> {
+    pub(crate) fn shape_fields(&self, store: &Store, kind: ElementKind, t: Transform) -> Vec<Field> {
         let mut fields = self.base_fields(store, kind);
         if kind == ElementKind::Sticky {
             let fill = if is_sticky_color(self.style.fill_color) { self.style.fill_color } else { STICKY_FILL };
@@ -151,8 +160,8 @@ impl Tools {
             from = under.into_iter().map(|id| (id, false)).collect();
             let hint = self.attach_at(ctx.store, start, zoom, p.is_touch, |_| true);
             if let Some((shape, i)) = hint.and_then(|h| ctx.store.doc.get_live(h.id).zip(h.snap)) {
-                pin = Some(pins::DOT_ANCHORS[i]);
-                start = pins::point(&shape.transform, pins::DOT_ANCHORS[i]);
+                pin = pins::dot_anchors(shape).get(i).copied();
+                start = pin.map_or(start, |a| pins::point(&shape.transform, a));
             }
         }
         let mut abs = vec![start];
@@ -229,7 +238,10 @@ impl Tools {
                         let hint = el.bindings.end.and_then(|b| {
                             self.attach_at(ctx.store, end, zoom, p.is_touch, |id| id == b)
                         });
-                        let dot = hint.and_then(|h| h.snap).map(|i| pins::DOT_ANCHORS[i]);
+                        let dot = hint.and_then(|h| {
+                            let shape = ctx.store.doc.get_live(h.id)?;
+                            pins::dot_anchors(shape).get(h.snap?).copied()
+                        });
                         if let Some((shape, anchor)) = el.bindings.end.and_then(|b| ctx.store.doc.get_live(b)).zip(dot) {
                             abs[1] = pins::point(&shape.transform, anchor);
                             (t, rel) = path_from_abs(&abs, 0.0);
@@ -258,15 +270,13 @@ impl Tools {
                 let id = match id {
                     // Click without drag → default-size element centred on the click (DESIGN.md §3).
                     Some(id) if !ctx.store.doc.get(id).is_some_and(|e| !small(e)) => {
-                        let s = if kind == ElementKind::Sticky { STICKY_SIZE } else { DEFAULT_SHAPE_SIZE };
-                        let t = Transform { x: start.x - s / 2.0, y: start.y - s / 2.0, w: s, h: s, rotation: 0.0 };
+                        let t = self.default_box(kind, start);
                         self.editor.set(ctx.store, id, Field::Transform(t));
                         id
                     }
                     Some(id) => id,
                     None => {
-                        let s = if kind == ElementKind::Sticky { STICKY_SIZE } else { DEFAULT_SHAPE_SIZE };
-                        let t = Transform { x: start.x - s / 2.0, y: start.y - s / 2.0, w: s, h: s, rotation: 0.0 };
+                        let t = self.default_box(kind, start);
                         let nid = ElementId::new();
                         let fields = self.shape_fields(ctx.store, kind, t);
                         self.editor.begin();
@@ -315,7 +325,8 @@ impl Tools {
 
     pub(crate) fn text_tool_down(&mut self, p: PointerInfo, ctx: &mut Ctx) {
         let tol = HIT_TOLERANCE_PX / ctx.camera.zoom;
-        // Clicking text, a sticky or a shape (inside it, filled or not) edits its text/label.
+        // Clicking text, a sticky, an arrow or a shape (inside it, filled or not) edits its
+        // text/label.
         if let Some(id) = self.hit(ctx.store, p.world, tol).or_else(|| ctx.store.shape_at(p.world))
             && Self::is_editable_text(ctx.store, id)
         {
@@ -335,7 +346,7 @@ impl Tools {
         let mut out = already.to_vec();
         let mut seen: std::collections::HashSet<ElementId> = already.iter().copied().collect();
         for e in store.query(r) {
-            if !e.locked && !seen.contains(&e.id) && segment_hits(e, a, b, tol) {
+            if !e.locked && !seen.contains(&e.id) && crate::store::hit_segment(e, a, b, tol) {
                 seen.insert(e.id);
                 out.push(e.id);
             }
@@ -380,15 +391,6 @@ pub fn shape_rect(start: Point, cur: Point, square: bool, from_center: bool) -> 
     let (a, b) = if from_center { (sub(start, d), add(start, d)) } else { (start, add(start, d)) };
     let r = rect_from_points(a, b);
     Transform { x: r.x, y: r.y, w: r.w, h: r.h, rotation: 0.0 }
-}
-
-/// Does the segment a→b pass within `tol` of the element (precise store hit test)?
-fn segment_hits(e: &Element, a: Point, b: Point, tol: f32) -> bool {
-    let steps = ((dist(a, b) / tol.max(0.5)).ceil() as usize).clamp(1, 256);
-    (0..=steps).any(|i| {
-        let f = i as f32 / steps as f32;
-        crate::store::hit_element(e, pt(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f), tol)
-    })
 }
 
 /// Is `c` one of the sticky colours (DESIGN.md §9.4), current or from before the OKLCH palette?

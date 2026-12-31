@@ -12,6 +12,7 @@
 pub mod geom;
 pub mod oklab;
 pub mod ops;
+pub mod shapes;
 mod stamps;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -127,6 +128,38 @@ pub enum Arrowhead {
     None,
     /// Open two-line head.
     Arrow,
+    FilledTriangle,
+    OpenTriangle,
+    FilledDiamond,
+    OpenDiamond,
+    Circle,
+    Bar,
+    /// Crow's foot "exactly one": two bars.
+    ExactlyOne,
+    /// Crow's foot "zero or one": a bar and a circle.
+    ZeroOrOne,
+    /// Crow's foot "one or many": the foot and a bar.
+    OneOrMany,
+    /// Crow's foot "zero or many": the foot and a circle.
+    ZeroOrMany,
+}
+
+impl Arrowhead {
+    /// Every head, in variant order.
+    pub const ALL: [Arrowhead; 12] = [
+        Arrowhead::None,
+        Arrowhead::Arrow,
+        Arrowhead::FilledTriangle,
+        Arrowhead::OpenTriangle,
+        Arrowhead::FilledDiamond,
+        Arrowhead::OpenDiamond,
+        Arrowhead::Circle,
+        Arrowhead::Bar,
+        Arrowhead::ExactlyOne,
+        Arrowhead::ZeroOrOne,
+        Arrowhead::OneOrMany,
+        Arrowhead::ZeroOrMany,
+    ];
 }
 
 /// Arrowheads at each end of an arrow. The default, an end head only, is how arrows looked
@@ -776,6 +809,28 @@ mod tests {
         assert_eq!(new.arrowheads, Arrowheads::END);
         assert_eq!((new.routing, new.anchors), (Routing::Straight, Anchors::default()));
         assert!(new.waypoints.is_empty() && new.shape.is_empty());
+    }
+
+    /// Heads are saved by variant index, in snapshots, op logs and on the wire: the old
+    /// bytes must not move and each new head's byte is permanent.
+    #[test]
+    fn arrowhead_encoding_is_stable() {
+        use Arrowhead::*;
+        let order = [
+            None, Arrow, FilledTriangle, OpenTriangle, FilledDiamond, OpenDiamond, Circle, Bar, ExactlyOne,
+            ZeroOrOne, OneOrMany, ZeroOrMany,
+        ];
+        assert_eq!(Arrowhead::ALL, order);
+        for (i, head) in order.into_iter().enumerate() {
+            assert_eq!(postcard::to_allocvec(&head).unwrap(), vec![i as u8], "{head:?}");
+            let heads = Arrowheads { start: head, end: head };
+            let bytes = postcard::to_allocvec(&Field::Arrowheads(heads)).unwrap();
+            assert_eq!(bytes, vec![13, i as u8, i as u8], "{head:?}");
+            assert_eq!(postcard::from_bytes::<Field>(&bytes).unwrap(), Field::Arrowheads(heads));
+            let json = serde_json::to_value(head).unwrap();
+            assert_eq!(json, serde_json::json!(format!("{head:?}")));
+        }
+        assert!(postcard::from_bytes::<Arrowhead>(&[12]).is_err());
     }
 
     #[test]

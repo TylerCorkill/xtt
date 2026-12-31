@@ -11,6 +11,10 @@ API), and the browser client (`xtt-client` wasm + `web/` shell): tools, editing,
 styles, undo/redo, presence, reconnect and offline queue, rendering (WebGPU and
 WebGL2), export PNG, shortcuts, a11y basics.
 
+The render benchmark (`cargo test -p xtt-client --release render::bench -- --ignored
+--nocapture`, needs a GPU) draws 5,000 elements, built-in and library, at 2560x1600 and fails
+above 16.7 ms a frame.
+
 Out of scope for v1: horizontal scaling and sharding, auth and permissions,
 mobile touch gestures beyond basic pointer events, load beyond a single host.
 
@@ -50,7 +54,7 @@ and talk to it only through WS (`/ws/{board}`, postcard binary frames) and HTTP
 | Chromium, WebGPU disabled, so WebGL2 fallback | Playwright project `webgl2` (`--disable-webgpu`, init script removes `navigator.gpu`) | yes |
 | Firefox (WebGL2 path; WebGPU behind flag) | manual, plus optional Playwright `firefox` project | manual |
 | Safari 18+ (WebGPU) | manual on macOS | manual |
-| Window sizes | 1440x900, 1024x768, 375x667 (tiny) | e2e default 1280x800; tiny is manual |
+| Window sizes | 1440x900, 1024x768, 375x667 (tiny) | e2e default 1280x800; `shapes.spec.ts` and `arrowheads.spec.ts` also run at phone widths |
 | DPR | 1 and 2 | manual (retina) |
 
 ## 5. Acceptance criteria per feature
@@ -167,5 +171,9 @@ E2E specs live in `tests/e2e/specs/`. Each runs under the `webgpu` and `webgl2` 
 | paths.spec.ts | Hand-placed paths, each asserting the backend: a dragged segment unchanged (export and pixels in two browsers) when a shape is dropped on it, which does re-route an automatic arrow, also after a reload; one undo restores the automatic path; two people dragging one after the other (the first one's undo leaves the second's path) and at once (one whole path wins); a touch drag from 15 px off a segment |
 | keyboard.spec.ts | choose, move and reset a segment with the keyboard alone (`#sr-status`, exported points, focus leaving the canvas); attach an end to a shape, pin it and reload, by keys; Tab moves focus as usual otherwise; the help dialog rows |
 | connectors.spec.ts | Two people: an elbow arrow between two shapes, routed around a third, a dragged segment with a fourth shape dropped on it, the head pinned a quarter down the third, each reloading in turn (export and each own copy match, `seq` unchanged), then the third shape moved |
+| shapes.spec.ts | The shapes panel by mouse, keyboard, pen and touch (375 and 320 px, a wide touch screen): search, Recent, drag, the phone sheet. Finish lines: twelve shapes labelled, joined, changed, compared on two screens, in the PNG and thumbnail; all 24 found by name; the four ways of placing make the same element |
+| labels.spec.ts | An arrow label by mouse and keyboard; a composition's label and heads after its shapes move, for two people, in the app, PNG, thumbnail and /boards card |
+| arrowheads.spec.ts | A head per end by mouse, keyboard and touch; mixed selection; phone layout |
+| flowchart.spec.ts | A labelled flowchart built from the panel by mouse, touch and keyboard: moved, reloaded, exported, thumbnailed |
 | reset.spec.ts | Reset path from the style panel and the context menu |
 | perf.spec.ts | Boards seeded by `xtt-seed`; each probe prints rAF frame p50/p95 plus `build_ms` and re-tessellation / re-shape counts from `window.__xtt_render_stats` (`localStorage['xtt:stats']`). Probes: 5k pan (soft p95 budget 20 ms WebGPU, 34 ms WebGL2), ~3k-point freehand stroke on 5k, dragging a 1k selection, dragging a shape with 200 attached arrows (soft budgets, also for the release), dragging 500 joined pairs (numbers only), marquee over 5k, zoom on 5k text elements |

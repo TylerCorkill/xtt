@@ -1,8 +1,48 @@
 //! Pure geometry helpers used by the tools (no web-sys).
 
+use super::{outline, pins};
 use xtt_doc::geom::round_rect_radius;
-use xtt_doc::{Element, ElementKind, Point, Transform};
+use xtt_doc::shapes::{self, ShapeDef, Side};
+use xtt_doc::{Element, ElementId, ElementKind, Point, Transform};
 use xtt_protocol::Rect;
+
+/// What an outline depends on besides the box it is in: the kind, and for a library shape
+/// with a known id its catalogue entry (`None` behaves as a rectangle).
+#[derive(Clone, Copy, Debug)]
+pub struct Form {
+    pub kind: ElementKind,
+    pub def: Option<&'static ShapeDef>,
+}
+
+impl Form {
+    /// A filled element of this form in the box `t`, for asking about its outline.
+    pub(crate) fn probe(self, t: Transform) -> Element {
+        let mut e = Element::new(ElementId(Default::default()), self.kind);
+        e.transform = t;
+        if let Some(def) = self.def {
+            e.shape = def.id.to_string();
+        }
+        e
+    }
+}
+
+impl From<ElementKind> for Form {
+    fn from(kind: ElementKind) -> Self {
+        Form { kind, def: None }
+    }
+}
+
+impl From<&Element> for Form {
+    fn from(e: &Element) -> Self {
+        Form { kind: e.kind, def: shapes::of(e) }
+    }
+}
+
+impl PartialEq for Form {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.def.map(|d| d.id) == other.def.map(|d| d.id)
+    }
+}
 
 pub fn pt(x: f32, y: f32) -> Point {
     Point { x, y }
@@ -138,6 +178,9 @@ pub fn hit_element(e: &Element, p: Point, tol: f32) -> bool {
     let c = center(t);
     // Into the element's unrotated frame.
     let q = rotate_about(p, c, -t.rotation);
+    if let Some(solid) = shapes::of(e).and_then(|def| outline::Solid::new(def, t)) {
+        return solid.contains(q, tol);
+    }
     match e.kind {
         ElementKind::Line | ElementKind::Arrow | ElementKind::Freehand => {
             let tol = tol + e.stroke_width / 2.0;
@@ -172,6 +215,41 @@ pub fn hit_element(e: &Element, p: Point, tol: f32) -> bool {
         }
         _ => rect_contains_point(Rect { x: t.x, y: t.y, w: t.w, h: t.h }, q, tol),
     }
+}
+
+/// Where a shape's attachment points are on the board, turned with it, each with the side it
+/// faces there: for built-in shapes and sticky notes the middle of each side, for a library
+/// shape the catalogue's. None for other elements.
+pub fn attachment_points(e: &Element) -> Vec<(Point, Side)> {
+    if !pins::pinnable(e.kind) {
+        return Vec::new();
+    }
+    pins::dot_anchors(e)
+        .into_iter()
+        .map(|a| {
+            let way = pins::direction(e, &e.transform, a);
+            let side = match (way.x, way.y) {
+                (x, _) if x > 0.0 => Side::Right,
+                (x, _) if x < 0.0 => Side::Left,
+                (_, y) if y > 0.0 => Side::Bottom,
+                _ => Side::Top,
+            };
+            (pins::point(&e.transform, a), side)
+        })
+        .collect()
+}
+
+/// The point of a shape's outline nearest `p`, on the board, rotation counted. For a library
+/// shape that includes extra lines holding an attachment point; where arrows attach only at
+/// its points, it is the nearest of those.
+pub fn nearest_outline_point(e: &Element, p: Point) -> Point {
+    if shapes::of(e).is_some_and(|d| d.pins_only) {
+        let points = attachment_points(e).into_iter().map(|a| a.0);
+        if let Some(nearest) = points.min_by(|a, b| dist(*a, p).total_cmp(&dist(*b, p))) {
+            return nearest;
+        }
+    }
+    super::bends::closest((Form::from(e), e.transform), p)
 }
 
 /// Ramer–Douglas–Peucker polyline simplification.
@@ -236,11 +314,13 @@ fn ray_to_round_rect(u: Point, a: f32, b: f32, r: f32) -> f32 {
 /// Point on the outline of a (possibly rotated) shape in direction of `toward`
 /// from the shape's center, pushed out by `gap`. Used to attach arrow endpoints.
 pub fn boundary_point(e: &Element, toward: Point, gap: f32) -> Point {
-    outline_point(e.kind, &e.transform, toward, gap)
+    outline_point(e, &e.transform, toward, gap)
 }
 
-/// [`boundary_point`] from a kind and transform alone.
-pub fn outline_point(kind: ElementKind, t: &Transform, toward: Point, gap: f32) -> Point {
+/// [`boundary_point`] from a form and transform alone. A library outline can cross the line
+/// from the centre more than once: it is the farthest crossing.
+pub fn outline_point(form: impl Into<Form>, t: &Transform, toward: Point, gap: f32) -> Point {
+    let Form { kind, def } = form.into();
     let c = center(t);
     let dir_world = sub(toward, c);
     if dir_world.x == 0.0 && dir_world.y == 0.0 {
@@ -251,8 +331,10 @@ pub fn outline_point(kind: ElementKind, t: &Transform, toward: Point, gap: f32) 
     let u = pt(d.x / len, d.y / len);
     let a = (t.w / 2.0).max(0.01);
     let b = (t.h / 2.0).max(0.01);
-    // Distance r along u from center to boundary.
-    let r = match kind {
+    // Distance r along u from center to boundary. A library shape the ray misses stops it
+    // at the box.
+    let found = def.and_then(|def| outline::reach(def, t, u));
+    let r = found.unwrap_or_else(|| match kind {
         ElementKind::Ellipse => 1.0 / ((u.x / a).powi(2) + (u.y / b).powi(2)).sqrt(),
         ElementKind::Diamond => 1.0 / (u.x.abs() / a + u.y.abs() / b),
         ElementKind::RoundedRectangle => ray_to_round_rect(u, a, b, round_rect_radius(t.w, t.h)),
@@ -261,7 +343,7 @@ pub fn outline_point(kind: ElementKind, t: &Transform, toward: Point, gap: f32) 
             let ry = if u.y.abs() > 1e-6 { b / u.y.abs() } else { f32::INFINITY };
             rx.min(ry)
         }
-    };
+    });
     let r = r + gap;
     add(c, rotate(pt(u.x * r, u.y * r), t.rotation))
 }

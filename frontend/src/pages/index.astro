@@ -3,6 +3,16 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import AccountChip from '../components/AccountChip.astro';
 import DialogHead from '../components/DialogHead.astro';
 import Icon from '../components/Icon.astro';
+
+// The arrowhead pickers: each end's `data-style` suffix, its name and the head it starts with.
+const headEnds = [['start', 'Start', 'none'], ['end', 'End', 'arrow']] as const;
+// The choices, in the order of `ui/format.rs`.
+const heads = [
+  ['none', 'No head'], ['arrow', 'Arrow'], ['filled-triangle', 'Filled triangle'], ['open-triangle', 'Open triangle'],
+  ['filled-diamond', 'Filled diamond'], ['open-diamond', 'Open diamond'], ['circle', 'Circle'], ['bar', 'Bar'],
+  ['exactly-one', 'Exactly one'], ['zero-or-one', 'Zero or one'], ['one-or-many', 'One or many'],
+  ['zero-or-many', 'Zero or many'],
+];
 ---
 <BaseLayout title="xtt — whiteboard" noindex={false} viewport="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" body={{ 'data-boot': 'loading', 'data-tool': 'select' }}>
 <Fragment slot="head">
@@ -173,11 +183,19 @@ import Icon from '../components/Icon.astro';
       <div class="style-group" data-group="arrowheads" role="group" aria-labelledby="lbl-arrowheads">
         <h3 class="style-label" id="lbl-arrowheads">Arrowheads</h3>
         <div class="segmented">
-          <button type="button" class="seg" data-style="arrowheads" data-value="none" aria-pressed="false" aria-label="No arrowheads" title="None"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/></svg></button>
-          <button type="button" class="seg" data-style="arrowheads" data-value="start" aria-pressed="false" aria-label="Start arrowhead" title="Start"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="M9 7l-5 5 5 5"/></svg></button>
-          <button type="button" class="seg" data-style="arrowheads" data-value="end" aria-pressed="true" aria-label="End arrowhead" title="End"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="M15 7l5 5-5 5"/></svg></button>
-          <button type="button" class="seg" data-style="arrowheads" data-value="both" aria-pressed="false" aria-label="Both arrowheads" title="Both"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="M9 7l-5 5 5 5"/><path d="M15 7l5 5-5 5"/></svg></button>
+          {headEnds.map(([end, label, initial]) => (
+            <button type="button" class="seg seg--head" data-head-end={end} data-value={initial} popovertarget={`head-menu-${end}`} aria-haspopup="true" aria-expanded="false" aria-label={`${label} head`} title={`${label} head`}>
+              <span aria-hidden="true">{label}</span><Icon name={`head-${initial}`} class={`head-icon head-icon--${end}`} />
+            </button>
+          ))}
         </div>
+        {headEnds.map(([end, label, initial]) => (
+          <div class="head-menu island" id={`head-menu-${end}`} popover="auto" role="group" aria-label={`${label} head`}>
+            {heads.map(([value, name]) => (
+              <button type="button" class="seg" data-style={`head-${end}`} data-value={value} aria-pressed={value === initial ? 'true' : 'false'} aria-label={name} title={name}><Icon name={`head-${value}`} class={`head-icon head-icon--${end}`} /></button>
+            ))}
+          </div>
+        ))}
       </div>
 
       <div class="style-group" data-group="path" role="group" aria-label="Path" hidden>
@@ -249,6 +267,42 @@ import Icon from '../components/Icon.astro';
     </div>
   </div>
 
+  {/* Library shapes: the button, and the panel it (or /) opens. Rust fills #shapes-packs from
+       the catalogue; scripts/shapes-panel.ts does the rest. */}
+  <button type="button" id="btn-insert" class="island" aria-haspopup="dialog" aria-expanded="false" aria-controls="shapes-panel" aria-keyshortcuts="/" disabled>
+    <Icon name="shapes" /><span>Insert shape</span><kbd aria-hidden="true">/</kbd>
+  </button>
+  <section id="shapes-panel" class="island" role="dialog" aria-label="Insert a shape" tabindex="-1" hidden>
+    <div class="shapes-title">
+      <h2>Insert a shape</h2>
+      <button type="button" id="shapes-close" class="icon-btn" aria-label="Close"><Icon name="close" /></button>
+    </div>
+    <div class="shapes-search">
+      <Icon name="search" />
+      <input id="shapes-search" type="text" role="combobox" aria-label="Search shapes" placeholder="Search shapes" aria-controls="shapes-results" aria-expanded="false" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go">
+      <button type="button" id="shapes-clear" class="icon-btn" aria-label="Clear search" hidden><Icon name="close" /></button>
+    </div>
+    <div id="shapes-scroll">
+      <div id="shapes-browse">
+        <div id="shapes-recent" hidden>
+          <h3 id="shapes-recent-title">Recent</h3>
+          <div id="shapes-recent-grid" class="shapes-grid" role="grid" aria-labelledby="shapes-recent-title"></div>
+        </div>
+        <div id="shapes-packs"></div>
+      </div>
+      <div id="shapes-found" hidden>
+        <p id="shapes-count" aria-hidden="true"></p>
+        <div id="shapes-results" role="listbox" aria-label="Search results"></div>
+      </div>
+      <div id="shapes-none" hidden>
+        <p class="shapes-none-title">No shapes found</p>
+        <p class="muted">Try another name, such as “database” or “decision”.</p>
+        <button type="button" id="shapes-none-clear" class="btn">Clear search</button>
+      </div>
+    </div>
+    <p id="shapes-hint"></p>
+  </section>
+
   {/* Notices */}
   <div id="notice-fallback" class="notice island" role="status" hidden>
     <Icon name="warning" />
@@ -300,6 +354,7 @@ import Icon from '../components/Icon.astro';
         <dt>Pen</dt><dd><kbd>P</kbd> <kbd>7</kbd></dd>
         <dt>Text</dt><dd><kbd>T</kbd> <kbd>8</kbd></dd>
         <dt>Sticky note</dt><dd><kbd>S</kbd> <kbd>9</kbd></dd>
+        <dt>Insert a shape</dt><dd><kbd>/</kbd></dd>
         <dt>Eraser</dt><dd><kbd>E</kbd> <kbd>0</kbd></dd>
         <dt>Keep tool active</dt><dd><kbd>Q</kbd></dd>
       </dl>
@@ -340,6 +395,13 @@ import Icon from '../components/Icon.astro';
         <dt>Toggle grid</dt><dd><kbd>G</kbd></dd>
         <dt>Export PNG</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Shift</kbd> <kbd>E</kbd></dd>
         <dt>This help</dt><dd><kbd>?</kbd></dd>
+      </dl>
+      <h3>Shapes panel</h3>
+      <dl class="keys">
+        <dt>Move between shapes and packs</dt><dd><kbd>←↑→↓</kbd></dd>
+        <dt>First / last shape in a row</dt><dd><kbd>Home</kbd> <kbd>End</kbd></dd>
+        <dt>Place shape / open or close pack</dt><dd><kbd>Enter</kbd> <kbd>Space</kbd></dd>
+        <dt>Clear search / close</dt><dd><kbd>Esc</kbd></dd>
       </dl>
       <h3>While drawing</h3>
       <dl class="keys">

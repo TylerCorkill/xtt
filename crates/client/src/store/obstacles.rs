@@ -257,7 +257,7 @@ mod tests {
 
     fn end_of(s: &Store, id: ElementId) -> End {
         let e = s.doc.get(id).unwrap();
-        End::Shape { kind: e.kind, transform: e.transform, pin: None }
+        End::Shape { form: e.into(), transform: e.transform, pin: None }
     }
 
     /// The path query for an arrow whose ends are inside nothing.

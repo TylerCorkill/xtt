@@ -1,9 +1,11 @@
 //! Element geometry shared by client (hit-testing, culling, tools) and server (export).
 
-use crate::{Element, ElementKind, Point, Routing};
+use crate::shapes::{self, Label, Rect, ShapeDef};
+use crate::{Arrowhead, Arrowheads, Element, ElementKind, Point, Routing};
 use std::borrow::Cow;
 
 /// Extra padding around arrows for the arrowhead (world units, plus a stroke-width multiple).
+/// This is the open arrow's; [`head_pad`] depends on the head.
 pub fn arrowhead_pad(stroke_width: f32) -> f32 {
     8.0 + stroke_width * 3.0
 }
@@ -177,6 +179,320 @@ pub fn drawn_points<'a>(el: &Element, pts: &'a [Point], tol: f32) -> Cow<'a, [Po
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Arrowheads
+// ---------------------------------------------------------------------------------------------
+//
+// Every head's geometry, for the board and thumbnails. The ten UML and database heads are
+// tabled at stroke width 2, with the tip at (0, 0) and the arrow pointing along +x; every size
+// and distance scales by [`head_scale`]. See DESIGN.md "Arrowheads".
+
+/// A head as drawn at width 2, in the tip's frame.
+struct Table {
+    lines: &'static [&'static [(f32, f32)]],
+    /// Closed outline (triangles and diamonds).
+    outline: &'static [(f32, f32)],
+    /// Centre's x and radius of a circle on the axis.
+    circle: Option<(f32, f32)>,
+    filled: bool,
+    /// Full length back from the tip.
+    length: f32,
+    /// How far from the tip the arrow's line stops.
+    stop: f32,
+    /// Stretch of the line, as distances from the tip, left out where a circle sits.
+    gap: Option<(f32, f32)>,
+    /// Half the height across the line.
+    half: f32,
+}
+
+const EMPTY: Table = Table {
+    lines: &[],
+    outline: &[],
+    circle: None,
+    filled: false,
+    length: 0.0,
+    stop: 0.0,
+    gap: None,
+    half: 0.0,
+};
+
+const TRIANGLE: &[(f32, f32)] = &[(-14.0, -8.0), (0.0, 0.0), (-14.0, 8.0)];
+const OPEN_TRIANGLE: &[(f32, f32)] = &[(-15.0, -9.0), (-1.0, 0.0), (-15.0, 9.0)];
+const DIAMOND: &[(f32, f32)] = &[(-24.0, 0.0), (-12.0, -7.0), (0.0, 0.0), (-12.0, 7.0)];
+const OPEN_DIAMOND: &[(f32, f32)] = &[(-25.0, 0.0), (-13.0, -7.0), (-1.0, 0.0), (-13.0, 7.0)];
+const FOOT: &[(f32, f32)] = &[(0.0, -9.0), (-14.0, 0.0), (0.0, 9.0)];
+
+/// The table of a new head; `None` for no head and the open arrow, which follow the arrow's
+/// own rules ([`open_arrowhead`]).
+fn table(head: Arrowhead) -> Option<Table> {
+    Some(match head {
+        Arrowhead::None | Arrowhead::Arrow => return None,
+        Arrowhead::FilledTriangle => {
+            Table { outline: TRIANGLE, filled: true, length: 14.0, stop: 13.0, half: 8.0, ..EMPTY }
+        }
+        Arrowhead::OpenTriangle => Table { outline: OPEN_TRIANGLE, length: 15.0, stop: 15.0, half: 9.0, ..EMPTY },
+        Arrowhead::FilledDiamond => {
+            Table { outline: DIAMOND, filled: true, length: 24.0, stop: 23.0, half: 7.0, ..EMPTY }
+        }
+        Arrowhead::OpenDiamond => Table { outline: OPEN_DIAMOND, length: 25.0, stop: 25.0, half: 7.0, ..EMPTY },
+        Arrowhead::Circle => Table { circle: Some((-7.0, 6.0)), length: 13.0, stop: 13.0, half: 6.0, ..EMPTY },
+        Arrowhead::Bar => Table { lines: &[&[(-9.0, -8.0), (-9.0, 8.0)]], length: 9.0, half: 8.0, ..EMPTY },
+        Arrowhead::ExactlyOne => Table {
+            lines: &[&[(-8.0, -8.0), (-8.0, 8.0)], &[(-15.0, -8.0), (-15.0, 8.0)]],
+            length: 15.0,
+            half: 8.0,
+            ..EMPTY
+        },
+        Arrowhead::ZeroOrOne => Table {
+            lines: &[&[(-8.0, -8.0), (-8.0, 8.0)]],
+            circle: Some((-19.0, 6.0)),
+            length: 25.0,
+            gap: Some((13.0, 25.0)),
+            half: 8.0,
+            ..EMPTY
+        },
+        Arrowhead::OneOrMany => {
+            Table { lines: &[FOOT, &[(-20.0, -8.0), (-20.0, 8.0)]], length: 20.0, half: 9.0, ..EMPTY }
+        }
+        Arrowhead::ZeroOrMany => Table {
+            lines: &[FOOT],
+            circle: Some((-20.0, 6.0)),
+            length: 26.0,
+            gap: Some((14.0, 26.0)),
+            half: 9.0,
+            ..EMPTY
+        },
+    })
+}
+
+/// How much a new head is scaled at a stroke width: 1 at width 2.
+pub fn head_scale(stroke_width: f32) -> f32 {
+    (4.0 * stroke_width + 8.0) / 16.0
+}
+
+/// A head's full-size length back from the tip, for keeping things (labels) clear of it.
+/// The open arrow's is its length on a long segment.
+pub fn head_length(head: Arrowhead, stroke_width: f32) -> f32 {
+    match table(head) {
+        Some(t) => t.length * head_scale(stroke_width),
+        None if head == Arrowhead::Arrow => 4.0 * stroke_width + 8.0,
+        None => 0.0,
+    }
+}
+
+/// Padding kept around an arrow's points for `head`, beyond half the stroke. A new head lies
+/// along its segment, so this covers its height, and what overhangs a segment too short for
+/// it even at half size.
+pub fn head_pad(head: Arrowhead, stroke_width: f32) -> f32 {
+    let open = arrowhead_pad(stroke_width);
+    table(head).map_or(open, |t| open.max(t.half.max(t.length * 0.5) * head_scale(stroke_width)))
+}
+
+/// A head placed on an arrow, in the frame of the points it was made from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    pub kind: Arrowhead,
+    pub tip: Point,
+    /// Open strokes, drawn solid with round caps and joins.
+    pub lines: Vec<Vec<Point>>,
+    /// Closed outline of a triangle or diamond; empty otherwise.
+    pub outline: Vec<Point>,
+    /// Centre and radius.
+    pub circle: Option<(Point, f32)>,
+    /// Fill `outline` as well as stroking it.
+    pub filled: bool,
+    /// Scaled length back from the tip; 0 for the open arrow.
+    pub length: f32,
+    /// How far from the tip the line stops.
+    pub stop: f32,
+    /// Distances from the tip between which the line is left out.
+    pub gap: Option<(f32, f32)>,
+}
+
+impl Head {
+    /// Whether this is one of the ten heads that trim the line and keep it solid.
+    pub fn is_new(&self) -> bool {
+        self.kind != Arrowhead::Arrow
+    }
+}
+
+/// `head` with its tip at `tip`, pointing away from `from`, scaled by `scale`. `None` for no
+/// head and the open arrow, or when `from` is the tip.
+pub fn head_shape(head: Arrowhead, tip: Point, from: Point, scale: f32) -> Option<Head> {
+    let t = table(head)?;
+    if distance(from, tip) <= SAME_POINT {
+        return None;
+    }
+    let u = unit(from, tip);
+    let at = |&(x, y): &(f32, f32)| Point {
+        x: tip.x + (u.x * x - u.y * y) * scale,
+        y: tip.y + (u.y * x + u.x * y) * scale,
+    };
+    Some(Head {
+        kind: head,
+        tip,
+        lines: t.lines.iter().map(|l| l.iter().map(at).collect()).collect(),
+        outline: t.outline.iter().map(at).collect(),
+        circle: t.circle.map(|(x, r)| (at(&(x, 0.0)), r * scale)),
+        filled: t.filled,
+        length: t.length * scale,
+        stop: t.stop * scale,
+        gap: t.gap.map(|(a, b)| (a * scale, b * scale)),
+    })
+}
+
+/// The open arrow's two lines ending at `tip`, pointing along `from → tip`, on a segment
+/// `seg_len` long.
+pub fn open_arrowhead(from: Point, tip: Point, stroke_width: f32, seg_len: f32) -> Option<[Point; 3]> {
+    let d = ((from.x - tip.x).powi(2) + (from.y - tip.y).powi(2)).sqrt();
+    if d < 1e-4 {
+        return None;
+    }
+    let (ux, uy) = ((tip.x - from.x) / d, (tip.y - from.y) / d);
+    let len = (4.0 * stroke_width + 8.0).min(seg_len * 0.6).max(stroke_width * 2.0);
+    let ang = 0.45f32; // ~26°
+    let (s, c) = ang.sin_cos();
+    let rot = |x: f32, y: f32, s: f32| Point { x: tip.x - len * (x * c - y * s), y: tip.y - len * (x * s + y * c) };
+    Some([rot(ux, uy, s), tip, rot(ux, uy, -s)])
+}
+
+/// The open arrow at the last of `pts`.
+fn open_head(pts: &[Point], elbow: bool, stroke_width: f32) -> Option<Head> {
+    let len = |a: Point, b: Point| ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt();
+    let [.., before, tip] = *pts else { return None };
+    // Use the last point that's meaningfully far from the tip for direction. An elbow head
+    // follows its end segment however short.
+    let near = if elbow { 0.0 } else { stroke_width };
+    let from = pts.iter().rev().skip(1).find(|p| len(**p, tip) > near).copied().unwrap_or(pts[0]);
+    let lines = open_arrowhead(from, tip, stroke_width, len(before, tip).max(len(from, tip)))?;
+    Some(Head {
+        kind: Arrowhead::Arrow,
+        tip,
+        lines: vec![lines.to_vec()],
+        outline: Vec::new(),
+        circle: None,
+        filled: false,
+        length: 0.0,
+        stop: 0.0,
+        gap: None,
+    })
+}
+
+/// The heads of an arrow through the saved points `pts` (never the rounded line), as
+/// `[start, end]`. A new head points along the segment at its end, and shrinks to fit it,
+/// down to half size; two heads on one segment get half of it each.
+pub fn arrow_heads(pts: &[Point], elbow: bool, heads: Arrowheads, stroke_width: f32) -> [Option<Head>; 2] {
+    if pts.len() < 2 {
+        return [None, None];
+    }
+    let turns = corners(pts);
+    // The open arrow reads an elbow's corners, a straight arrow's points.
+    let aim: &[Point] = if elbow { &turns } else { pts };
+    let shared = turns.len() == 2 && heads.start != Arrowhead::None && heads.end != Arrowhead::None;
+    let place = |kind: Arrowhead, start: bool| -> Option<Head> {
+        if kind == Arrowhead::None {
+            return None;
+        }
+        if kind == Arrowhead::Arrow {
+            return if start {
+                let rev: Vec<Point> = aim.iter().rev().copied().collect();
+                open_head(&rev, elbow, stroke_width)
+            } else {
+                open_head(aim, elbow, stroke_width)
+            };
+        }
+        let n = turns.len();
+        if n < 2 {
+            return None;
+        }
+        let (tip, from) = if start { (turns[0], turns[1]) } else { (turns[n - 1], turns[n - 2]) };
+        let room = distance(from, tip) * if shared { 0.5 } else { 1.0 };
+        let full = head_scale(stroke_width);
+        let fit = (room / (table(kind)?.length * full)).clamp(0.5, 1.0);
+        head_shape(kind, tip, from, full * fit)
+    };
+    [place(heads.start, true), place(heads.end, false)]
+}
+
+/// A stretch of an arrow's line, as [`arrow_line`] cuts it up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinePart {
+    pub pts: Vec<Point>,
+    /// Drawn without dashes: it's under a new head.
+    pub solid: bool,
+    /// Whether each end is an end of the arrow (round cap) rather than a cut (butt cap).
+    pub caps: (bool, bool),
+}
+
+/// The part of `path` between arc lengths `a` and `b`.
+fn slice(path: &[Point], a: f32, b: f32) -> Vec<Point> {
+    let mut out = Vec::new();
+    let mut s = 0.0;
+    for w in path.windows(2) {
+        let l = distance(w[0], w[1]);
+        let at = |d: f32| {
+            let t = if l > 0.0 { ((d - s) / l).clamp(0.0, 1.0) } else { 0.0 };
+            Point { x: w[0].x + (w[1].x - w[0].x) * t, y: w[0].y + (w[1].y - w[0].y) * t }
+        };
+        if s + l > a && s < b {
+            if out.is_empty() {
+                out.push(at(a));
+            }
+            out.push(if s + l <= b { w[1] } else { at(b) });
+        }
+        s += l;
+    }
+    out
+}
+
+/// The arrow's line along `path` (its drawn path), given its `heads`: stopped short of the new
+/// heads' outlines and gapped where their circles sit, measured along the path, so a trim can
+/// run past a bend. Nothing is left when the two trims meet. With `split` (dashed and dotted
+/// arrows), the stretches under new heads come out as solid parts of their own, each running a
+/// little past its head so the dashes can't leave it floating. Without new heads it's the
+/// whole path.
+pub fn arrow_line(path: &[Point], heads: &[Option<Head>; 2], stroke_width: f32, split: bool) -> Vec<LinePart> {
+    let new: [Option<&Head>; 2] = [0, 1].map(|i| heads[i].as_ref().filter(|h| h.is_new()));
+    if new.iter().all(Option::is_none) {
+        return vec![LinePart { pts: path.to_vec(), solid: false, caps: (true, true) }];
+    }
+    let total: f32 = path.windows(2).map(|w| distance(w[0], w[1])).sum();
+    let half = stroke_width / 2.0;
+    // Per end, as distances from its tip: the cut, the gap and the end of the solid stretch.
+    let [start, end] = new.map(|h| {
+        let Some(h) = h else { return (0.0, None, 0.0) };
+        // A closed head is met at the outer edge of its outline.
+        let cut = if h.stop > 0.0 { h.length + half } else { 0.0 };
+        let gap = h.gap.map(|(a, b)| (a - half, b + half));
+        let solid = (h.length + half).max(gap.map_or(0.0, |g| g.1)) + 2.0 * stroke_width;
+        (cut, gap, solid)
+    });
+    let mut visible = vec![(start.0, total - end.0)];
+    let gaps = [start.1, end.1.map(|(a, b)| (total - b, total - a))];
+    for (a, b) in gaps.into_iter().flatten() {
+        visible = visible.into_iter().flat_map(|(x, y)| [(x, y.min(a)), (x.max(b), y)]).collect();
+    }
+    // Where solid and dashed stretches meet.
+    let (lead, tail) = (start.2, total - end.2);
+    let mut out = Vec::new();
+    for (a, b) in visible.into_iter().filter(|(a, b)| b - a > SAME_POINT) {
+        let mut marks = vec![a, b];
+        if split {
+            marks.extend([lead, tail].into_iter().filter(|m| *m > a && *m < b));
+            marks.sort_by(f32::total_cmp);
+        }
+        for w in marks.windows(2) {
+            let mid = (w[0] + w[1]) * 0.5;
+            let solid = split && (mid < lead || mid > tail);
+            let pts = slice(path, w[0], w[1]);
+            if pts.len() >= 2 {
+                out.push(LinePart { pts, solid, caps: (w[0] <= 0.0, w[1] >= total - SAME_POINT) });
+            }
+        }
+    }
+    out
+}
+
 /// Cap on [`round_rect_radius`] (world units).
 pub const ROUND_RECT_MAX_RADIUS: f32 = 32.0;
 
@@ -227,12 +543,20 @@ fn label_fractions(kind: ElementKind) -> (f32, f32) {
     }
 }
 
-/// World-space box a shape's label wraps and centers in: `(top_left, size)`, unrotated and
-/// centred on the shape (the label stays upright when the shape rotates). Ellipses and
-/// diamonds use a rectangle inscribed in them. `None` for kinds without labels.
+/// World-space box an element's label is drawn in: `(top_left, size)`, unrotated (labels stay
+/// upright). Built-in shapes centre it on themselves, ellipses and diamonds with a rectangle
+/// inscribed in them; a library shape uses its catalogue label area (see [`ShapeDef::label`]),
+/// whose centre turns with the shape; for an arrow it is [`arrow_label`]'s box (one line high
+/// when there is no text). `None` for kinds and library shapes without labels.
 pub fn label_box(el: &Element) -> Option<(Point, Point)> {
+    if el.kind == ElementKind::Arrow {
+        return arrow_label(el).map(|l| (l.origin, l.size));
+    }
     if !el.kind.has_label() {
         return None;
+    }
+    if let Some(def) = shapes::of(el) {
+        return shape_label_box(def, el);
     }
     let t = &el.transform;
     let (w, h) = (t.w.abs(), t.h.abs());
@@ -243,8 +567,337 @@ pub fn label_box(el: &Element) -> Option<(Point, Point)> {
     Some((Point { x: c.x - size.x / 2.0, y: c.y - size.y / 2.0 }, size))
 }
 
-/// Shape height whose [`label_box`] is `label_h` tall (the inverse of its height rule).
+/// Width at which an arrow's label wraps (world units, whatever the font size).
+pub const ARROW_LABEL_WRAP: f32 = 200.0;
+/// Gap between an arrow's line and its label, plus half the stroke width.
+pub const ARROW_LABEL_GAP: f32 = 6.0;
+/// Line height of an arrow's label, in font sizes (the renderer's and thumbnails').
+pub const ARROW_LABEL_LINE_HEIGHT: f32 = 1.25;
+
+/// Segments whose lengths differ by less than this are equally long.
+const SAME_LENGTH: f32 = 0.5;
+
+/// Advance widths of ASCII ' '..='~' in the board's font (Inter), in hundredths of the size.
+#[rustfmt::skip]
+const ADVANCE: [u8; 95] = [
+    29, 29, 47, 64, 65, 99, 65, 30, 37, 37, 51, 67, 29, 46, 29, 37, 64, 41, 61, 62, 65, 60, 63, 57,
+    62, 63, 29, 31, 67, 67, 67, 52, 97, 69, 66, 74, 73, 61, 60, 75, 75, 27, 58, 68, 57, 91, 76, 77,
+    64, 77, 65, 65, 65, 75, 69, 99, 69, 68, 63, 37, 37, 37, 48, 46, 33, 57, 62, 58, 62, 59, 38, 62,
+    60, 25, 25, 55, 25, 88, 60, 60, 62, 62, 38, 53, 33, 60, 57, 82, 55, 57, 56, 43, 34, 43, 67,
+];
+
+/// Estimated advance of `c` in font sizes, erring wide: there are no font metrics here, and
+/// the board, hit testing, the text editor and thumbnails must all agree on one box.
+fn advance(c: char) -> f32 {
+    let em = match c {
+        ' '..='~' => f32::from(ADVANCE[c as usize - 32]) / 100.0,
+        '\t' => 2.4,
+        c if c.is_control() => 0.0,
+        '\u{ab}' | '\u{bb}' => 0.7,
+        // Accented Latin letters; the widest are Æ, Œ and the like.
+        '\u{c0}'..='\u{17f}' => 1.05,
+        // Everything else: symbols, other scripts and emoji.
+        _ => 1.4,
+    };
+    em * 1.03
+}
+
+fn text_width(line: &str) -> f32 {
+    line.chars().map(advance).sum()
+}
+
+/// `line` broken to at most `max` wide (in font sizes): between words, or within a word that
+/// is wider than that on its own. Whitespace that would not fit is dropped.
+fn wrap_line(line: &str, max: f32, out: &mut Vec<String>) {
+    let mut current = String::new();
+    let mut width = 0.0;
+    // Whether `current` holds more than whitespace (a flag: rescanning it is quadratic).
+    let mut has_word = false;
+    for word in line.split_inclusive(' ') {
+        if word.chars().all(char::is_whitespace) {
+            let w = text_width(word);
+            if width + w <= max {
+                current.push_str(word);
+                width += w;
+            }
+            continue;
+        }
+        let w = text_width(word.trim_end_matches(' '));
+        if width + w > max {
+            // Leading whitespace goes rather than making a line of its own.
+            if has_word {
+                out.push(current.trim_end().to_string());
+            }
+            current.clear();
+            width = 0.0;
+        }
+        has_word = true;
+        if width + w <= max {
+            current.push_str(word);
+            width += text_width(word);
+            continue;
+        }
+        for c in word.chars() {
+            if width + advance(c) > max && !current.is_empty() && c != ' ' {
+                out.push(current.trim_end().to_string());
+                current.clear();
+                width = 0.0;
+            }
+            current.push(c);
+            width += advance(c);
+        }
+    }
+    out.push(current.trim_end().to_string());
+}
+
+/// `text` as lines about `max` font sizes wide, typed line breaks kept, never breaking a word:
+/// a word wider than `max` widens the lines instead.
+/// For text whose widths are only estimated, where a break inside a word may be a wrong one.
+pub fn wrap_words(text: &str, max: f32) -> Vec<String> {
+    wrap_text(text, text.split_whitespace().map(text_width).fold(max, f32::max))
+}
+
+/// `text` as lines at most `max` font sizes wide, typed line breaks kept.
+fn wrap_text(text: &str, max: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        wrap_line(line.trim_end_matches('\r'), max, &mut lines);
+    }
+    lines
+}
+
+/// Which side of its box a label's lines are aligned to (towards the arrow).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelAlign {
+    Start,
+    Middle,
+    End,
+}
+
+impl LabelAlign {
+    /// 0, ½ or 1: where along the box the aligned side is.
+    pub fn fraction(self) -> f32 {
+        match self {
+            LabelAlign::Start => 0.0,
+            LabelAlign::Middle => 0.5,
+            LabelAlign::End => 1.0,
+        }
+    }
+}
+
+/// Where an arrow's label goes, in world space, and its text as wrapped lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrowLabel {
+    /// Top-left of the box.
+    pub origin: Point,
+    pub size: Point,
+    /// Left, centre or right.
+    pub align_x: LabelAlign,
+    /// Top, middle or bottom: the side that stays put as the text grows.
+    pub align_y: LabelAlign,
+    /// A single empty line when there is no text (whitespace only).
+    pub lines: Vec<String>,
+}
+
+/// Where the label of arrow `el` goes: beside the middle of its longest segment (above a
+/// horizontal one, right of a vertical one, above a sloped one), clear of the line, or on the
+/// other side if only that one is clear of the rest of the arrow and its heads. `None` for
+/// other kinds and arrows without points.
+pub fn arrow_label(el: &Element) -> Option<ArrowLabel> {
+    if el.kind != ElementKind::Arrow || el.points.is_empty() {
+        return None;
+    }
+    let world: Vec<Point> = el.points.iter().map(|&p| el.local_to_world(p)).collect();
+    let path = corners(&world);
+    let fs = if el.font_size.is_finite() { el.font_size.max(0.1) } else { 0.1 };
+
+    let mut lines = Vec::new();
+    if el.text.trim().is_empty() {
+        lines.push(String::new());
+    } else {
+        lines = wrap_text(&el.text, ARROW_LABEL_WRAP / fs);
+    }
+    let widest = lines.iter().map(|l| text_width(l)).fold(0.0, f32::max);
+    let size = Point {
+        x: if widest > 0.0 { widest * fs } else { fs },
+        y: lines.len() as f32 * fs * ARROW_LABEL_LINE_HEIGHT,
+    };
+
+    let (a, b, longest) = longest_segment(&path);
+    let mid = Point { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 };
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len = dx.hypot(dy);
+    let slack = 1f32.to_radians().sin();
+    let horizontal = len <= SAME_POINT || dy.abs() <= len * slack;
+    let vertical = !horizontal && dx.abs() <= len * slack;
+    // The unit normal on the preferred side: rightwards of a vertical segment, else upwards.
+    let mut n = if len <= SAME_POINT { Point { x: 0.0, y: -1.0 } } else { Point { x: -dy / len, y: dx / len } };
+    if if vertical { n.x < 0.0 } else { n.y > 0.0 } {
+        n = Point { x: -n.x, y: -n.y };
+    }
+
+    let sw = el.stroke_width.max(0.0);
+    let gap = ARROW_LABEL_GAP + sw / 2.0;
+    let place = |n: Point| {
+        let out = gap + (n.x.abs() * size.x + n.y.abs() * size.y) / 2.0;
+        let origin = Point { x: mid.x + n.x * out - size.x / 2.0, y: mid.y + n.y * out - size.y / 2.0 };
+        let toward = |v: f32| if v > 0.0 { LabelAlign::Start } else { LabelAlign::End };
+        let align_x = if horizontal { LabelAlign::Middle } else { toward(n.x) };
+        let align_y = if vertical { LabelAlign::Middle } else { toward(n.y) };
+        (origin, align_x, align_y)
+    };
+    let drawn = arrow_heads(&path, el.routing == Routing::Elbow, el.arrowheads, sw);
+    let [first, second] = drawn;
+    let heads: Vec<Vec<Point>> = [
+        (first, path.get(1), path.first()),
+        (second, path.len().checked_sub(2).and_then(|i| path.get(i)), path.last()),
+    ]
+    .into_iter()
+    .filter_map(|(head, from, tip)| {
+        let head = head?;
+        if head.is_new() { head_box(&head, *from?) } else { head_triangle(*from?, *tip?, sw).map(Vec::from) }
+    })
+    .collect();
+    let clear = |origin: Point| {
+        let near = Point { x: origin.x - sw / 2.0, y: origin.y - sw / 2.0 };
+        let far = Point { x: origin.x + size.x + sw / 2.0, y: origin.y + size.y + sw / 2.0 };
+        let segments = path.windows(2).enumerate().filter(|&(i, _)| i != longest);
+        !segments.into_iter().any(|(_, w)| segment_in_box(w[0], w[1], near, far))
+            && !heads.iter().any(|h| {
+                let box_mid = Point { x: (near.x + far.x) / 2.0, y: (near.y + far.y) / 2.0 };
+                point_in_polygon(box_mid, h) || (0..h.len()).any(|i| segment_in_box(h[i], h[(i + 1) % h.len()], near, far))
+            })
+    };
+    let mut at = place(n);
+    if !clear(at.0) {
+        let other = place(Point { x: -n.x, y: -n.y });
+        if clear(other.0) {
+            at = other;
+        }
+    }
+    let (origin, align_x, align_y) = at;
+    Some(ArrowLabel { origin, size, align_x, align_y, lines })
+}
+
+/// The ends and index of the longest segment of `path` (not empty). Of equally long ones,
+/// the nearest the middle of the path, then the earlier.
+fn longest_segment(path: &[Point]) -> (Point, Point, usize) {
+    let lengths: Vec<f32> = path.windows(2).map(|w| distance(w[0], w[1])).collect();
+    let max = lengths.iter().copied().fold(0.0, f32::max);
+    let half = lengths.iter().sum::<f32>() / 2.0;
+    let mut at = 0.0;
+    let mut best: Option<(usize, f32)> = None;
+    for (i, &len) in lengths.iter().enumerate() {
+        let off = (at + len / 2.0 - half).abs();
+        at += len;
+        if max - len <= SAME_LENGTH && best.is_none_or(|(_, b)| off < b - 1e-3) {
+            best = Some((i, off));
+        }
+    }
+    match best {
+        Some((i, _)) => (path[i], path[i + 1], i),
+        None => (path[0], path[0], 0),
+    }
+}
+
+/// The area of the arrowhead at `tip`, coming from `from`, as the label keeps clear of it.
+/// The renderer's open head: two strokes about 26° either side of the line.
+fn head_triangle(from: Point, tip: Point, stroke_width: f32) -> Option<[Point; 3]> {
+    let d = distance(from, tip);
+    if d <= SAME_POINT {
+        return None;
+    }
+    let u = unit(from, tip);
+    let len = (4.0 * stroke_width + 8.0).min(d * 0.6).max(stroke_width * 2.0);
+    let (s, c) = 0.45f32.sin_cos();
+    let wing = |s: f32| Point { x: tip.x - len * (u.x * c - u.y * s), y: tip.y - len * (u.x * s + u.y * c) };
+    Some([wing(s), tip, wing(-s)])
+}
+
+/// The area of a new head: the rectangle from its tip back its length, as wide as it is.
+/// `from` is the other end of its segment.
+fn head_box(head: &Head, from: Point) -> Option<Vec<Point>> {
+    if distance(from, head.tip) <= SAME_POINT {
+        return None;
+    }
+    let u = unit(from, head.tip);
+    let off = |p: &Point| ((p.y - head.tip.y) * u.x - (p.x - head.tip.x) * u.y).abs();
+    let points = head.outline.iter().chain(head.lines.iter().flatten()).map(off);
+    let half = points.chain(head.circle.map(|c| c.1)).fold(0.0, f32::max);
+    let at = |back: f32, side: f32| Point {
+        x: head.tip.x - u.x * back - u.y * side,
+        y: head.tip.y - u.y * back + u.x * side,
+    };
+    Some(vec![at(0.0, half), at(head.length, half), at(head.length, -half), at(0.0, -half)])
+}
+
+/// Whether segment `a`-`b` meets the box from `min` to `max`.
+fn segment_in_box(a: Point, b: Point, min: Point, max: Point) -> bool {
+    let (mut from, mut to) = (0.0f32, 1.0f32);
+    for (p, d, lo, hi) in [(a.x, b.x - a.x, min.x, max.x), (a.y, b.y - a.y, min.y, max.y)] {
+        if d == 0.0 {
+            if p < lo || p > hi {
+                return false;
+            }
+            continue;
+        }
+        let (t0, t1) = ((lo - p) / d, (hi - p) / d);
+        from = from.max(t0.min(t1));
+        to = to.min(t0.max(t1));
+    }
+    from <= to
+}
+
+/// Gap between a shape and a label below it (world units, plus half the stroke).
+const BELOW_GAP: f32 = LABEL_PADDING / 2.0;
+
+fn shape_label_box(def: &ShapeDef, el: &Element) -> Option<(Point, Point)> {
+    let t = &el.transform;
+    let c = el.center();
+    let sw = el.stroke_width.max(0.0);
+    match def.label {
+        Label::None => None,
+        // Upright, centred under the upright box around the turned shape.
+        Label::Below => {
+            let (s, co) = t.rotation.sin_cos();
+            let half_h = (t.w.abs() * s.abs() + t.h.abs() * co.abs()) / 2.0;
+            let size = Point { x: shapes::LABEL_BELOW_WIDTH, y: below_height(el) };
+            let origin = Point { x: c.x - size.x / 2.0, y: c.y + half_h + sw / 2.0 + BELOW_GAP };
+            [origin.x, origin.y].iter().all(|v| v.is_finite()).then_some((origin, size))
+        }
+        Label::Centred(_) | Label::TopLeft(_) => {
+            let area = def.label_area(Rect::from(t))?;
+            let inset = 2.0 * LABEL_PADDING + sw;
+            let size = Point { x: (area.w - inset).max(1.0), y: (area.h - inset).max(1.0) };
+            let mid = rotate(Point { x: area.x + area.w / 2.0, y: area.y + area.h / 2.0 }, c, t.rotation);
+            Some((Point { x: mid.x - size.x / 2.0, y: mid.y - size.y / 2.0 }, size))
+        }
+    }
+}
+
+/// Estimated height of a label below a shape, wrapped at [`shapes::LABEL_BELOW_WIDTH`]
+/// (there is no font here): at least one line.
+fn below_height(el: &Element) -> f32 {
+    let fs = el.font_size.max(0.1);
+    let lines: f32 = el
+        .text
+        .split('\n')
+        .map(|l| (l.chars().count() as f32 * fs * 0.55 / shapes::LABEL_BELOW_WIDTH).ceil().max(1.0))
+        .sum();
+    lines * fs * 1.25
+}
+
+/// Shape height whose [`label_box`] is `label_h` tall (the inverse of its height rule). A
+/// library shape whose label doesn't size it (below, none, or its own rule) keeps its height.
 pub fn height_for_label(el: &Element, label_h: f32) -> f32 {
+    if let Some(def) = shapes::of(el) {
+        return match def.label {
+            Label::Centred(a) | Label::TopLeft(a) if !def.own_label_sizing => {
+                (label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0)) * def.height / a.h
+            }
+            _ => el.transform.h.abs(),
+        };
+    }
     (label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0)) / label_fractions(el.kind).1
 }
 
@@ -272,13 +925,16 @@ impl Element {
     pub fn stroke_pad(&self) -> f32 {
         let sw = self.stroke_width.max(0.0);
         match self.kind {
-            ElementKind::Arrow => sw / 2.0 + arrowhead_pad(sw),
+            ElementKind::Arrow => {
+                sw / 2.0 + head_pad(self.arrowheads.start, sw).max(head_pad(self.arrowheads.end, sw))
+            }
             ElementKind::Text => 0.0,
             _ => sw / 2.0,
         }
     }
 
-    /// World-space axis-aligned bounding box `(min, max)` including rotation and stroke.
+    /// World-space axis-aligned bounding box `(min, max)` including rotation, stroke and an
+    /// arrow's label.
     /// Non-finite geometry yields a degenerate box at the origin.
     pub fn bounds(&self) -> (Point, Point) {
         let t = &self.transform;
@@ -312,7 +968,18 @@ impl Element {
         if !(min.x.is_finite() && min.y.is_finite() && max.x.is_finite() && max.y.is_finite()) {
             return (Point::default(), Point::default());
         }
-        (Point { x: min.x - pad, y: min.y - pad }, Point { x: max.x + pad, y: max.y + pad })
+        let (mut min, mut max) = (Point { x: min.x - pad, y: min.y - pad }, Point { x: max.x + pad, y: max.y + pad });
+        // An arrow's label sits beside its line.
+        if self.kind == ElementKind::Arrow
+            && !self.text.trim().is_empty()
+            && let Some((o, s)) = label_box(self)
+            && (o.x + s.x).is_finite()
+            && (o.y + s.y).is_finite()
+        {
+            min = Point { x: min.x.min(o.x), y: min.y.min(o.y) };
+            max = Point { x: max.x.max(o.x + s.x), y: max.y.max(o.y + s.y) };
+        }
+        (min, max)
     }
 }
 
@@ -486,5 +1153,390 @@ mod tests {
         assert_eq!(round_corners(&back, ELBOW_RADIUS, 0.05), back);
         assert_eq!(round_corners(&points(&[(1.0, 1.0), (1.0, 1.0)]), ELBOW_RADIUS, 0.05), points(&[(1.0, 1.0)]));
         assert!(round_corners(&[], ELBOW_RADIUS, 0.05).is_empty());
+    }
+
+    fn pt(x: f32, y: f32) -> Point {
+        Point { x, y }
+    }
+
+    /// The ten new heads.
+    fn new_heads() -> &'static [Arrowhead] {
+        &Arrowhead::ALL[2..]
+    }
+
+    fn close(got: &[Point], want: &[(f32, f32)]) {
+        assert_eq!(got.len(), want.len(), "{got:?} {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!(distance(*g, pt(w.0, w.1)) < 1e-3, "{got:?} {want:?}");
+        }
+    }
+
+    /// The mock's table, at width 2 with the tip at (0, 0) and the arrow pointing right.
+    #[test]
+    fn head_shapes_match_the_table() {
+        use Arrowhead::{
+            Arrow, Bar, Circle, ExactlyOne, FilledDiamond, FilledTriangle, OneOrMany, OpenDiamond, OpenTriangle,
+            ZeroOrMany, ZeroOrOne,
+        };
+        let shape = |h| head_shape(h, pt(0.0, 0.0), pt(-100.0, 0.0), head_scale(2.0)).unwrap();
+        type Row = (Arrowhead, &'static [(f32, f32)], &'static [&'static [(f32, f32)]], Option<(f32, f32)>, f32, Option<(f32, f32)>);
+        let rows: [Row; 10] = [
+            (FilledTriangle, &[(-14.0, -8.0), (0.0, 0.0), (-14.0, 8.0)], &[], None, 13.0, None),
+            (OpenTriangle, &[(-15.0, -9.0), (-1.0, 0.0), (-15.0, 9.0)], &[], None, 15.0, None),
+            (FilledDiamond, &[(-24.0, 0.0), (-12.0, -7.0), (0.0, 0.0), (-12.0, 7.0)], &[], None, 23.0, None),
+            (OpenDiamond, &[(-25.0, 0.0), (-13.0, -7.0), (-1.0, 0.0), (-13.0, 7.0)], &[], None, 25.0, None),
+            (Circle, &[], &[], Some((-7.0, 6.0)), 13.0, None),
+            (Bar, &[], &[&[(-9.0, -8.0), (-9.0, 8.0)]], None, 0.0, None),
+            (ExactlyOne, &[], &[&[(-8.0, -8.0), (-8.0, 8.0)], &[(-15.0, -8.0), (-15.0, 8.0)]], None, 0.0, None),
+            (ZeroOrOne, &[], &[&[(-8.0, -8.0), (-8.0, 8.0)]], Some((-19.0, 6.0)), 0.0, Some((13.0, 25.0))),
+            (
+                OneOrMany,
+                &[],
+                &[&[(0.0, -9.0), (-14.0, 0.0), (0.0, 9.0)], &[(-20.0, -8.0), (-20.0, 8.0)]],
+                None,
+                0.0,
+                None,
+            ),
+            (ZeroOrMany, &[], &[&[(0.0, -9.0), (-14.0, 0.0), (0.0, 9.0)]], Some((-20.0, 6.0)), 0.0, Some((14.0, 26.0))),
+        ];
+        for (kind, outline, lines, circle, stop, gap) in rows {
+            let h = shape(kind);
+            close(&h.outline, outline);
+            assert_eq!(h.lines.len(), lines.len(), "{kind:?}");
+            for (got, want) in h.lines.iter().zip(lines) {
+                close(got, want);
+            }
+            assert_eq!(h.circle, circle.map(|(x, r)| (pt(x, 0.0), r)), "{kind:?}");
+            assert_eq!((h.stop, h.gap), (stop, gap), "{kind:?}");
+            assert_eq!(h.filled, matches!(kind, FilledTriangle | FilledDiamond), "{kind:?}");
+        }
+        assert!(head_shape(Arrowhead::None, pt(0.0, 0.0), pt(-1.0, 0.0), 1.0).is_none());
+        assert!(head_shape(Arrow, pt(0.0, 0.0), pt(-1.0, 0.0), 1.0).is_none());
+        assert!(head_shape(Bar, pt(0.0, 0.0), pt(0.0, 0.0), 1.0).is_none());
+    }
+
+    #[test]
+    fn sizes_and_stops_scale_with_the_width() {
+        for width in [1.0, 4.0] {
+            let k = (4.0 * width + 8.0) / 16.0;
+            for &kind in new_heads() {
+                let base = head_shape(kind, pt(0.0, 0.0), pt(-1.0, 0.0), 1.0).unwrap();
+                let [_, end] = arrow_heads(&[pt(-500.0, 0.0), pt(0.0, 0.0)], false, Arrowheads { start: Arrowhead::None, end: kind }, width);
+                let end = end.unwrap();
+                let scaled = |p: &Point| (p.x * k, p.y * k);
+                close(&end.outline, &base.outline.iter().map(scaled).collect::<Vec<_>>());
+                for (got, want) in end.lines.iter().zip(&base.lines) {
+                    close(got, &want.iter().map(scaled).collect::<Vec<_>>());
+                }
+                if let (Some((c, r)), Some((c0, r0))) = (end.circle, base.circle) {
+                    assert!((c.x - c0.x * k).abs() < 1e-3 && (r - r0 * k).abs() < 1e-3);
+                }
+                assert!((end.stop - base.stop * k).abs() < 1e-3 && (end.length - base.length * k).abs() < 1e-3);
+                assert_eq!(end.gap, base.gap.map(|(a, b)| (a * k, b * k)));
+                assert!((head_length(kind, width) - end.length).abs() < 1e-3);
+            }
+        }
+    }
+
+    /// Where a head's furthest-back point is, from its tip, as a vector.
+    fn back(h: &Head) -> Point {
+        let circle = h.circle.map(|c| c.0);
+        let far = h.lines.iter().flatten().chain(&h.outline).copied().chain(circle);
+        let far = far.max_by(|a, b| distance(*a, h.tip).total_cmp(&distance(*b, h.tip))).unwrap();
+        unit(h.tip, far)
+    }
+
+    #[test]
+    fn each_end_points_along_its_own_segment() {
+        let heads = Arrowheads { start: Arrowhead::FilledTriangle, end: Arrowhead::Circle };
+        // A straight diagonal arrow.
+        let [a, b] = arrow_heads(&[pt(0.0, 0.0), pt(100.0, 100.0)], false, heads, 2.0);
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!((a.tip, b.tip), (pt(0.0, 0.0), pt(100.0, 100.0)));
+        assert!(b.circle.unwrap().0.x < 100.0 && b.circle.unwrap().0.y < 100.0);
+        assert!(a.outline[0].x + a.outline[2].x > 0.0 && a.outline[0].y + a.outline[2].y > 0.0);
+        // A real elbow with rounded bends, and repeated points at its ends: the start runs
+        // down, the end runs right.
+        let pts = [pt(0.0, 0.0), pt(0.0, 0.0), pt(0.0, 100.0), pt(100.0, 100.0), pt(100.0, 200.0), pt(200.0, 200.0), pt(200.0, 200.0)];
+        let [a, b] = arrow_heads(&pts, true, heads, 2.0);
+        let (a, b) = (a.unwrap(), b.unwrap());
+        let mid = |p: Point, q: Point| pt((p.x + q.x) / 2.0, (p.y + q.y) / 2.0);
+        assert!(distance(mid(a.outline[0], a.outline[2]), pt(0.0, 14.0)) < 1e-3, "{:?}", a.outline);
+        assert!(distance(b.circle.unwrap().0, pt(193.0, 200.0)) < 1e-3);
+        for &kind in new_heads() {
+            let [a, b] = arrow_heads(&pts, true, Arrowheads { start: kind, end: kind }, 2.0);
+            for (h, along) in [(a.unwrap(), pt(0.0, 1.0)), (b.unwrap(), pt(-1.0, 0.0))] {
+                let v = back(&h);
+                assert!(v.x * along.x + v.y * along.y > 0.6, "{kind:?} {v:?}");
+            }
+        }
+    }
+
+    fn line_of(pts: &[Point], heads: Arrowheads, split: bool) -> Vec<LinePart> {
+        let drawn = round_corners(pts, ELBOW_RADIUS, 0.01);
+        arrow_line(&drawn, &arrow_heads(pts, true, heads, 2.0), 2.0, split)
+    }
+
+    #[test]
+    fn a_head_shrinks_to_a_short_segment_down_to_half_size() {
+        let end = |len: f32| {
+            let heads = Arrowheads { start: Arrowhead::None, end: Arrowhead::FilledDiamond };
+            arrow_heads(&[pt(0.0, 0.0), pt(len, 0.0)], false, heads, 2.0)[1].take().unwrap()
+        };
+        assert_eq!((end(100.0).length, end(100.0).stop), (24.0, 23.0));
+        assert_eq!((end(18.0).length, end(18.0).stop), (18.0, 23.0 * 0.75));
+        assert_eq!((end(4.0).length, end(4.0).stop), (12.0, 11.5));
+        // Two heads on one segment get half each.
+        let both = Arrowheads { start: Arrowhead::FilledDiamond, end: Arrowhead::FilledDiamond };
+        let two = |len: f32| arrow_heads(&[pt(0.0, 0.0), pt(len, 0.0)], false, both, 2.0);
+        for h in two(36.0) {
+            assert_eq!(h.unwrap().length, 18.0);
+        }
+        for h in two(10.0) {
+            assert_eq!(h.unwrap().length, 12.0);
+        }
+        // Also when the other end is the open arrow.
+        let mixed = Arrowheads { start: Arrowhead::Arrow, end: Arrowhead::FilledDiamond };
+        assert_eq!(arrow_heads(&[pt(0.0, 0.0), pt(36.0, 0.0)], false, mixed, 2.0)[1].as_ref().unwrap().length, 18.0);
+    }
+
+    #[test]
+    fn the_line_is_trimmed_past_a_bend_and_goes_when_the_trims_meet() {
+        let end = |kind| Arrowheads { start: Arrowhead::None, end: kind };
+        // The last segment is 6 long, the trim 13 (half-size diamond: 12 + 1).
+        let pts = [pt(0.0, 0.0), pt(100.0, 0.0), pt(100.0, 6.0)];
+        let parts = line_of(&pts, end(Arrowhead::FilledDiamond), false);
+        assert_eq!(parts.len(), 1);
+        let last = *parts[0].pts.last().unwrap();
+        assert!(last.x < 100.0 && last.y < 3.0, "past the bend: {last:?}");
+        assert_eq!(parts[0].caps, (true, false));
+        // Both trims (filled triangles: 7.5 + 1 each on a half-size fit) meet on a short arrow.
+        let both = Arrowheads { start: Arrowhead::FilledTriangle, end: Arrowhead::FilledTriangle };
+        assert!(line_of(&[pt(0.0, 0.0), pt(15.0, 0.0)], both, false).is_empty());
+        assert!(line_of(&[pt(0.0, 0.0), pt(15.0, 0.0)], both, true).is_empty());
+        // No new head: the whole path, untouched.
+        let whole = line_of(&pts, Arrowheads::BOTH, true);
+        assert_eq!(whole, vec![LinePart { pts: round_corners(&pts, ELBOW_RADIUS, 0.01), solid: false, caps: (true, true) }]);
+    }
+
+    #[test]
+    fn the_line_stops_and_gaps_for_each_head_and_stays_solid_under_it() {
+        let spans = |kind, split| -> Vec<(f32, f32, bool)> {
+            let heads = Arrowheads { start: Arrowhead::None, end: kind };
+            line_of(&[pt(0.0, 0.0), pt(200.0, 0.0)], heads, split)
+                .iter()
+                .map(|p| (p.pts[0].x, p.pts[p.pts.len() - 1].x, p.solid))
+                .collect()
+        };
+        // Outline edges: length + half the width; gaps widened by the same.
+        assert_eq!(spans(Arrowhead::FilledTriangle, false), [(0.0, 185.0, false)]);
+        assert_eq!(spans(Arrowhead::OpenDiamond, false), [(0.0, 174.0, false)]);
+        assert_eq!(spans(Arrowhead::Bar, false), [(0.0, 200.0, false)]);
+        assert_eq!(spans(Arrowhead::ZeroOrOne, false), [(0.0, 174.0, false), (188.0, 200.0, false)]);
+        assert_eq!(spans(Arrowhead::ZeroOrMany, false), [(0.0, 173.0, false), (187.0, 200.0, false)]);
+        assert_eq!(spans(Arrowhead::OneOrMany, true), [(0.0, 175.0, false), (175.0, 200.0, true)]);
+        assert_eq!(spans(Arrowhead::ZeroOrOne, true), [(0.0, 170.0, false), (170.0, 174.0, true), (188.0, 200.0, true)]);
+        assert_eq!(spans(Arrowhead::FilledTriangle, true), [(0.0, 181.0, false), (181.0, 185.0, true)]);
+    }
+
+    #[test]
+    fn bounds_cover_new_heads_and_leave_old_ones_alone() {
+        for width in [0.0, 1.0, 2.0, 4.0, 1000.0] {
+            assert_eq!(head_pad(Arrowhead::None, width), 8.0 + 3.0 * width);
+            assert_eq!(head_pad(Arrowhead::Arrow, width), 8.0 + 3.0 * width);
+            for &kind in new_heads() {
+                for len in [0.0, 3.0, 40.0, 5000.0] {
+                    let mut e = el(ElementKind::Arrow, Transform { x: 0.0, y: 0.0, w: len, h: 0.0, rotation: 0.0 });
+                    e.points = vec![pt(0.0, 0.0), pt(len, 0.0)];
+                    e.stroke_width = width;
+                    e.arrowheads = Arrowheads { start: kind, end: kind };
+                    let (min, max) = e.bounds();
+                    assert!([min.x, min.y, max.x, max.y].iter().all(|v| v.is_finite()), "{kind:?} {width}");
+                    let heads = arrow_heads(&e.points, false, e.arrowheads, width.max(0.1));
+                    for h in heads.iter().flatten() {
+                        let circle = h.circle.map(|(c, r)| [pt(c.x - r, c.y - r), pt(c.x + r, c.y + r)]);
+                        for p in h.lines.iter().flatten().chain(&h.outline).chain(circle.iter().flatten()) {
+                            assert!(p.x.is_finite() && p.y.is_finite());
+                            if width >= 1.0 {
+                                assert!(p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y, "{kind:?} {width} {len} {p:?}");
+                            }
+                        }
+                    }
+                    let line = arrow_line(&e.points, &heads, width.max(0.1), true);
+                    assert!(line.iter().flat_map(|p| &p.pts).all(|p| p.x.is_finite() && p.y.is_finite()));
+                }
+            }
+        }
+    }
+
+    fn arrow(points: &[(f32, f32)], text: &str) -> Element {
+        let mut e = el(ElementKind::Arrow, Transform::default());
+        e.points = points.iter().map(|&(x, y)| Point { x, y }).collect();
+        e.text = text.into();
+        e
+    }
+
+    /// The gap a default-width (2) arrow keeps: 6 plus half the stroke.
+    const GAP: f32 = ARROW_LABEL_GAP + 1.0;
+
+    /// How far the box is from the line through `a` and `b`, all of it on one side.
+    fn clearance(l: &ArrowLabel, a: (f32, f32), b: (f32, f32)) -> f32 {
+        let len = (b.0 - a.0).hypot(b.1 - a.1);
+        let (nx, ny) = (-(b.1 - a.1) / len, (b.0 - a.0) / len);
+        let (o, s) = (l.origin, l.size);
+        let d = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            .map(|(x, y)| (o.x + x * s.x - a.0) * nx + (o.y + y * s.y - a.1) * ny);
+        assert!(d.iter().all(|v| *v > 0.0) || d.iter().all(|v| *v < 0.0), "the box crosses the line");
+        d.iter().fold(f32::INFINITY, |m, v| m.min(v.abs()))
+    }
+
+    fn centre(l: &ArrowLabel) -> (f32, f32) {
+        (l.origin.x + l.size.x / 2.0, l.origin.y + l.size.y / 2.0)
+    }
+
+    #[track_caller]
+    fn near(a: f32, b: f32) {
+        assert!((a - b).abs() < 1e-2, "{a} != {b}");
+    }
+
+    use LabelAlign::{End, Middle, Start};
+
+    /// Zero-or-many reaches further back and to the side than the open arrow: a label that
+    /// would sit on it goes to the other side.
+    #[test]
+    fn a_label_moves_to_the_side_clear_of_a_long_head() {
+        // The arrow comes back down just right of the label of its long first segment, to a
+        // head ending beside it: clear of the open arrow's wings (7 out), not of zero-or-many
+        // (9 out).
+        let (o, size) = label_box(&arrow(&[(0.0, 0.0), (200.0, 0.0)], "label")).unwrap();
+        let x = o.x + size.x + 9.0;
+        let mut e = arrow(&[(0.0, 0.0), (200.0, 0.0), (200.0, -100.0), (x, -100.0), (x, -20.0)], "label");
+        e.arrowheads = Arrowheads { start: Arrowhead::None, end: Arrowhead::Arrow };
+        assert!(arrow_label(&e).unwrap().origin.y < 0.0);
+        e.arrowheads.end = Arrowhead::ZeroOrMany;
+        let moved = arrow_label(&e).unwrap();
+        assert!(moved.origin.y > 0.0, "{moved:?}");
+    }
+
+    #[test]
+    fn labels_sit_above_horizontal_and_right_of_vertical_segments_either_way_round() {
+        for pts in [[(0.0, 0.0), (300.0, 0.0)], [(300.0, 0.0), (0.0, 0.0)]] {
+            let l = arrow_label(&arrow(&pts, "no")).unwrap();
+            near(clearance(&l, pts[0], pts[1]), GAP);
+            near(centre(&l).0, 150.0);
+            near(l.origin.y + l.size.y, -GAP);
+            assert_eq!((l.align_x, l.align_y), (Middle, End));
+            assert_eq!((l.size.y, l.lines.clone()), (25.0, vec!["no".to_string()]));
+        }
+        for pts in [[(0.0, 0.0), (0.0, 300.0)], [(0.0, 300.0), (0.0, 0.0)]] {
+            let l = arrow_label(&arrow(&pts, "yes")).unwrap();
+            near(l.origin.x, GAP);
+            near(centre(&l).1, 150.0);
+            assert_eq!((l.align_x, l.align_y), (Start, Middle));
+        }
+    }
+
+    #[test]
+    fn sloped_segments_use_the_upper_side_aligned_to_the_nearest_corner() {
+        let down = [(0.0, 0.0), (300.0, 200.0)];
+        let l = arrow_label(&arrow(&down, "label")).unwrap();
+        near(clearance(&l, down[0], down[1]), GAP);
+        assert!(centre(&l).1 < 100.0 && centre(&l).0 > 150.0);
+        assert_eq!((l.align_x, l.align_y), (Start, End));
+        let up = [(0.0, 200.0), (300.0, 0.0)];
+        let l = arrow_label(&arrow(&up, "label")).unwrap();
+        near(clearance(&l, up[0], up[1]), GAP);
+        assert!(centre(&l).1 < 100.0 && centre(&l).0 < 150.0);
+        assert_eq!((l.align_x, l.align_y), (End, End));
+    }
+
+    #[test]
+    fn within_a_degree_of_vertical_counts_as_vertical_and_a_zero_length_arrow_as_horizontal() {
+        // tan 0.9° ≈ 0.0157, tan 2° ≈ 0.035.
+        let l = arrow_label(&arrow(&[(0.0, 0.0), (4.7, 300.0)], "x")).unwrap();
+        assert_eq!((l.align_x, l.align_y), (Start, Middle));
+        near(clearance(&l, (0.0, 0.0), (4.7, 300.0)), GAP);
+        let l = arrow_label(&arrow(&[(0.0, 0.0), (10.5, 300.0)], "x")).unwrap();
+        assert_eq!(l.align_y, End, "sloped");
+        let l = arrow_label(&arrow(&[(50.0, 50.0), (50.0, 50.0)], "dot")).unwrap();
+        assert_eq!((l.align_x, l.align_y), (Middle, End));
+        near(centre(&l).0, 50.0);
+        near(l.origin.y + l.size.y, 50.0 - GAP);
+    }
+
+    #[test]
+    fn labels_take_the_longest_segment_and_ties_the_one_nearest_the_middle() {
+        let bends = [(0.0, 0.0), (40.0, 0.0), (40.0, 200.0), (100.0, 200.0), (100.0, 260.0)];
+        let l = arrow_label(&arrow(&bends, "x")).unwrap();
+        near(l.origin.x, 40.0 + GAP);
+        near(centre(&l).1, 100.0);
+        // Two equally long, as near the middle as each other: the earlier one.
+        let l = arrow_label(&arrow(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)], "x")).unwrap();
+        near(centre(&l).0, 50.0);
+        // Three: the middle one, though 0.4 shorter than the first.
+        let l = arrow_label(&arrow(&[(0.0, 0.0), (100.4, 0.0), (100.4, 100.0), (200.4, 100.0)], "x")).unwrap();
+        near(centre(&l).1, 50.0);
+        // A very short arrow still shows the whole label, clear of it.
+        let short = [(0.0, 0.0), (3.0, 0.0)];
+        let l = arrow_label(&arrow(&short, "a long label")).unwrap();
+        near(clearance(&l, short[0], short[1]), GAP);
+        assert!(l.size.x > 100.0 && l.lines == ["a long label"]);
+    }
+
+    #[test]
+    fn a_label_moves_to_the_other_side_only_when_that_one_is_clear() {
+        // A tight U: the arms stand above the bottom, where the label would go.
+        let u = [(0.0, -40.0), (0.0, 0.0), (60.0, 0.0), (60.0, -40.0)];
+        let l = arrow_label(&arrow(&u, "hello world")).unwrap();
+        near(l.origin.y, GAP);
+        assert_eq!(l.align_y, Start);
+        // Arms on both sides: it stays above.
+        let z = [(0.0, -40.0), (0.0, 0.0), (60.0, 0.0), (60.0, 40.0)];
+        let l = arrow_label(&arrow(&z, "hello world")).unwrap();
+        near(l.origin.y + l.size.y, -GAP);
+    }
+
+    #[test]
+    fn labels_wrap_at_200_units_keeping_typed_breaks() {
+        let l = arrow_label(&arrow(&[(0.0, 0.0), (300.0, 0.0)], "the quick brown fox jumps over the lazy dog\n\nend")).unwrap();
+        assert!(l.lines.len() > 3 && l.size.x <= ARROW_LABEL_WRAP, "{:?}", l.lines);
+        assert_eq!(l.lines[l.lines.len() - 2..], ["".to_string(), "end".to_string()]);
+        near(l.size.y, l.lines.len() as f32 * 25.0);
+        let l = arrow_label(&arrow(&[(0.0, 0.0), (300.0, 0.0)], &"W".repeat(30))).unwrap();
+        assert!(l.lines.len() > 2 && l.size.x <= ARROW_LABEL_WRAP);
+        assert_eq!(l.lines.concat(), "W".repeat(30));
+    }
+
+    #[test]
+    fn whitespace_never_widens_a_label() {
+        let lines = |text: &str| {
+            let l = arrow_label(&arrow(&[(0.0, 0.0), (300.0, 0.0)], text)).unwrap();
+            assert!(l.size.x <= ARROW_LABEL_WRAP, "{}", l.size.x);
+            l.lines
+        };
+        let pad = " ".repeat(19_999);
+        assert_eq!(lines(&format!("{pad}x")), ["x"]);
+        assert_eq!(lines(&format!("a\n{pad}\nb")), ["a", "", "b"]);
+        assert_eq!(lines(&format!("a{pad}b")), ["a", "b"]);
+        assert_eq!(lines(&format!("{} x", "\t".repeat(500))), ["x"]);
+        assert_eq!(lines("  x"), ["  x"], "indentation that fits stays");
+        let long = lines(&format!("{pad}{}", "W".repeat(30)));
+        assert_eq!(long.concat(), "W".repeat(30));
+    }
+
+    #[test]
+    fn blank_text_has_a_one_line_box_but_no_effect_on_bounds() {
+        let plain = arrow(&[(0.0, 0.0), (300.0, 0.0)], "");
+        let (_, size) = label_box(&plain).unwrap();
+        assert_eq!(size.y, 25.0);
+        let blank = arrow(&[(0.0, 0.0), (300.0, 0.0)], " \n ");
+        assert_eq!(plain.bounds(), blank.bounds());
+        let labelled = arrow(&[(0.0, 0.0), (0.0, 300.0)], "sideways");
+        let (o, s) = label_box(&labelled).unwrap();
+        near(labelled.bounds().1.x, o.x + s.x);
+        let mut line = labelled.clone();
+        line.kind = ElementKind::Line;
+        assert!(label_box(&line).is_none() && arrow_label(&line).is_none());
+        assert!(!ElementKind::Arrow.has_label());
     }
 }

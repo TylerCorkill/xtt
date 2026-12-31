@@ -1,0 +1,163 @@
+//! The shape library catalogue: each library shape is described once, here, and read by the
+//! client and the server (ADR 0039).
+//!
+//! A [`Shape`](crate::ElementKind::Shape) element names its entry in `Element::shape`;
+//! [`get`] or [`of`] finds it, and `None` means "draw, hit and label it as a rectangle".
+//! An entry is written in the coordinates of its default size, `(0, 0)` to
+//! `(width, height)`, and its methods stretch it to any box (see `geometry.rs`).
+//!
+//! A pack is one file holding a `pub const PACK: Pack` and one line in [`PACKS`].
+//! Ids are saved in boards, so a released id is permanent.
+
+mod flowchart;
+mod geometry;
+mod search;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+#[cfg(test)]
+mod tests;
+
+pub use geometry::{Attachment, Geometry, MIN_TOLERANCE, Path, Rect};
+pub use search::search;
+
+use crate::{Element, ElementKind};
+
+/// Width of a [`Label::Below`] label, in world units: it wraps here whatever the shape's size.
+pub const LABEL_BELOW_WIDTH: f32 = 160.0;
+
+/// Every pack, in the order menus and search list them. When a pack is added, it keeps the
+/// mock's order: flowchart, UML, databases, systems and cloud, networks and security,
+/// hardware, theory, process and wireframe.
+pub const PACKS: &[Pack] = &[flowchart::PACK];
+
+/// A group of shapes.
+#[derive(Debug)]
+pub struct Pack {
+    /// The prefix of its shapes' ids, such as `flow`.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// In the order menus list them.
+    pub shapes: &'static [ShapeDef],
+}
+
+/// One step of a path, in the entry's own coordinates (y down). All positions are absolute.
+/// Every subpath starts with `Move`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seg {
+    Move(f32, f32),
+    Line(f32, f32),
+    /// Cubic Bézier: two control points, then the end.
+    Cubic(f32, f32, f32, f32, f32, f32),
+    /// Elliptical arc as in SVG's `A` with no axis rotation: `rx, ry, large, sweep, x, y`.
+    /// `sweep` is clockwise on screen.
+    Arc(f32, f32, bool, bool, f32, f32),
+    /// Closes the subpath back to its `Move`.
+    Close,
+}
+
+/// The side of the shape an attachment point faces: where an elbow arrow leaves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+/// A place arrows attach.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pin {
+    pub x: f32,
+    pub y: f32,
+    pub side: Side,
+}
+
+/// Where a shape's label goes. Areas are raw, in the entry's coordinates: callers take off
+/// padding and stroke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Label {
+    /// Centred both ways in the area.
+    Centred(Rect),
+    /// Starts at the top left of the area.
+    TopLeft(Rect),
+    /// Below the shape, outside its box: centred, [`LABEL_BELOW_WIDTH`] wide, growing down
+    /// with its text. It never resizes the shape.
+    Below,
+    /// The shape takes no label.
+    None,
+}
+
+/// One catalogue entry. Write it as `ShapeDef { id: …, ..ShapeDef::DEFAULT }`, so a new
+/// setting doesn't touch the packs that don't use it.
+#[derive(Debug)]
+pub struct ShapeDef {
+    /// Such as `flow.database`. Passes [`crate::validate::shape_id`].
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Other words people search for, lowercase and space-separated.
+    pub words: &'static str,
+    /// Default size, and the coordinate space of everything below.
+    pub width: f32,
+    pub height: f32,
+    /// Closed contours that don't overlap; the shape is their union. Filled, stroked (unless
+    /// `edges` says otherwise), hit and attached to. Empty: the shape is only `lines`.
+    pub outline: &'static [Seg],
+    /// What is stroked of an outline that is filled but not fully stroked. `None`: all of it.
+    pub edges: Option<&'static [Seg]>,
+    /// Extra lines: stroked, never filled.
+    pub lines: &'static [Seg],
+    /// Closed contours filled in the stroke colour, such as a hub's dots.
+    pub details: &'static [Seg],
+    pub label: Label,
+    pub pins: &'static [Pin],
+    /// A new element starts with no fill.
+    pub no_fill: bool,
+    /// A new element starts dashed.
+    pub dashed: bool,
+    /// The label area is inside the box but not inside the outline, such as a checkbox's.
+    pub label_outside_outline: bool,
+    /// Arrows attach only at `pins`, not along the outline.
+    pub pins_only: bool,
+    /// The label changes the size by the entry's own rule, not the general grow-to-fit.
+    pub own_label_sizing: bool,
+}
+
+impl ShapeDef {
+    pub const DEFAULT: ShapeDef = ShapeDef {
+        id: "",
+        name: "",
+        words: "",
+        width: 0.0,
+        height: 0.0,
+        outline: &[],
+        edges: None,
+        lines: &[],
+        details: &[],
+        label: Label::None,
+        pins: &[],
+        no_fill: false,
+        dashed: false,
+        label_outside_outline: false,
+        pins_only: false,
+        own_label_sizing: false,
+    };
+}
+
+/// Every shape in the library, in pack order.
+pub fn all() -> impl Iterator<Item = &'static ShapeDef> {
+    PACKS.iter().flat_map(|p| p.shapes)
+}
+
+/// The entry with exactly this id. With the `testing` feature, the `test.*` entries of
+/// [`testing`] are found too (they are never in [`all`]).
+pub fn get(id: &str) -> Option<&'static ShapeDef> {
+    let found = all().find(|s| s.id == id);
+    #[cfg(any(test, feature = "testing"))]
+    let found = found.or_else(|| testing::SHAPES.iter().find(|s| s.id == id));
+    found
+}
+
+/// The entry `el` is drawn as: `None` unless it is a `Shape` with a known id.
+pub fn of(el: &Element) -> Option<&'static ShapeDef> {
+    if el.kind == ElementKind::Shape { get(&el.shape) } else { None }
+}

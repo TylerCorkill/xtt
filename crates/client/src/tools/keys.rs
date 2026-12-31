@@ -8,7 +8,7 @@ use super::segments::{AUTOMATIC_AGAIN, SQUARE_EPS, orientation};
 use super::*;
 use super::bends;
 use super::ends::{EndPath, NewEnd, path_and_shapes};
-use crate::ui::format::kind_label;
+use crate::ui::format::element_label;
 use xtt_doc::validate::MAX_WAYPOINTS;
 
 /// How far inside the view (screen px) an off-screen handle is brought.
@@ -261,7 +261,7 @@ impl Tools {
             Some(s) => {
                 let text = s.text.split_whitespace().collect::<Vec<_>>().join(" ");
                 let text = if text.is_empty() { text } else { format!(" \"{text}\"") };
-                format!("{name}, attached to {}{text}", kind_label(s.kind))
+                format!("{name}, attached to {}{text}", element_label(s))
             }
             None => format!("{name}, free"),
         }
@@ -348,11 +348,11 @@ impl Tools {
             Some(s) if pins::pinnable(s.kind) => {
                 let pinned = arrows::pins_of(ctx.store, &arrow)[end];
                 // An end that picks its own side is pinned where it is now.
-                let from = pinned.or_else(|| pins::anchor_at(s.kind, &s.transform, to, f32::MIN_POSITIVE));
-                let slid = from.and_then(|from| pins::slide(s.kind, &s.transform, from, way, step));
+                let from = pinned.or_else(|| pins::anchor_at(s, &s.transform, to, f32::MIN_POSITIVE));
+                let slid = from.and_then(|from| pins::slide(s, &s.transform, from, way, step));
                 let Some(anchor) = slid else { return };
                 *(if end == 0 { &mut anchors.start } else { &mut anchors.end }) = Some(anchor);
-                let side = pins::side_name(s.kind, &s.transform, anchor);
+                let side = pins::side_name(s, &s.transform, anchor);
                 if pinned.is_some() { side } else { format!("End pinned. {side}") }
             }
             // Takes no pin.

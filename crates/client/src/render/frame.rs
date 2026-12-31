@@ -18,10 +18,12 @@ use super::paths::{self, Mesh, PathCache};
 use super::style::*;
 use super::text::text_sig;
 use super::{Scene, SelectionBox};
+use crate::camera::Camera;
 use crate::idmap::{IdMap, IdSet};
 use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
-use xtt_doc::geom::{label_box, round_rect_radius};
+use xtt_doc::geom::{LabelAlign, arrow_label, label_box, round_rect_radius};
+use xtt_doc::shapes::{self, Label};
 use xtt_doc::{Color, Element, ElementId, ElementKind, StrokeStyle};
 use xtt_protocol::Rect;
 
@@ -32,6 +34,8 @@ pub const KIND_STICKY: u32 = 3;
 pub const KIND_GRID: u32 = 4;
 /// Flag bit (in `kind`, bit 16): skip stroke.
 pub const FLAG_NO_STROKE: u32 = 1 << 16;
+/// Remote-selection outlines of library shapes drawn along their paths, per frame.
+pub(crate) const MAX_SHAPE_OUTLINES: usize = 300;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -51,6 +55,7 @@ pub struct ShapeInstance {
 pub enum Align {
     Left,
     Center,
+    Right,
 }
 
 /// A text to draw. The string itself isn't copied: it was handed to [`TextSink::shape`] while
@@ -128,6 +133,9 @@ pub struct OverlayData {
     pub shapes: Vec<ShapeInstance>,
     /// Indices start at 0 (relative to this mesh's own vertices).
     pub mesh: Mesh,
+    /// How many of `mesh`'s indices (the first ones) are drawn beneath `shapes`: the preview
+    /// and library shapes' outlines, so handles and attach dots sit on top of them.
+    pub mesh_under: u32,
     pub texts: Vec<TextItem>,
 }
 
@@ -137,6 +145,7 @@ impl OverlayData {
         self.shapes.clear();
         self.mesh.verts.clear();
         self.mesh.indices.clear();
+        self.mesh_under = 0;
         self.texts.clear();
     }
 }
@@ -154,8 +163,13 @@ pub enum Pipe {
     Text = 2,
 }
 
-pub fn pipe_of(kind: ElementKind) -> Pipe {
-    match kind {
+/// A library shape is drawn from its catalogue paths; a `Shape` with an unknown id is a
+/// rectangle like the built-in one.
+pub fn pipe_of(el: &Element) -> Pipe {
+    if shapes::of(el).is_some() {
+        return Pipe::Path;
+    }
+    match el.kind {
         ElementKind::Rectangle
         | ElementKind::RoundedRectangle
         | ElementKind::Ellipse
@@ -207,14 +221,27 @@ pub fn element_aabb(el: &Element) -> Rect {
     r
 }
 
-/// Estimated world extent of a shape's label: its [`label_box`], grown (about the centre,
-/// as the renderer centres it) to the estimated height of the wrapped text.
+/// The placement of a library shape's label when it isn't centred: top left or below.
+fn top_anchored(el: &Element) -> Option<Label> {
+    shapes::of(el).map(|d| d.label).filter(|l| matches!(l, Label::TopLeft(_) | Label::Below))
+}
+
+/// Estimated world extent of a shape's label: its [`label_box`], grown (as the renderer
+/// places the text: about the centre, or downwards) to the estimated height of the wrapped text.
 pub fn label_rect(el: &Element) -> Option<Rect> {
+    if el.kind == ElementKind::Arrow && el.text.trim().is_empty() {
+        return None;
+    }
     let (o, s) = label_box(el)?;
+    // An arrow's box already fits its wrapped lines.
+    if el.kind == ElementKind::Arrow {
+        return Some(Rect { x: o.x, y: o.y, w: s.x, h: s.y });
+    }
     let fs = el.font_size.max(0.1);
     let lines: f32 = el.text.split('\n').map(|l| (l.chars().count() as f32 * fs * 0.55 / s.x).ceil().max(1.0)).sum();
     let h = (lines * fs * LINE_HEIGHT).max(s.y);
-    Some(Rect { x: o.x, y: o.y + (s.y - h) * 0.5, w: s.x, h })
+    let y = if top_anchored(el).is_some() { o.y } else { o.y + (s.y - h) * 0.5 };
+    Some(Rect { x: o.x, y, w: s.x, h })
 }
 
 fn rect_union(a: Rect, b: Rect) -> Rect {
@@ -392,6 +419,42 @@ fn shape_instance(el: &Element, theme: Theme) -> ShapeInstance {
     }
 }
 
+/// Text item for an arrow's label, and its wrapped lines: the box and breaks come from
+/// `xtt-doc`, so the board, hit testing and the editor agree.
+fn arrow_text(el: &Element, version: u64, theme: Theme) -> Option<(TextItem, String)> {
+    if el.text.trim().is_empty() {
+        return None;
+    }
+    let l = arrow_label(el)?;
+    let align = match l.align_x {
+        LabelAlign::Start => Align::Left,
+        LabelAlign::Middle => Align::Center,
+        LabelAlign::End => Align::Right,
+    };
+    let text = l.lines.join("\n");
+    let wrap = Some(l.size.x);
+    let item = TextItem {
+        key: el.id.0.as_u128(),
+        sig: text_sig(&text, version, el.font_size, wrap, align),
+        x: l.origin.x,
+        y: l.origin.y,
+        font_size: el.font_size,
+        wrap,
+        align,
+        vcenter: None,
+        color: paths::with_opacity(theme.color(el.stroke_color), el.opacity),
+    };
+    Some((item, text))
+}
+
+/// Shape and queue the label of arrow `el`, if it has one.
+fn push_arrow_text(el: &Element, version: u64, theme: Theme, text: &mut dyn TextSink, out: &mut Vec<TextItem>) {
+    if let Some((item, lines)) = arrow_text(el, version, theme) {
+        text.shape(&item, &lines);
+        out.push(item);
+    }
+}
+
 /// Text item for a Text/Sticky element or a shape's label. `version` is its store version
 /// (0 = unknown).
 fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
@@ -414,7 +477,12 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
         ),
         _ => {
             let (o, s) = label_box(el)?;
-            (o.x, o.y, Some(s.x), Align::Center, Some(s.y), paths::with_opacity(theme.color(el.stroke_color), el.opacity))
+            let (align, vcenter) = match top_anchored(el) {
+                Some(Label::TopLeft(_)) => (Align::Left, None),
+                Some(_) => (Align::Center, None),
+                None => (Align::Center, Some(s.y)),
+            };
+            (o.x, o.y, Some(s.x), align, vcenter, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
         }
     };
     let sig = text_sig(&el.text, version, el.font_size, wrap, align);
@@ -472,7 +540,7 @@ pub fn build_content(
             label_rect(e)
         };
         els.push((e, v));
-        items.push(LayerItem { rect, pipe: pipe_of(e.kind), text_rect });
+        items.push(LayerItem { rect, pipe: pipe_of(e), text_rect });
     }
     out.elements = els.len() as u32;
 
@@ -495,19 +563,22 @@ pub fn build_content(
         let t0 = out.texts.len();
         for &i in members {
             let e = els[i].0;
-            if pipe_of(e.kind) == Pipe::Shape {
+            if pipe_of(e) == Pipe::Shape {
                 out.shapes.push(shape_instance(e, theme));
             }
         }
         for &i in members {
             let (e, v) = els[i];
-            if pipe_of(e.kind) == Pipe::Path {
+            if pipe_of(e) == Pipe::Path {
                 let m = cache.get(e, v, tol_bucket, theme);
                 out.mesh.extend(m);
             }
         }
         for &i in members {
             let (e, v) = els[i];
+            if e.kind == ElementKind::Arrow && ov.editing_text != Some(e.id) {
+                push_arrow_text(e, v, theme, text, &mut out.texts);
+            }
             if (matches!(e.kind, ElementKind::Text | ElementKind::Sticky) || (e.kind.has_label() && !e.text.is_empty()))
                 && ov.editing_text != Some(e.id)
                 && let Some(t) = text_item(e, v, theme)
@@ -536,11 +607,15 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
     // The element being drawn (live pen stroke), on top of the content. It changes every
     // frame while the content doesn't, so it lives here rather than in the cached content.
     if let Some(p) = &ov.preview {
-        match pipe_of(p.kind) {
+        match pipe_of(p) {
             Pipe::Shape => out.shapes.push(shape_instance(p, ov.theme)),
             Pipe::Path => {
                 let (bucket, _) = paths::tolerance_for_zoom(zoom * cam.dpr.max(0.5));
                 out.mesh.extend(cache.get_live(p, bucket, ov.theme));
+                // An arrow previewed in pick mode keeps its label.
+                if p.kind == ElementKind::Arrow {
+                    push_arrow_text(p, 0, ov.theme, text, &mut out.texts);
+                }
             }
             Pipe::Text => {
                 if let Some(t) = text_item(p, 0, ov.theme) {
@@ -551,18 +626,33 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
         }
     }
 
+    cache.begin_outlines();
+    let view = cam.view_rect();
+    let mut shape_outlines = 0;
     for (id, color) in &ov.remote_selections {
-        if let Some(e) = src.get(*id) {
-            out.shapes.push(element_outline(e, zoom, *color, REMOTE_SEL_STROKE_PX, REMOTE_SEL_OFFSET_PX));
+        if let Some(e) = src.get(*id)
+            && outline_in_view(e, zoom, view, REMOTE_SEL_STROKE_PX + REMOTE_SEL_OFFSET_PX)
+        {
+            if shapes::of(e).is_some() {
+                shape_outlines += 1;
+            }
+            // Peers may select thousands: past the cap, a library shape gets its box.
+            if shape_outlines > MAX_SHAPE_OUTLINES {
+                out.shapes.push(element_outline(e, zoom, *color, REMOTE_SEL_STROKE_PX, REMOTE_SEL_OFFSET_PX));
+            } else {
+                push_outline(out, cache, e, cam, *color, REMOTE_SEL_STROKE_PX, REMOTE_SEL_OFFSET_PX);
+            }
         }
     }
     if let Some(e) = ov.hover.and_then(|h| src.get(h)) {
-        out.shapes.push(element_outline(e, zoom, with_alpha(accent, HOVER_ALPHA), HOVER_STROKE_PX, 1.0));
+        push_outline(out, cache, e, cam, with_alpha(accent, HOVER_ALPHA), HOVER_STROKE_PX, 1.0);
     }
     let attach = ov.attach.and_then(|a| src.get(a.id).map(|e| (a, e)));
     if let Some((_, e)) = attach {
-        out.shapes.push(element_outline(e, zoom, accent, ATTACH_STROKE_PX, 1.0));
+        push_outline(out, cache, e, cam, accent, ATTACH_STROKE_PX, 1.0);
     }
+    cache.end_outlines();
+    out.mesh_under = out.mesh.indices.len() as u32;
     if let Some(m) = ov.marquee {
         let (x, y, w, h) = (m.x.min(m.x + m.w), m.y.min(m.y + m.h), m.w.abs(), m.h.abs());
         out.shapes.push(ShapeInstance {
@@ -684,7 +774,7 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
     // Above the handles: the end being dragged sits on the point it snaps to.
     if let Some((a, e)) = attach.filter(|a| a.0.dots) {
         let r = ATTACH_DOT_RADIUS_PX / zoom;
-        for (i, p) in pins::dots(e.kind, &e.transform, zoom).into_iter().flatten().enumerate() {
+        for (i, p) in pins::dots(e, &e.transform, zoom).into_iter().flatten().enumerate() {
             out.shapes.push(ShapeInstance {
                 center: [p.x, p.y],
                 half: [r, r],
@@ -765,6 +855,27 @@ fn outline_rect(center: [f32; 2], half: [f32; 2], rotation: f32, kind: u32, radi
     ShapeInstance { center, half, params: [rotation, sw, radius, 1.0], kind, fill: [0; 4], stroke: color.0, _pad: 0 }
 }
 
+/// Whether the outline of `el`, up to `reach_px` outside it, may show in `view`: the circle
+/// round its box, so no labels or paths are measured.
+fn outline_in_view(el: &Element, zoom: f32, view: Rect, reach_px: f32) -> bool {
+    let t = &el.transform;
+    let r = t.w.hypot(t.h) * 0.5 + el.stroke_width.max(0.0) + reach_px / zoom;
+    let (cx, cy) = (t.x + t.w * 0.5, t.y + t.h * 0.5);
+    intersects(&Rect { x: cx - r, y: cy - r, w: r * 2.0, h: r * 2.0 }, &view)
+}
+
+/// Draw [`element_outline`], or for a library shape a mesh along its catalogue outline.
+fn push_outline(out: &mut OverlayData, cache: &mut PathCache, el: &Element, cam: &Camera, color: Color, px: f32, offset_px: f32) {
+    let zoom = cam.zoom.max(1e-4);
+    let Some(def) = shapes::of(el) else {
+        out.shapes.push(element_outline(el, zoom, color, px, offset_px));
+        return;
+    };
+    let (bucket, _) = paths::tolerance_for_zoom(zoom * cam.dpr.max(0.5));
+    let grow = el.stroke_width.max(0.0) * 0.5 + offset_px / zoom;
+    out.mesh.extend(cache.outline(def, el, grow, px / zoom, color.0, bucket));
+}
+
 /// Outline following the element's own shape (for hover / remote selection).
 pub fn element_outline(el: &Element, zoom: f32, color: Color, px: f32, offset_px: f32) -> ShapeInstance {
     let t = &el.transform;
@@ -818,7 +929,6 @@ pub fn estimate_width(text: &str, font_size: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera::Camera;
     use crate::render::{Overlay, RemoteCursor, SliceSource};
     use xtt_doc::{Point, Transform};
 
@@ -929,7 +1039,7 @@ mod tests {
         let mut e = el(ElementKind::RoundedRectangle, 10.0, 20.0);
         e.fill_color = Color([10, 20, 30, 255]);
         e.stroke_style = StrokeStyle::Dashed;
-        assert_eq!(pipe_of(e.kind), Pipe::Shape);
+        assert_eq!(pipe_of(&e), Pipe::Shape);
         let s = shape_instance(&e, Theme::Light);
         assert_eq!(s.kind & 0xff, KIND_RECT);
         assert_eq!((s.kind >> 8) & 0xff, 1);
@@ -979,6 +1089,37 @@ mod tests {
         // The label is hidden while it's being edited.
         let f = build(&[r.clone()], &Overlay { editing_text: Some(r.id), ..Default::default() });
         assert!(f.content.texts.is_empty());
+    }
+
+    #[test]
+    fn arrow_labels_are_upright_text_aligned_toward_the_line() {
+        let mut a = el(ElementKind::Arrow, 0.0, 0.0);
+        a.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 0.0, y: 200.0 }];
+        a.stroke_color = Color([200, 10, 10, 255]);
+        a.opacity = 0.5;
+        let plain = build(&[a.clone()], &Overlay::default());
+        a.text = "  \n ".into();
+        let blank = build(&[a.clone()], &Overlay::default());
+        assert!(blank.content.texts.is_empty());
+        assert_eq!((blank.content.layers.len(), blank.content.mesh.verts.len()), (plain.content.layers.len(), plain.content.mesh.verts.len()));
+        assert_eq!(element_aabb(&a), element_aabb(&Element { text: String::new(), ..a.clone() }));
+
+        a.text = "yes".into();
+        let f = build(&[a.clone()], &Overlay::default());
+        let [t] = &f.content.texts[..] else { panic!("one text") };
+        let (o, s) = label_box(&a).unwrap();
+        assert_eq!((t.x, t.y, t.wrap, t.vcenter, t.align), (o.x, o.y, Some(s.x), None, Align::Left));
+        let want = paths::with_opacity(Theme::Light.color(a.stroke_color), 0.5);
+        assert_eq!(t.color, want);
+        assert!(contains(&element_aabb(&a), &Rect { x: o.x, y: o.y, w: s.x, h: s.y }));
+        let f = build(&[a.clone()], &Overlay { editing_text: Some(a.id), ..Default::default() });
+        assert!(f.content.texts.is_empty(), "hidden while edited");
+        // A previewed arrow keeps it.
+        let f = build(&[a.clone()], &Overlay { preview: Some(a.clone()), ..Default::default() });
+        assert_eq!((f.content.texts.len(), f.overlay.texts.len()), (0, 1));
+        // A plain line has none.
+        a.kind = ElementKind::Line;
+        assert!(build(&[a], &Overlay::default()).content.texts.is_empty());
     }
 
     #[test]

@@ -2,7 +2,9 @@
 
 use crate::net::{ConnState, Denied};
 use crate::tools::Tool;
-use xtt_doc::{Arrowheads, Color, ElementKind, Field, Routing, StrokeStyle};
+use std::fmt::Write as _;
+use xtt_doc::shapes::ShapeDef;
+use xtt_doc::{Arrowhead, Color, Element, ElementKind, Field, Routing, StrokeStyle};
 
 /// `#rrggbbaa` / `#rrggbb` → Color.
 pub fn parse_hex_color(s: &str) -> Option<Color> {
@@ -129,25 +131,49 @@ pub fn style_field(style: &str, value: &str) -> Option<Field> {
             "elbow" => Routing::Elbow,
             _ => return None,
         }),
-        "arrowheads" => Field::Arrowheads(match value {
-            "none" => Arrowheads::NONE,
-            "start" => Arrowheads::START,
-            "end" => Arrowheads::END,
-            "both" => Arrowheads::BOTH,
-            _ => return None,
-        }),
         _ => return None,
     })
 }
 
-/// `data-value` of the arrowheads segment showing `a`.
-pub fn arrowheads_value(a: Arrowheads) -> &'static str {
-    match a {
-        Arrowheads::NONE => "none",
-        Arrowheads::START => "start",
-        Arrowheads::BOTH => "both",
-        _ => "end",
-    }
+/// `data-value` and name of each arrowhead, in the order the style panel offers them.
+const HEADS: [(Arrowhead, &str, &str); 12] = [
+    (Arrowhead::None, "none", "No head"),
+    (Arrowhead::Arrow, "arrow", "Arrow"),
+    (Arrowhead::FilledTriangle, "filled-triangle", "Filled triangle"),
+    (Arrowhead::OpenTriangle, "open-triangle", "Open triangle"),
+    (Arrowhead::FilledDiamond, "filled-diamond", "Filled diamond"),
+    (Arrowhead::OpenDiamond, "open-diamond", "Open diamond"),
+    (Arrowhead::Circle, "circle", "Circle"),
+    (Arrowhead::Bar, "bar", "Bar"),
+    (Arrowhead::ExactlyOne, "exactly-one", "Exactly one"),
+    (Arrowhead::ZeroOrOne, "zero-or-one", "Zero or one"),
+    (Arrowhead::OneOrMany, "one-or-many", "One or many"),
+    (Arrowhead::ZeroOrMany, "zero-or-many", "Zero or many"),
+];
+
+/// Which end of an arrow a `data-style` of `head-start` or `head-end` sets (true: the start,
+/// the first point), and the head its `data-value` names.
+pub fn head_choice(style: &str, value: &str) -> Option<(bool, Arrowhead)> {
+    let start = match style {
+        "head-start" => true,
+        "head-end" => false,
+        _ => return None,
+    };
+    HEADS.iter().find(|h| h.1 == value).map(|h| (start, h.0))
+}
+
+fn head_entry(head: Arrowhead) -> &'static (Arrowhead, &'static str, &'static str) {
+    HEADS.iter().find(|h| h.0 == head).unwrap_or(&HEADS[0])
+}
+
+/// `data-value` of the choice showing `head`.
+pub fn head_value(head: Arrowhead) -> &'static str {
+    head_entry(head).1
+}
+
+/// The name of `head` on screen.
+pub fn head_name(head: Arrowhead) -> &'static str {
+    head_entry(head).2
 }
 
 /// `data-value` of the arrow type segment showing `r`.
@@ -172,10 +198,10 @@ pub fn num_value(v: f32) -> String {
 }
 
 /// Style-panel groups relevant to these element kinds (DESIGN.md: `font` only for
-/// text/sticky and selected shapes, for their label; `fill` not for line/arrow/pen/text). `layers`/`actions` need a selection, and
+/// text/sticky, selected shapes and selected labelled arrows, for their label; `fill` not for line/arrow/pen/text). `layers`/`actions` need a selection, and
 /// so do `routing` and `arrowheads` (selected arrows; new arrows are elbow, and the arrow
 /// tool's variant decides their heads).
-pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static str> {
+pub fn style_groups(kinds: &[ElementKind], has_selection: bool, labelled_arrow: bool) -> Vec<&'static str> {
     let mut g = Vec::new();
     let all = |f: fn(ElementKind) -> bool| !kinds.is_empty() && kinds.iter().all(|k| f(*k));
     let any = |f: fn(ElementKind) -> bool| kinds.iter().any(|k| f(*k));
@@ -198,7 +224,9 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
         g.push("arrowheads");
     }
     // Selected shapes size their label (drawing a shape doesn't need the control).
-    if any(|k| matches!(k, ElementKind::Text | ElementKind::Sticky)) || (has_selection && any(ElementKind::has_label)) {
+    if any(|k| matches!(k, ElementKind::Text | ElementKind::Sticky))
+        || (has_selection && (any(ElementKind::has_label) || labelled_arrow))
+    {
         g.push("font");
     }
     g.push("opacity");
@@ -236,6 +264,35 @@ pub fn tool_kind(t: Tool) -> Option<ElementKind> {
     })
 }
 
+/// Spoken name of an element: a library shape's catalogue name, else its kind.
+pub fn element_label(e: &Element) -> &'static str {
+    xtt_doc::shapes::of(e).map_or_else(|| kind_label(e.kind), |d| d.name)
+}
+
+/// SVG `viewBox` and path data of a library shape's menu picture, at its catalogue size:
+/// the stroked outline and the extra lines, and (filled) its details.
+pub fn shape_icon(def: &ShapeDef) -> (String, String, String) {
+    let bx = xtt_doc::shapes::Rect { x: 0.0, y: 0.0, w: def.width, h: def.height };
+    let d = |paths: &[xtt_doc::shapes::Path]| {
+        let mut out = String::new();
+        for path in paths {
+            for (i, p) in path.points.iter().enumerate() {
+                let _ = write!(out, "{}{} {}", if i == 0 { 'M' } else { 'L' }, num_value(p.x), num_value(p.y));
+            }
+            if path.closed {
+                out.push('Z');
+            }
+        }
+        out
+    };
+    let pad = 4.0;
+    let view = format!("{} {} {} {}", -pad, -pad, def.width + 2.0 * pad, def.height + 2.0 * pad);
+    match def.geometry(bx, 0.5) {
+        Some(g) => (view, d(g.stroked()) + &d(&g.lines), d(&g.details)),
+        None => (view, String::new(), String::new()),
+    }
+}
+
 pub fn kind_label(k: ElementKind) -> &'static str {
     match k {
         ElementKind::Rectangle => "Rectangle",
@@ -266,17 +323,22 @@ mod tests {
     }
 
     #[test]
-    fn arrowheads_style() {
-        for (v, a) in [("none", Arrowheads::NONE), ("start", Arrowheads::START), ("end", Arrowheads::END), ("both", Arrowheads::BOTH)] {
-            assert_eq!(style_field("arrowheads", v), Some(Field::Arrowheads(a)));
-            assert_eq!(arrowheads_value(a), v);
+    fn arrowhead_choices() {
+        for head in Arrowhead::ALL {
+            let v = head_value(head);
+            assert_eq!(head_choice("head-start", v), Some((true, head)));
+            assert_eq!(head_choice("head-end", v), Some((false, head)));
+            assert!(!head_name(head).is_empty());
         }
-        assert_eq!(style_field("arrowheads", "left"), None);
-        // Only for selected arrows: not for the tool alone, nor for other kinds.
-        assert!(style_groups(&[ElementKind::Arrow], true).contains(&"arrowheads"));
-        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true).contains(&"arrowheads"));
-        assert!(!style_groups(&[ElementKind::Arrow], false).contains(&"arrowheads"));
-        assert!(!style_groups(&[ElementKind::Line], true).contains(&"arrowheads"));
+        assert_eq!(HEADS.map(|h| h.0), Arrowhead::ALL, "offered in the ticket's order");
+        assert_eq!((head_value(Arrowhead::ZeroOrOne), head_name(Arrowhead::None)), ("zero-or-one", "No head"));
+        assert_eq!(head_choice("head-end", "left"), None);
+        assert_eq!(head_choice("width", "none"), None);
+        assert_eq!(style_field("head-end", "none"), None, "an end is not a whole field");
+        assert!(style_groups(&[ElementKind::Arrow], true, false).contains(&"arrowheads"));
+        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true, false).contains(&"arrowheads"));
+        assert!(!style_groups(&[ElementKind::Arrow], false, false).contains(&"arrowheads"));
+        assert!(!style_groups(&[ElementKind::Line], true, false).contains(&"arrowheads"));
     }
 
     #[test]
@@ -287,10 +349,10 @@ mod tests {
         }
         assert_eq!(style_field("routing", "curved"), None);
         // Only for a selection that has an arrow: not for the arrow tool alone.
-        assert!(style_groups(&[ElementKind::Arrow], true).contains(&"routing"));
-        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true).contains(&"routing"));
-        assert!(!style_groups(&[ElementKind::Arrow], false).contains(&"routing"));
-        assert!(!style_groups(&[ElementKind::Line], true).contains(&"routing"));
+        assert!(style_groups(&[ElementKind::Arrow], true, false).contains(&"routing"));
+        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true, false).contains(&"routing"));
+        assert!(!style_groups(&[ElementKind::Arrow], false, false).contains(&"routing"));
+        assert!(!style_groups(&[ElementKind::Line], true, false).contains(&"routing"));
     }
 
     #[test]
@@ -375,19 +437,21 @@ mod tests {
 
     #[test]
     fn groups() {
-        let g = style_groups(&[ElementKind::Text], false);
+        let g = style_groups(&[ElementKind::Text], false, false);
         assert!(g.contains(&"font") && !g.contains(&"fill") && !g.contains(&"width"));
-        let g = style_groups(&[ElementKind::Rectangle], true);
+        let g = style_groups(&[ElementKind::Rectangle], true, false);
         assert!(g.contains(&"fill") && g.contains(&"layers") && g.contains(&"font"));
         // The rectangle tool with nothing selected: no label to size yet.
-        assert!(!style_groups(&[ElementKind::Rectangle], false).contains(&"font"));
-        assert!(!style_groups(&[ElementKind::Arrow, ElementKind::Line], true).contains(&"font"));
+        assert!(!style_groups(&[ElementKind::Rectangle], false, false).contains(&"font"));
+        assert!(!style_groups(&[ElementKind::Arrow, ElementKind::Line], true, false).contains(&"font"));
+        assert!(style_groups(&[ElementKind::Arrow], true, true).contains(&"font"), "a labelled arrow");
+        assert!(!style_groups(&[ElementKind::Arrow], true, false).contains(&"font"));
     }
 
     #[test]
     fn unknown_shape_has_the_rectangle_panel_and_its_own_name() {
         for selected in [false, true] {
-            assert_eq!(style_groups(&[ElementKind::Shape], selected), style_groups(&[ElementKind::Rectangle], selected));
+            assert_eq!(style_groups(&[ElementKind::Shape], selected, false), style_groups(&[ElementKind::Rectangle], selected, false));
         }
         assert_eq!(kind_label(ElementKind::Shape), "Shape");
     }

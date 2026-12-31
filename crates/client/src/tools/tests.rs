@@ -380,7 +380,7 @@ fn double_arrow_tool_binds_both_ends_and_heads_are_editable() {
     assert_eq!(h.store.doc.get(arrow).unwrap().arrowheads, Arrowheads::START);
     assert!(!h.store.doc.get(a).unwrap().stamps.contains(xtt_doc::FieldTag::Arrowheads), "rect untouched");
     let (style, mixed) = crate::ui::selection_style(&h.tools.selected_elements(&h.store), h.tools.style);
-    assert_eq!((style.arrowheads, mixed.arrowheads), (Arrowheads::START, false));
+    assert_eq!((style.arrowheads, mixed.head_start, mixed.head_end), (Arrowheads::START, false, false));
     h.cmd(Command::Undo);
     assert_eq!(h.store.doc.get(arrow).unwrap().arrowheads, Arrowheads::BOTH);
     h.cmd(Command::Redo);
@@ -393,7 +393,8 @@ fn double_arrow_tool_binds_both_ends_and_heads_are_editable() {
     assert_eq!(h.store.doc.get(plain).unwrap().arrowheads, Arrowheads::END);
     // Two arrows with different heads read as mixed.
     let els: Vec<_> = [arrow, plain].iter().map(|id| h.store.doc.get(*id).unwrap()).collect();
-    assert!(crate::ui::selection_style(&els, h.tools.style).1.arrowheads);
+    let mixed = crate::ui::selection_style(&els, h.tools.style).1;
+    assert!(mixed.head_start && mixed.head_end);
 
     // Copy / paste and duplicate keep the heads.
     h.tools.select(vec![arrow]);
@@ -413,6 +414,84 @@ fn double_arrow_tool_binds_both_ends_and_heads_are_editable() {
         h.tools.paste(&mut ctx, &old);
     }
     assert_eq!(h.store.doc.get(h.tools.selection[0]).unwrap().arrowheads, Arrowheads::END);
+}
+
+#[test]
+fn copy_paste_and_duplicate_keep_new_heads_at_both_ends() {
+    use xtt_doc::{Arrowhead, Arrowheads};
+    let mut h = H::new();
+    h.tool(Tool::Arrow);
+    h.drag((0.0, 0.0), (200.0, 0.0), NONE);
+    let arrow = h.tools.selection[0];
+    let heads = Arrowheads { start: Arrowhead::FilledDiamond, end: Arrowhead::ZeroOrMany };
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.set_style(&mut ctx, Field::Arrowheads(heads));
+    }
+    let json = h.tools.copy_selection(&h.store).unwrap();
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.paste(&mut ctx, &json);
+    }
+    let pasted = h.tools.selection[0];
+    h.cmd(Command::Duplicate);
+    let copy = h.tools.selection[0];
+    assert!(pasted != arrow && copy != pasted);
+    for id in [arrow, pasted, copy] {
+        assert_eq!(h.store.doc.get(id).unwrap().arrowheads, heads);
+    }
+}
+
+#[test]
+fn the_panel_sets_one_end_and_leaves_each_arrows_other_end() {
+    use xtt_doc::{Arrowhead, Arrowheads};
+    let mut h = H::new();
+    let rect = h.rect(0.0, 0.0, 100.0, 100.0);
+    let arrow = |h: &mut H, y: f32, tool| {
+        h.tool(tool);
+        h.drag((200.0, y), (400.0, y), NONE);
+        h.tools.selection[0]
+    };
+    let one = arrow(&mut h, 0.0, Tool::Arrow);
+    let two = arrow(&mut h, 200.0, Tool::DoubleArrow);
+    let locked = arrow(&mut h, 400.0, Tool::Arrow);
+    h.tools.select(vec![locked]);
+    h.cmd(Command::ToggleLock);
+    let heads = |h: &H, id| h.store.doc.get(id).unwrap().arrowheads;
+    let set = |h: &mut H, start, head| {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.set_head(&mut ctx, start, head);
+    };
+    h.tools.select(vec![rect, one, two, locked]);
+    set(&mut h, true, Arrowhead::FilledDiamond);
+    let diamond = |end| Arrowheads { start: Arrowhead::FilledDiamond, end };
+    assert_eq!(heads(&h, one), diamond(Arrowhead::Arrow));
+    assert_eq!(heads(&h, two), diamond(Arrowhead::Arrow));
+    assert_eq!(heads(&h, locked), Arrowheads::END, "locked arrows are left alone");
+    assert!(!h.store.doc.get(rect).unwrap().stamps.contains(xtt_doc::FieldTag::Arrowheads));
+
+    set(&mut h, false, Arrowhead::None);
+    assert_eq!(heads(&h, one), diamond(Arrowhead::None));
+    assert_eq!(heads(&h, two), diamond(Arrowhead::None));
+    // Picking what is already there adds nothing to undo.
+    set(&mut h, false, Arrowhead::None);
+
+    // One undo per change, each giving every arrow back its own other end.
+    h.cmd(Command::Undo);
+    assert_eq!(heads(&h, one), diamond(Arrowhead::Arrow));
+    h.cmd(Command::Undo);
+    assert_eq!(heads(&h, one), Arrowheads::END);
+    assert_eq!(heads(&h, two), Arrowheads::BOTH);
+    h.cmd(Command::Redo);
+    assert_eq!(heads(&h, two), diamond(Arrowhead::Arrow));
+
+    // Different heads at either end stay apart.
+    h.tools.select(vec![one]);
+    set(&mut h, false, Arrowhead::Circle);
+    assert_eq!(heads(&h, one), diamond(Arrowhead::Circle));
+    // The next arrow drawn takes its heads from its tool, not the last pick.
+    let next = arrow(&mut h, 600.0, Tool::Arrow);
+    assert_eq!(heads(&h, next), Arrowheads::END);
 }
 
 /// Copy and paste keeps the fields that have no tool yet, and clipboards copied before they
@@ -1824,6 +1903,7 @@ mod carry;
 mod dots;
 mod drop;
 mod ends;
+mod finish;
 mod pins;
 mod follow;
 mod segment_drag;
@@ -1834,3 +1914,6 @@ mod reset;
 mod keys;
 mod keep;
 mod key_ends;
+mod labels;
+mod library;
+mod outline;

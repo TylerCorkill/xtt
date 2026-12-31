@@ -21,6 +21,16 @@ pub enum AppEvent {
     Command(crate::tools::Command),
     SetTool(crate::tools::Tool),
     Style(xtt_doc::Field),
+    /// The shapes panel opened, with the pointer at this canvas point, or not on the board.
+    ShapesOpen(Option<xtt_doc::Point>),
+    /// Place a library shape: centred on canvas point `at`, else on the insert point. A drop
+    /// (`exact`) doesn't step aside from what is there.
+    PlaceShape { id: String, at: Option<xtt_doc::Point>, exact: bool },
+    /// A shape is being dragged from the panel over the board at this canvas point (`None`:
+    /// no longer), so peers see the cursor move.
+    ShapeDrag(Option<xtt_doc::Point>),
+    /// The style panel picked a head for one end (`true`: the start) of the selected arrows.
+    Head(bool, xtt_doc::Arrowhead),
     Paste(String),
     /// Text editor lost focus / Escape / ctrl+Enter.
     CommitText,
@@ -99,6 +109,8 @@ mod imp {
         net: Net,
         camera: Camera,
         tools: Tools,
+        /// World position of a drag from the shapes panel, which the canvas doesn't see.
+        shape_drag: Option<Point>,
         overlay: Overlay,
         ui: Ui,
         peers: BTreeMap<ClientId, PeerState>,
@@ -179,6 +191,7 @@ mod imp {
             net,
             camera: Camera::default(),
             tools,
+            shape_drag: None,
             overlay: Overlay::default(),
             ui,
             peers: BTreeMap::new(),
@@ -520,10 +533,12 @@ mod imp {
                     return;
                 }
                 if let Ok(Some(b)) = t.closest("button[data-style]") {
-                    if let (Some(s), Some(v)) = (b.get_attribute("data-style"), b.get_attribute("data-value"))
-                        && let Some(f) = format::style_field(&s, &v)
-                    {
-                        push(&q, AppEvent::Style(f));
+                    if let (Some(s), Some(v)) = (b.get_attribute("data-style"), b.get_attribute("data-value")) {
+                        if let Some(f) = format::style_field(&s, &v) {
+                            push(&q, AppEvent::Style(f));
+                        } else if let Some((start, head)) = format::head_choice(&s, &v) {
+                            push(&q, AppEvent::Head(start, head));
+                        }
                     }
                     return;
                 }
@@ -589,6 +604,35 @@ mod imp {
                 let ta2 = ta.clone();
                 listen::<web_sys::Event>(target, "input", None, move |_| dom::autosize_editor(&ta2))?;
             }
+        }
+
+        // The shapes panel (scripts/shapes-panel.ts), in client coordinates.
+        for ty in ["xtt:shapes-open", "xtt:place-shape", "xtt:shape-drag"] {
+            let (q, o) = (q.clone(), origin.clone());
+            listen::<web_sys::CustomEvent>(&win, ty, None, move |e| {
+                let detail = e.detail();
+                let get = |key: &str| js_sys::Reflect::get(&detail, &key.into()).ok();
+                let num = |key: &str| get(key).and_then(|v| v.as_f64()).map(|v| v as f32);
+                let origin = o.get();
+                let at = num("x").zip(num("y")).map(|(x, y)| Point {
+                    x: x - origin.x,
+                    y: y - origin.y,
+                });
+                push(
+                    &q,
+                    match ty {
+                        "xtt:shapes-open" => AppEvent::ShapesOpen(at),
+                        "xtt:shape-drag" => AppEvent::ShapeDrag(at),
+                        _ => {
+                            let Some(id) = get("id").and_then(|v| v.as_string()) else {
+                                return;
+                            };
+                            let exact = get("exact").is_some_and(|v| v.is_truthy());
+                            AppEvent::PlaceShape { id, at, exact }
+                        }
+                    },
+                );
+            })?;
         }
 
         // Rename, theme, resize.
@@ -741,7 +785,10 @@ mod imp {
             }
 
             // 3. presence: compare in place, build (and clone the selection) only on change
-            let cursor = self.tools.cursor_world().map(|p| [p.x, p.y]);
+            let cursor = self
+                .shape_drag
+                .or(self.tools.cursor_world())
+                .map(|p| [p.x, p.y]);
             let viewport = Some(self.camera.view_rect());
             let tool = self.tools.tool.name();
             let lp = &self.last_presence;
@@ -943,9 +990,33 @@ mod imp {
                     let (tools, mut ctx) = self.ctx();
                     tools.set_tool(tool, &mut ctx);
                 }
+                AppEvent::ShapesOpen(at) => {
+                    let world = at.map(|p| self.camera.screen_to_world(p));
+                    self.tools.open_shapes(world);
+                }
+                AppEvent::PlaceShape { id, at, exact } => {
+                    self.shape_drag = None;
+                    if self.tools.editing.is_some() {
+                        self.commit_text();
+                    }
+                    let Some(def) = xtt_doc::shapes::get(&id) else { return };
+                    let at = at.map(|p| self.camera.screen_to_world(p));
+                    let (tools, mut ctx) = self.ctx();
+                    tools.place_shape(def, at, exact, &mut ctx);
+                    // Announced by the placement, every time: not again by `sync_ui`.
+                    self.last_selection_len = self.tools.selection.len();
+                    let _ = self.canvas.focus();
+                }
+                AppEvent::ShapeDrag(at) => {
+                    self.shape_drag = at.map(|p| self.camera.screen_to_world(p))
+                }
                 AppEvent::Style(field) => {
                     let (tools, mut ctx) = self.ctx();
                     tools.set_style(&mut ctx, field);
+                }
+                AppEvent::Head(start, head) => {
+                    let (tools, mut ctx) = self.ctx();
+                    tools.set_head(&mut ctx, start, head);
                 }
                 AppEvent::Paste(text) => {
                     let (tools, mut ctx) = self.ctx();
@@ -1104,8 +1175,8 @@ mod imp {
             }
             let has_selection = !sel.is_empty();
             let sel_len = sel.len();
-            let one_kind = match sel.as_slice() {
-                [one] => Some(one.kind),
+            let one_label = match sel.as_slice() {
+                [one] => Some(format::element_label(one)),
                 _ => None,
             };
             let element_count = self.store.live_count();
@@ -1120,6 +1191,7 @@ mod imp {
                 straight_disabled: straight_disabled(&self.store, &sel),
                 kinds: &kinds,
                 has_selection,
+                labelled_arrow: sel.iter().any(|e| e.kind == xtt_doc::ElementKind::Arrow && !e.text.trim().is_empty()),
                 can_reset_path: self.tools.can_reset_path(&self.store),
                 zoom: self.camera.zoom,
                 can_undo: self.tools.can_undo(),
@@ -1135,9 +1207,9 @@ mod imp {
             self.ui.sync(&view);
             if sel_len != self.last_selection_len {
                 self.last_selection_len = sel_len;
-                let announce = match (sel_len, one_kind) {
+                let announce = match (sel_len, one_label) {
                     (0, _) => None,
-                    (_, Some(k)) => Some(format!("{} selected", format::kind_label(k))),
+                    (_, Some(label)) => Some(format!("{label} selected")),
                     (n, None) => Some(format!("{n} elements selected")),
                 };
                 if let Some(a) = announce {

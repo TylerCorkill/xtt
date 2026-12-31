@@ -24,6 +24,7 @@ dev: web        ## build client and pages, run server on :8080
 	RUST_LOG=info,xtt_server=debug cargo run -p xtt-server
 test:
 	cargo test --workspace
+	node --experimental-strip-types --test tests/frontend/*.test.mts
 lint: $(NPM_DEPS)
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo clippy -p xtt-client --target wasm32-unknown-unknown -- -D warnings

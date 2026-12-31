@@ -7,9 +7,11 @@ use super::Mixed;
 use crate::camera::Camera;
 use crate::net::Denied;
 use crate::tools::{Style, TextEdit, Tool, ToolGroup};
+use xtt_doc::geom::{ARROW_LABEL_WRAP, LabelAlign};
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
+use xtt_doc::shapes::ShapeDef;
 use xtt_doc::{ClientId, Color, ElementKind, Point};
 
 pub fn window() -> web_sys::Window {
@@ -105,6 +107,8 @@ pub struct View<'a> {
     /// Kinds of the selected elements (or of the active drawing tool).
     pub kinds: &'a [ElementKind],
     pub has_selection: bool,
+    /// A selected arrow has a label, so the text size applies.
+    pub labelled_arrow: bool,
     /// Show the style panel's Reset path (`Tools::can_reset_path`).
     pub can_reset_path: bool,
     pub zoom: f32,
@@ -162,6 +166,7 @@ struct EditorPos {
     rotation: f32,
     kind: ElementKind,
     color: Color,
+    align: (LabelAlign, LabelAlign),
 }
 
 fn px(v: f32) -> String {
@@ -182,7 +187,7 @@ struct Swatch {
 
 /// What [`Ui::sync_style`] reflects: style, mixed, has a selection, kinds, the select tool,
 /// Straight disabled, Reset path shown.
-type StyleKey = (Style, Mixed, bool, Vec<ElementKind>, bool, bool, bool);
+type StyleKey = (Style, Mixed, bool, Vec<ElementKind>, bool, bool, bool, bool);
 
 pub struct Ui {
     pub doc: Document,
@@ -195,6 +200,8 @@ pub struct Ui {
     /// `#rect-menu` / `#arrow-menu` items, one per variant.
     group_items: Vec<(Element, ToolGroup, Tool)>,
     swatches: Vec<Swatch>,
+    /// The Start and End arrowhead buttons (true: start), which show the current head.
+    head_buttons: Vec<(Element, bool)>,
     groups: Vec<(Element, String)>,
     opacity: Option<HtmlInputElement>,
     el: HashMap<&'static str, Element>,
@@ -233,6 +240,7 @@ impl Ui {
                 }
             }
         }
+        build_shapes_panel(&doc);
         let swatches = query_all(&doc, "#style-panel button[data-style]")
             .into_iter()
             .filter_map(|e| {
@@ -240,6 +248,13 @@ impl Ui {
                 let value = e.get_attribute("data-value")?;
                 let sticky = e.get_attribute("data-sticky").map(|s| s == "true");
                 Some(Swatch { el: e, style, value, sticky })
+            })
+            .collect();
+        let head_buttons = query_all(&doc, "#style-panel [data-head-end]")
+            .into_iter()
+            .map(|e| {
+                let start = e.get_attribute("data-head-end").as_deref() == Some("start");
+                (e, start)
             })
             .collect();
         let groups = query_all(&doc, "#style-panel [data-group]")
@@ -270,6 +285,7 @@ impl Ui {
             group_buttons,
             group_items,
             swatches,
+            head_buttons,
             groups,
             el,
             last_tool: None,
@@ -420,6 +436,8 @@ impl Ui {
             && let Some(z) = el.get("zoom-level")
         {
             set_text(z, &zoom_label(v.zoom));
+            // Exact, for the drag outline of the shapes panel.
+            set_attr(z, "data-zoom", &v.zoom.to_string());
         }
         if changed(&mut r.can_undo, v.can_undo)
             && let Some(b) = el.get("btn-undo")
@@ -467,7 +485,7 @@ impl Ui {
     }
 
     fn sync_style(&mut self, v: &View) {
-        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled, v.can_reset_path);
+        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled, v.can_reset_path, v.labelled_arrow);
         if self.last_style.as_ref() == Some(&key) {
             return;
         }
@@ -486,7 +504,7 @@ impl Ui {
             };
             set_attr(p, "data-context", ctx);
         }
-        let groups = style_groups(v.kinds, v.has_selection);
+        let groups = style_groups(v.kinds, v.has_selection, v.labelled_arrow);
         for (g, name) in &self.groups {
             let shown = if name == "path" { v.can_reset_path } else { groups.contains(&name.as_str()) };
             set_hidden(g, !shown);
@@ -502,7 +520,8 @@ impl Ui {
                 "fill" => (v.mixed.fill, color_to_hex(s.fill_color)),
                 "width" => (v.mixed.width, num_value(s.stroke_width)),
                 "dash" => (v.mixed.dash, dash_value(s.stroke_style).to_string()),
-                "arrowheads" => (v.mixed.arrowheads, arrowheads_value(s.arrowheads).to_string()),
+                "head-start" => (v.mixed.head_start, head_value(s.arrowheads.start).to_string()),
+                "head-end" => (v.mixed.head_end, head_value(s.arrowheads.end).to_string()),
                 "routing" => (v.mixed.routing, routing_value(s.routing).to_string()),
                 "font" => (v.mixed.font, num_value(s.font_size)),
                 _ => continue,
@@ -515,6 +534,21 @@ impl Ui {
                 } else {
                     remove_attr(&sw.el, "disabled");
                 }
+            }
+        }
+        for (button, start) in &self.head_buttons {
+            let (mixed, head, end) = if *start {
+                (v.mixed.head_start, s.arrowheads.start, "Start")
+            } else {
+                (v.mixed.head_end, s.arrowheads.end, "End")
+            };
+            let value = if mixed { "mixed" } else { head_value(head) };
+            let name = format!("{end} head: {}", if mixed { "mixed" } else { head_name(head) });
+            set_attr(button, "data-value", value);
+            set_attr(button, "aria-label", &name);
+            set_attr(button, "title", &name);
+            if let Some(u) = button.query_selector("use").ok().flatten() {
+                set_attr(&u, "href", &format!("#i-head-{value}"));
             }
         }
         if let Some(o) = &self.opacity {
@@ -626,6 +660,7 @@ impl Ui {
             rotation: edit.rotation,
             kind: edit.kind,
             color: edit.color,
+            align: edit.align,
         };
         let prev = self.editor_pos.replace(pos.clone());
         let camera_only = match &prev {
@@ -637,7 +672,12 @@ impl Ui {
         let p = camera.world_to_screen(edit.origin);
         let z = camera.zoom;
         let s = ta.style();
-        let _ = s.set_property("left", &px(cx + p.x));
+        // An arrow's label is edited at the width it wraps to, its aligned side on the box's.
+        let (align_x, align_y) = edit.align;
+        // A little under the wrap width: the board's estimate of the text errs wide, so it
+        // breaks lines slightly sooner than the textarea would.
+        let width = if edit.kind == ElementKind::Arrow { ARROW_LABEL_WRAP * 0.96 } else { edit.size.x };
+        let _ = s.set_property("left", &px(cx + p.x + (edit.size.x - width) * align_x.fraction() * z));
         let _ = s.set_property("top", &px(cy + p.y));
         let old_zoom = prev.as_ref().map_or(z, |p| p.camera.zoom);
         if camera_only && old_zoom == z {
@@ -645,16 +685,23 @@ impl Ui {
         }
         let sticky = edit.kind == ElementKind::Sticky;
         let _ = s.set_property("font-size", &px(edit.font_size * z));
-        if edit.kind.has_label() {
-            // A shape's label: the label box's width, centred both ways (`autosize_label`).
+        if is_label(edit.kind) {
+            // A label: a shape's is the label box's width, an arrow's its wrap width, aligned
+            // as `TextEdit::align` says (`autosize_label`).
             // The renderer draws labels upright, so there's no rotation; zooming lays it out again.
             let _ = ta.set_attribute("data-box-h", &(edit.size.y * z).to_string());
-            let _ = s.set_property("width", &px(edit.size.x * z));
+            let _ = ta.set_attribute("data-anchor", &align_y.fraction().to_string());
+            let _ = s.set_property("width", &px(width * z));
             let _ = s.set_property("min-height", "");
             let _ = s.set_property("padding", "0px");
             let _ = s.set_property("box-sizing", "border-box");
             let _ = s.set_property("white-space", "pre-wrap");
-            let _ = s.set_property("text-align", "center");
+            let align = match align_x {
+                LabelAlign::Start => "left",
+                LabelAlign::Middle => "center",
+                LabelAlign::End => "right",
+            };
+            let _ = s.set_property("text-align", align);
             let _ = s.set_property("color", &self.ink_css(edit.color));
             autosize_label(&ta);
             return;
@@ -719,7 +766,7 @@ impl Ui {
         let z = camera.zoom;
         let (w, h) = if kind == ElementKind::Sticky {
             (ta.offset_width() as f32, ta.scroll_height() as f32)
-        } else if kind.has_label() {
+        } else if is_label(kind) {
             (ta.offset_width() as f32, autosize_label(ta))
         } else {
             autosize(ta, false);
@@ -763,12 +810,129 @@ impl Ui {
     }
 }
 
+/// Kinds whose text is edited as a label: shapes and arrows.
+fn is_label(kind: ElementKind) -> bool {
+    kind.has_label() || kind == ElementKind::Arrow
+}
+
 /// `data-kind` of the text editor while editing an element of `kind`.
 fn editor_kind(kind: ElementKind) -> &'static str {
     match kind {
         ElementKind::Sticky => "sticky",
-        k if k.has_label() => "label",
+        k if is_label(k) => "label",
         _ => "text",
+    }
+}
+
+/// Columns of each grid of the shapes panel.
+const SHAPE_COLUMNS: usize = 5;
+
+/// Fill `#shapes-packs` with the catalogue: per pack a heading that opens and closes a grid
+/// of previews. `scripts/shapes-panel.ts` does the rest; this enables `#btn-insert`, which
+/// tells it the panel is ready.
+fn build_shapes_panel(doc: &Document) {
+    const SVG: &str = "http://www.w3.org/2000/svg";
+    let Some(packs) = doc.get_element_by_id("shapes-packs") else {
+        return;
+    };
+    let node = |tag: &str, attrs: &[(&str, &str)]| -> Result<Element, JsValue> {
+        let e = doc.create_element(tag)?;
+        for (name, value) in attrs {
+            e.set_attribute(name, value)?;
+        }
+        Ok(e)
+    };
+    let svg_node = |tag: &str, attrs: &[(&str, &str)]| -> Result<Element, JsValue> {
+        let e = doc.create_element_ns(Some(SVG), tag)?;
+        for (name, value) in attrs {
+            e.set_attribute(name, value)?;
+        }
+        Ok(e)
+    };
+    let tile = |def: &'static ShapeDef| -> Result<Element, JsValue> {
+        let (w, h) = (def.width.to_string(), def.height.to_string());
+        let button = node(
+            "button",
+            &[
+                ("type", "button"),
+                ("class", "shape-tile"),
+                ("tabindex", "-1"),
+                ("data-shape", def.id),
+                ("data-w", &w),
+                ("data-h", &h),
+                ("aria-label", def.name),
+                ("title", def.name),
+            ],
+        )?;
+        let (view, stroked, filled) = shape_icon(def);
+        let svg = svg_node("svg", &[("viewBox", &view), ("aria-hidden", "true")])?;
+        for (class, d) in [("shape-stroke", stroked), ("shape-fill", filled)] {
+            if !d.is_empty() {
+                let path = svg_node("path", &[("class", class), ("d", &d)])?;
+                svg.append_child(&path)?;
+            }
+        }
+        button.append_child(&svg)?;
+        Ok(button)
+    };
+    let pack = |i: usize, pack: &xtt_doc::shapes::Pack| -> Result<(), JsValue> {
+        let open = i == 0;
+        let grid_id = format!("shapes-pack-{}", pack.id);
+        let head = node(
+            "button",
+            &[
+                ("type", "button"),
+                ("class", "shapes-head"),
+                ("aria-expanded", if open { "true" } else { "false" }),
+                ("aria-controls", &grid_id),
+            ],
+        )?;
+        let chevron = svg_node("svg", &[("class", "icon"), ("aria-hidden", "true")])?;
+        let glyph = svg_node("use", &[("href", "#i-chevron")])?;
+        chevron.append_child(&glyph)?;
+        head.append_child(&chevron)?;
+        let name = node("span", &[("class", "shapes-head-name")])?;
+        name.set_text_content(Some(pack.name));
+        head.append_child(&name)?;
+        let count = node("span", &[("class", "shapes-count")])?;
+        count.set_text_content(Some(&pack.shapes.len().to_string()));
+        head.append_child(&count)?;
+        let h3 = node("h3", &[("class", "shapes-pack")])?;
+        h3.append_child(&head)?;
+        packs.append_child(&h3)?;
+
+        let grid = node(
+            "div",
+            &[
+                ("role", "grid"),
+                ("class", "shapes-grid"),
+                ("id", &grid_id),
+                ("aria-label", pack.name),
+            ],
+        )?;
+        if !open {
+            grid.set_attribute("hidden", "")?;
+        }
+        for row in pack.shapes.chunks(SHAPE_COLUMNS) {
+            let line = node("div", &[("role", "row"), ("class", "shapes-row")])?;
+            for def in row {
+                let cell = node("div", &[("role", "gridcell")])?;
+                let button = tile(def)?;
+                cell.append_child(&button)?;
+                line.append_child(&cell)?;
+            }
+            grid.append_child(&line)?;
+        }
+        packs.append_child(&grid)?;
+        Ok(())
+    };
+    for (i, p) in xtt_doc::shapes::PACKS.iter().enumerate() {
+        if let Err(e) = pack(i, p) {
+            web_sys::console::error_1(&e);
+        }
+    }
+    if let Some(b) = doc.get_element_by_id("btn-insert") {
+        set_disabled(&b, false);
     }
 }
 
@@ -782,19 +946,22 @@ pub fn autosize_editor(ta: &HtmlTextAreaElement) {
     }
 }
 
-/// Lay out a shape-label editor: content centred vertically in its box (`data-box-h`, screen
-/// px), or, when taller, the box grown evenly above and below, as the renderer centres it.
+/// Lay out a label editor in its box (`data-box-h`, screen px), keeping the `data-anchor`
+/// side of the text (0 top, ½ middle, 1 bottom) on the box's, as the renderer places it: a
+/// centred label grows evenly above and below, a top one downwards, an arrow's away from
+/// its line.
 /// Returns the content height in screen px.
 pub fn autosize_label(ta: &HtmlTextAreaElement) -> f32 {
     let s = ta.style();
     let box_h = ta.get_attribute("data-box-h").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+    let anchor = ta.get_attribute("data-anchor").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
     let _ = s.set_property("padding-top", "0px");
     let _ = s.set_property("height", "1px");
     let content = ta.scroll_height() as f32;
     let h = box_h.max(content);
-    let _ = s.set_property("padding-top", &px((h - content) * 0.5));
+    let _ = s.set_property("padding-top", &px((h - content) * anchor));
     let _ = s.set_property("height", &px(h));
-    let _ = s.set_property("transform", &format!("translateY({})", px((box_h - h) * 0.5)));
+    let _ = s.set_property("transform", &format!("translateY({})", px((box_h - h) * anchor)));
     content
 }
 

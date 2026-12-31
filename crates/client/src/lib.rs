@@ -17,6 +17,15 @@ pub mod ui;
 
 use wasm_bindgen::prelude::*;
 
+/// Ids of the library shapes a search finds, best first (the shapes panel's search box).
+#[wasm_bindgen]
+pub fn search_shapes(query: &str) -> Vec<String> {
+    xtt_doc::shapes::search(query)
+        .iter()
+        .map(|s| s.id.to_string())
+        .collect()
+}
+
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();

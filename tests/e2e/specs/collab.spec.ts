@@ -57,13 +57,17 @@ test.describe('collaboration (two contexts on one board)', () => {
     await alice.mouse.click(500, 300);
     const heads = alice.locator('#style-panel [data-group="arrowheads"]');
     await expect(heads).toBeVisible();
-    await expect(heads.locator('[aria-pressed="true"]')).toHaveAttribute('data-value', 'both');
-    await heads.locator('[data-value="none"]').click();
+    for (const end of ['start', 'end']) {
+      await expect(heads.locator(`[data-head-end="${end}"]`)).toHaveAttribute('data-value', 'arrow');
+      await heads.locator(`[data-head-end="${end}"]`).click();
+      await heads.locator(`[data-style="head-${end}"][data-value="none"]`).click();
+    }
     await expectExport(request, board, arrowWith('None', 'None'), 'heads removed on the server');
     await alice.keyboard.press('Escape');
     await expect.poll(startWing, { message: 'start head gone in B' }).toBe(0);
     await expect.poll(endWing, { message: 'end head gone in B' }).toBe(0);
     // Undo brings both back, everywhere.
+    await alice.keyboard.press('ControlOrMeta+z');
     await alice.keyboard.press('ControlOrMeta+z');
     await expectExport(request, board, arrowWith('Arrow', 'Arrow'), 'undo restores the heads');
     await expect.poll(startWing, { message: 'start head back in B' }).toBeGreaterThan(3);

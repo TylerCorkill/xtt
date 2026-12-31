@@ -68,7 +68,7 @@ impl SegmentDrag {
 /// The live shapes `arrow`'s ends are attached to.
 fn attached(store: &Store, arrow: &Element) -> [Option<bends::Shape>; 2] {
     [arrow.bindings.start, arrow.bindings.end]
-        .map(|id| id.and_then(|id| store.doc.get_live(id)).map(|s| (s.kind, s.transform)))
+        .map(|id| id.and_then(|id| store.doc.get_live(id)).map(|s| (s.into(), s.transform)))
 }
 
 impl Tools {

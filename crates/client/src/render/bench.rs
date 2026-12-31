@@ -39,12 +39,25 @@ fn stress(n: usize, spacing: f32) -> Vec<Element> {
         .collect()
 }
 
-fn run(spacing: f32, label: &str) {
+/// [`stress`], every element a library shape: the catalogue in turn, without labels.
+fn library(n: usize, spacing: f32) -> Vec<Element> {
+    let defs: Vec<_> = xtt_doc::shapes::all().collect();
+    let mut els = stress(n, spacing);
+    for (i, e) in els.iter_mut().enumerate() {
+        e.kind = ElementKind::Shape;
+        e.shape = defs[i % defs.len()].id.into();
+        e.stroke_style = [StrokeStyle::Solid, StrokeStyle::Solid, StrokeStyle::Dashed, StrokeStyle::Dotted][i % 4];
+        e.points.clear();
+        e.text.clear();
+    }
+    els
+}
+
+fn run(els: Vec<Element>, spacing: f32, label: &str) {
     let Ok(mut h) = pollster::block_on(Headless::new(2560, 1600)) else {
         eprintln!("no GPU adapter; skipping");
         return;
     };
-    let els = stress(5000, spacing);
     let refs: Vec<&Element> = els.iter().collect();
     // Unchanging document: the renderer may keep its content across camera-only frames.
     let source = SliceSource { elements: &refs, version: Some(1) };
@@ -59,6 +72,9 @@ fn run(spacing: f32, label: &str) {
         let scene = Scene { camera: &cam, source: &source, overlay: &ov, background: Color([250, 250, 248, 255]) };
         let t = std::time::Instant::now();
         h.render_sync(&scene);
+        if f == 0 {
+            eprintln!("[{label}] first frame: build {:.2} ms, whole {:.2} ms", h.gpu.stats.build_ms, t.elapsed().as_secs_f64() * 1000.0);
+        }
         if f >= 10 {
             times.push(t.elapsed().as_secs_f64() * 1000.0);
             let s = &h.gpu.stats;
@@ -91,14 +107,26 @@ fn run(spacing: f32, label: &str) {
 #[test]
 #[ignore]
 fn bench_5000_sparse() {
-    run(90.0, "sparse");
+    run(stress(5000, 90.0), 90.0, "sparse");
 }
 
 #[test]
 #[ignore]
 fn bench_5000_overlapping() {
     // spacing < size → heavy overlap → many layers (worst case for batching)
-    run(45.0, "overlapping");
+    run(stress(5000, 45.0), 45.0, "overlapping");
+}
+
+#[test]
+#[ignore]
+fn bench_5000_library_sparse() {
+    run(library(5000, 90.0), 90.0, "library sparse");
+}
+
+#[test]
+#[ignore]
+fn bench_5000_library_overlapping() {
+    run(library(5000, 45.0), 45.0, "library overlapping");
 }
 
 #[test]

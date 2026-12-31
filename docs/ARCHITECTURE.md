@@ -29,6 +29,32 @@ Releasing a change to the stored format is in [`RELEASE.md`](RELEASE.md).
 | `xtt-server` | native | HTTP/WS, board actors, persistence | Eng 1 |
 | `xtt-client` | wasm32 | app, tools, net, store, render, ui | Eng 2/3/4 |
 
+## Shape catalogue
+`crates/doc/src/shapes/` describes each library shape once, for the client and the server
+([ADR 0039](arch/0039-shape-catalogue-in-the-shared-doc-crate.md)). A `Shape` element stores
+only an id (`flow.database`); `shapes::of` finds its `ShapeDef`, and an unknown or empty id
+finds nothing, so it stays a rectangle. Entries are Rust constants in the coordinates of their
+default size; `ShapeDef::geometry`, `label_area` and `attachments` stretch them to a box.
+`ShapeDef::words` holds the other words people search for.
+To add a pack: write `shapes/<pack>.rs` with a `pub const PACK: Pack`, then add its `mod` line
+and its line in `shapes::PACKS`, in the order given there. The tests in `shapes/tests.rs` run
+over every entry. Ids are permanent once released. Entries that exist only for tests are in
+`shapes/testing.rs` (feature `testing`).
+
+### Shape catalogue size
+Brotli bytes of the board page's assets (`index.html` and the `/_astro/` files it loads) after
+`make dist`, with the flowchart pack as is and with its `SHAPES` emptied (measured 30 December
+2026, shapes panel included):
+
+| Flowchart pack | Bytes | Added to empty | Per shape |
+|---|---|---|---|
+| empty | 1,534,580 | | |
+| 24 shapes, with search words | 1,539,805 | 5,225 | 218 |
+
+The difference includes library code the empty build's optimiser drops, so it errs high. At
+218 bytes a shape, 152 shapes come to about 33,000 bytes, under the 150,000 above which packs
+would load on demand.
+
 ## Consistency model
 * Element fields are **LWW registers** stamped `(lamport, client_id)`; `Document::apply` is
   commutative/idempotent → all replicas converge regardless of order. Deletion is a tombstone field.
@@ -60,10 +86,11 @@ Limits: frame ≤ 1 MiB, per-connection rate limit, protocol version mismatch �
 Server frames ≥ 1 KiB go out lz4-compressed (`ServerMsg::Compressed`) when that saves ≥ 1/8;
 `decode_server_msg` unwraps them. Snapshots pack each element's stamps (`xtt-doc` `stamps.rs`):
 a stamp equal to the element's `kind_stamp` costs one bit. Protocol history: `PROTOCOL_VERSION` docs.
-The current version is **5**: v2 packed stamps, batched presence and compressed frames; v3
+The current version is **6**: v2 packed stamps, batched presence and compressed frames; v3
 added access control (the error codes and close codes above); v4 added the `Arrowheads` field
 (heads at either end of an arrow); v5 added the `Routing`, `Waypoints`, `Anchors` and `Shape`
-fields and `ElementKind::Shape`, which widens the packed stamps to 18 fields. Identity never travels in
+fields and `ElementKind::Shape`, which widens the packed stamps to 18 fields; v6 added ten
+arrowheads (`Arrowhead` variants 2 to 11, appended), with no snapshot format change. Identity never travels in
 `Hello`: the server reads the `xtt_session` cookie on the WebSocket upgrade.
 
 ## Server
@@ -129,6 +156,12 @@ registration, production checklist) is `docs/AUTH.md`.
   export, answers `private, no-cache` with the seq as ETag, and keeps nothing for unowned
   boards (404). The default ink is a CSS class that `prefers-color-scheme: dark` flips, which
   an `<img>` follows from the page's `color-scheme`.
+  Arrowheads, the line's stops and gaps under them, and arrow labels come from the board's
+  geometry (`xtt_doc::geom`), sized from the thickened line width: heads stay solid on dashed
+  arrows, open heads have no fill, and a label is drawn as its wrapped lines, upright, in the
+  arrow's colour. A library shape's label wraps between words to its label area (`geom::wrap_words`);
+  built-in shapes' labels break only where typed. Saved points are used as they are (no routing), and stored thumbnails are
+  redrawn only when the board is next edited.
 * `GET /api/auth/config` always answers 200 with the enabled providers and the signed-in user
   (or null, and `mfa_pending`), so the board page's chip never logs a 401.
 
@@ -192,7 +225,11 @@ registration, production checklist) is `docs/AUTH.md`.
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,
   overlay pass for selection/handles/marquee/remote cursors.
-* A `Shape` with an unknown catalogue id (today, every id) draws as a rectangle and keeps its id.
+* A `Shape` with a known catalogue id is drawn from `ShapeDef::geometry` through the path
+  pipeline (`render/paths.rs`): fill the outline, stroke its edges and extra lines, fill details in
+  the stroke colour. Meshes are cached like other paths (the key includes the id), selection is by
+  the same outline (`store/hit.rs`), and labels sit in the entry's label area. An unknown or empty
+  id draws as a rectangle and keeps its id.
 * Text editing uses a positioned DOM `<textarea>` over the canvas (IME + accessibility for free).
 
 ## Build / run
