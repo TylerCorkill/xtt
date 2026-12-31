@@ -19,10 +19,12 @@ mod hardware;
 mod letters;
 mod lifeline;
 mod network;
+mod process;
 mod search;
 mod systems;
 mod theory;
 mod uml;
+mod wireframe;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
@@ -31,6 +33,8 @@ mod software_tests;
 mod tests;
 #[cfg(test)]
 mod tests_systems_network;
+#[cfg(test)]
+mod process_tests;
 
 pub use cells::{Cell, CellLayout, CellRule, CellValue, Cells, MAX_CELLS, MAX_CHAIN, MAX_COLUMNS, cell_values};
 pub use geometry::{Attachment, Geometry, MIN_TOLERANCE, Path, Rect};
@@ -55,6 +59,7 @@ pub const PACKS: &[Pack] = &[
     network::PACK,
     hardware::PACK,
     theory::PACK,
+    process::PACK,
 ];
 
 /// A group of shapes.
@@ -132,6 +137,18 @@ impl Sections {
     pub const LEFT: Sections = Sections { first: LabelAlign::Start, rest: LabelAlign::Start };
 }
 
+/// A shape whose text is one typed line to an area, each cut off at its area's edge (see
+/// [`crate::shape_text::line_boxes`]). Lines never wrap and the shape never grows for them.
+/// The areas are in the entry's coordinates and stretch like the label area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineAreas {
+    /// The `n`th line in the `n`th area. Further lines are kept but not drawn.
+    Stacked(&'static [Rect]),
+    /// Each line heads a column: `row` is shared into equal parts, one a line, each with
+    /// `pad` clear at both sides, and dividers run down the shape between them.
+    Columns { row: Rect, pad: f32 },
+}
+
 /// What a shape with [`Sections`] draws besides its dividers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SectionLook {
@@ -169,7 +186,7 @@ pub enum Band {
 
 /// One catalogue entry. Write it as `ShapeDef { id: …, ..ShapeDef::DEFAULT }`, so a new
 /// setting doesn't touch the packs that don't use it.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ShapeDef {
     /// Such as `flow.database`. Passes [`crate::validate::shape_id`].
     pub id: &'static str,
@@ -196,6 +213,10 @@ pub struct ShapeDef {
     /// The label is left-aligned in its area, still centred from top to bottom.
     pub label_left: bool,
     pub band: Band,
+    /// The label is turned 90°, reading from bottom to top, along a [`Band::Title`] that runs
+    /// down the shape (see [`crate::shape_text::turned_title`]). Its area's width is the
+    /// band's thickness, which is kept (see [`ShapeDef::fixed_x`]).
+    pub label_turned: bool,
     /// Spans `(from, to)` of the default width that keep their size while the rest of the box
     /// stretches, sorted and apart. Everything the entry draws or places goes through them,
     /// so a part is fixed to an edge (with any inset in its span), a corner, or the centre.
@@ -220,6 +241,9 @@ pub struct ShapeDef {
     pub sections: Option<Sections>,
     /// The text a new element starts with.
     pub starting_text: &'static str,
+    /// Each typed line has its own area, in place of one label (the label area is then where
+    /// the text is clicked and edited).
+    pub line_areas: Option<LineAreas>,
     /// Underline every line of the label or, with `sections`, the last line of the first
     /// section.
     pub underline: bool,
@@ -271,6 +295,7 @@ impl ShapeDef {
         label: Label::None,
         label_left: false,
         band: Band::None,
+        label_turned: false,
         fixed_x: &[],
         fixed_y: &[],
         pins: &[],
@@ -281,6 +306,7 @@ impl ShapeDef {
         own_label_sizing: false,
         sections: None,
         starting_text: "",
+        line_areas: None,
         underline: false,
         starting_size: 0.0,
         letters: &[],

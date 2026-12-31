@@ -16,7 +16,9 @@
 use crate::tools::pins;
 use super::paths::{self, Mesh, PathCache};
 use super::cells;
+use super::lines;
 use super::sections;
+use super::turned::{self, Outline};
 use super::style::*;
 use super::text::text_sig;
 use super::{Scene, SelectionBox};
@@ -25,6 +27,8 @@ use crate::idmap::{IdMap, IdSet};
 use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
 use std::borrow::Cow;
+use std::rc::Rc;
+use xtt_doc::shape_text::line_boxes;
 use xtt_doc::geom::{LabelAlign, arrow_label, label_box, one_line, outside_label_area, round_rect_radius};
 use xtt_doc::shapes::{self, Band, Label};
 use xtt_doc::{Color, Element, ElementId, ElementKind, StrokeStyle};
@@ -99,6 +103,11 @@ pub trait TextSink {
     /// `(left, width)` of each line `item` is drawn as, `left` from `item.x`. Call after
     /// [`TextSink::shape`].
     fn line_spans(&mut self, item: &TextItem, text: &str) -> Vec<(f32, f32)>;
+    /// The glyph outlines of one line of `text`, for a turned title. Without a font: a block
+    /// per character.
+    fn outline(&mut self, text: &str) -> Rc<Outline> {
+        Rc::new(turned::blocks(text))
+    }
 }
 
 /// [`TextSink`] without a font: widths are estimated and nothing is shaped (tests).
@@ -273,6 +282,16 @@ pub fn label_rect(el: &Element) -> Option<Rect> {
         return Some(Rect { x: t.x.min(t.x + t.w), y: t.y.min(t.y + t.h), w: t.w.abs(), h: t.h.abs() });
     }
     if el.kind == ElementKind::Arrow && el.text.trim().is_empty() {
+        return None;
+    }
+    if shapes::of(el).is_some_and(|d| d.line_areas.is_some()) {
+        return line_boxes(el)
+            .into_iter()
+            .map(|b| Rect { x: b.origin.x, y: b.origin.y, w: b.size.x, h: b.size.y })
+            .reduce(rect_union);
+    }
+    // A turned title is a mesh inside its shape.
+    if turned::is_turned(el) {
         return None;
     }
     let (o, s) = label_box(el)?;
@@ -509,7 +528,7 @@ fn push_arrow_text(el: &Element, version: u64, theme: Theme, text: &mut dyn Text
 /// Text item for a Text/Sticky element or a shape's label. `version` is its store version
 /// (0 = unknown).
 fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
-    if el.text.is_empty() {
+    if el.text.is_empty() || turned::is_turned(el) {
         return None;
     }
     let t = &el.transform;
@@ -646,7 +665,10 @@ pub fn build_content(
                 // Dividers aren't in the cached mesh: they are hidden while the text is edited.
                 if ov.editing_text != Some(e.id) {
                     sections::dividers(&mut out.mesh, e, theme, paths::tol_of_bucket(tol_bucket));
+                    turned::title(&mut out.mesh, e, v, tol_bucket, theme, cache, text);
                 }
+                // A grid's columns stay while its text is edited.
+                lines::dividers(&mut out.mesh, e, theme, paths::tol_of_bucket(tol_bucket));
             }
         }
         for &i in members {
@@ -661,6 +683,8 @@ pub fn build_content(
                     sections::texts(e, v, theme, text, &mut out.texts, &mut out.mesh);
                 } else if shapes::of(e).is_some_and(|d| d.cells.is_some()) {
                     cells::texts(e, v, theme, text, &mut out.texts);
+                } else if shapes::of(e).is_some_and(|d| d.line_areas.is_some()) {
+                    lines::texts(e, v, theme, text, &mut out.texts);
                 } else if let Some(t) = text_item(e, v, theme) {
                     let drawn = drawn_text(e);
                     text.shape(&t, &drawn);

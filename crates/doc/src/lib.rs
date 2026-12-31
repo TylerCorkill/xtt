@@ -12,6 +12,7 @@
 pub mod geom;
 pub mod oklab;
 pub mod ops;
+pub mod shape_text;
 pub mod shapes;
 pub mod title;
 mod stamps;

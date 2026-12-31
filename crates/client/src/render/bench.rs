@@ -53,6 +53,18 @@ fn library(n: usize, spacing: f32) -> Vec<Element> {
     els
 }
 
+/// [`stress`], every eighth element a shape with a turned title.
+fn turned(n: usize, spacing: f32) -> Vec<Element> {
+    let mut els = stress(n, spacing);
+    for (i, e) in els.iter_mut().enumerate().step_by(8) {
+        e.kind = ElementKind::Shape;
+        e.shape = "test.turned".into();
+        e.text = format!("lane {i}");
+        e.points.clear();
+    }
+    els
+}
+
 fn run(els: Vec<Element>, spacing: f32, label: &str) {
     let Ok(mut h) = pollster::block_on(Headless::new(2560, 1600)) else {
         eprintln!("no GPU adapter; skipping");
@@ -127,6 +139,12 @@ fn bench_5000_library_sparse() {
 #[ignore]
 fn bench_5000_library_overlapping() {
     run(library(5000, 45.0), 45.0, "library overlapping");
+}
+
+#[test]
+#[ignore]
+fn bench_5000_turned_titles() {
+    run(turned(5000, 90.0), 90.0, "turned titles");
 }
 
 #[test]

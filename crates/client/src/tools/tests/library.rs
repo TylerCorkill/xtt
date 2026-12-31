@@ -16,7 +16,7 @@ impl H {
         self.tools.selection[0]
     }
     /// A shape with its top left at (100, 100).
-    fn added(&mut self, id: &str) -> ElementId {
+    pub(super) fn added(&mut self, id: &str) -> ElementId {
         let d = def(id);
         self.place(
             d,

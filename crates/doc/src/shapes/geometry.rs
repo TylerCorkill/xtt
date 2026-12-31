@@ -30,7 +30,7 @@ impl From<&Transform> for Rect {
 
 impl Rect {
     /// With a non-negative size (shapes are never mirrored); `None` if anything is not finite.
-    fn normalised(self) -> Option<Rect> {
+    pub(crate) fn normalised(self) -> Option<Rect> {
         let r =
             Rect { x: self.x.min(self.x + self.w), y: self.y.min(self.y + self.h), w: self.w.abs(), h: self.h.abs() };
         // The far corner too: two finite numbers can add up to infinity.
@@ -142,17 +142,20 @@ impl ShapeDef {
     /// height of its own. `None` for no label or a non-finite box.
     pub fn label_area(&self, bx: Rect) -> Option<Rect> {
         let r = bx.normalised()?;
-        let s = self.stretch(bx)?;
         match self.label {
-            Label::Centred(a) | Label::TopLeft(a) => {
-                let o = s.point(a.x, a.y);
-                Some(Rect { x: o.x, y: o.y, w: s.x.length(a.x, a.w), h: s.y.length(a.y, a.h) })
-            }
+            Label::Centred(a) | Label::TopLeft(a) => self.area_in(bx, a),
             Label::Below => {
                 Some(Rect { x: r.x + r.w / 2.0 - LABEL_BELOW_WIDTH / 2.0, y: r.y + r.h, w: LABEL_BELOW_WIDTH, h: 0.0 })
             }
             Label::None => None,
         }
+    }
+
+    /// An area in the entry's coordinates stretched to `bx`. `None` for a non-finite box.
+    pub fn area_in(&self, bx: Rect, a: Rect) -> Option<Rect> {
+        let s = self.stretch(bx)?;
+        let o = s.point(a.x, a.y);
+        Some(Rect { x: o.x, y: o.y, w: s.x.length(a.x, a.w), h: s.y.length(a.y, a.h) })
     }
 
     /// The title band stretched to `bx`. `None` for an entry without one or a non-finite box.

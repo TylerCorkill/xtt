@@ -16,9 +16,11 @@
 use super::frame::{Align, Layer, TextItem, TextSink};
 use super::paths::Fx;
 use super::style::LINE_HEIGHT;
+use super::turned::{self, Outline};
+use std::rc::Rc;
 use crate::camera::Camera;
 use glyphon::{
-    Attrs, Buffer, Cache, Color as GColor, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
+    Attrs, Buffer, Cache, CacheKey, Color as GColor, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 use crate::idmap::IdMap;
@@ -87,6 +89,9 @@ pub struct TextLayout {
     measure_cache: HashMap<(u64, u32), (String, f32)>,
     frame: u64,
     pub reshaped: u32,
+    swash: SwashCache,
+    /// Glyph outlines of turned titles, by their line.
+    outlines: HashMap<String, Rc<Outline>>,
 }
 
 impl Default for TextLayout {
@@ -97,7 +102,7 @@ impl Default for TextLayout {
 
 impl TextLayout {
     pub fn new() -> Self {
-        Self { font_system: new_font_system(), entries: IdMap::default(), measure_cache: HashMap::new(), frame: 0, reshaped: 0 }
+        Self { font_system: new_font_system(), entries: IdMap::default(), measure_cache: HashMap::new(), frame: 0, reshaped: 0, swash: SwashCache::new(), outlines: HashMap::new() }
     }
 
     /// Start a content build: entries not shaped for 120 builds become evictable.
@@ -129,6 +134,40 @@ impl TextLayout {
 }
 
 impl TextSink for TextLayout {
+    fn outline(&mut self, text: &str) -> Rc<Outline> {
+        if let Some(o) = self.outlines.get(text) {
+            return o.clone();
+        }
+        // Outlines are taken at this size, unhinted, and scaled down to one font size.
+        const SIZE: f32 = 100.0;
+        let fs = &mut self.font_system;
+        let mut b = Buffer::new(fs, Metrics::new(SIZE, SIZE * LINE_HEIGHT));
+        let mut b = b.borrow_with(fs);
+        b.set_text(text, &Attrs::new().family(Family::Name(FONT_FAMILY)), Shaping::Advanced, None);
+        let mut glyphs = Vec::new();
+        let mut width = 0.0f32;
+        for run in b.layout_runs() {
+            width = width.max(run.line_w);
+            glyphs.extend(run.glyphs.iter().map(|g| {
+                let flags = g.cache_key_flags | glyphon::cosmic_text::CacheKeyFlags::DISABLE_HINTING;
+                let key = CacheKey::new(g.font_id, g.glyph_id, SIZE, (0.0, 0.0), g.font_weight, flags).0;
+                (key, g.x + g.x_offset * SIZE, run.line_y - g.y_offset * SIZE)
+            }));
+        }
+        let mut path = turned::OutlineBuilder::new(1.0 / SIZE);
+        for (key, x, baseline) in glyphs {
+            if let Some(commands) = self.swash.get_outline_commands(&mut self.font_system, key) {
+                path.glyph(commands, x, baseline);
+            }
+        }
+        let outline = Rc::new(path.finish(width / SIZE));
+        if self.outlines.len() > 512 {
+            self.outlines.clear();
+        }
+        self.outlines.insert(text.to_owned(), outline.clone());
+        outline
+    }
+
     /// Width (world units) of a single line of text at `font_size`.
     fn measure(&mut self, text: &str, font_size: f32) -> f32 {
         let k = (str_hash(text), font_size.to_bits());

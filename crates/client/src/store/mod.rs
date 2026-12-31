@@ -348,7 +348,9 @@ impl Store {
             let Some(e) = self.doc.get_live(*id) else { continue };
             let (mut a, mut b) = e.bounds();
             // A label below its shape, or too big for it, is outside the element's own box.
+            // A turned title is inside: its label box is only where it is edited.
             if !e.text.trim().is_empty()
+                && xtt_doc::shape_text::turned_title(e).is_none()
                 && let Some((o, s)) = label_box(e)
                 && (o.x + s.x).is_finite()
                 && (o.y + s.y).is_finite()

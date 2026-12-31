@@ -67,17 +67,18 @@ fn every_outline_is_hit_within_reach_and_missed_beyond() {
                             let q = p(mid.x + n.x * d * side, mid.y + n.y * d * side);
                             let inside = g.outline.iter().chain(&g.details).any(|c| point_in_polygon(q, &c.points));
                             // Another outline or extra line may be nearer.
-                            let other = dist(&g.outline, q).min(dist(&g.lines, q)).min(dist(&g.details, q));
+                            let other = dist(&g.outline, q).min(dist(&g.lines, q)).min(dist(&g.details, q))
+                                // A gateway's marker is inside, clear of the outline.
+                                .min(dist(&g.heavy, q) - e.stroke_width / 2.0);
                             if !hit && other <= reach + 0.3 {
                                 continue;
                             }
                             let w = world(q);
-                            // A frame's title area is hit too. It is upright, so on a large
-                            // turned frame it can reach past the outline.
+                            // Title bands, a frame's title area (upright, so it may stick out of a turned
+                            // shape) and label areas outside the outline are hit filled or not.
                             let titled = xtt_doc::title::title_area(&e).is_some_and(|(o, s)| {
                                 (o.x..=o.x + s.x).contains(&w.x) && (o.y..=o.y + s.y).contains(&w.y)
                             });
-                            // Title bands and label areas outside the outline are hit filled or not.
                             let area = outside_label_area(&e)
                                 .is_some_and(|(o, s)| (o.x..=o.x + s.x).contains(&w.x) && (o.y..=o.y + s.y).contains(&w.y));
                             if !hit && (area || titled || on_title_band(&e, w)) {

@@ -11,9 +11,13 @@ use crate::{Element, Point};
 /// The title area of `el`: `(top_left, size)`, upright like its label. With a title band it is
 /// the band's label box. Otherwise, for a frame, it is the label as drawn, by estimate, or
 /// with no text one line's height where the text would start, the label box wide. `None` for
-/// any other element, and for one that takes no label.
+/// any other element, and for one that takes no label. Also `None` for a turned title band,
+/// which is not upright: it is hit where [`on_title_band`] says.
 pub fn title_area(el: &Element) -> Option<(Point, Point)> {
     let def = shapes::of(el).filter(|d| d.frame || d.band == Band::Title)?;
+    if def.label_turned {
+        return None;
+    }
     if def.band == Band::Title {
         return label_box(el);
     }

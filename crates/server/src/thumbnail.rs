@@ -309,6 +309,7 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             }
             letters(out, e, &g.letters);
             section_dividers(out, e, fit);
+            lines::dividers(out, e, fit);
             out.push_str("</g>");
         }
         ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Shape => {
@@ -406,6 +407,14 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
     }
     if library.as_ref().is_some_and(|l| l.0.cells.is_some()) {
         cell_text(out, e, fit);
+        return true;
+    }
+    if shapes::of(e).is_some_and(|d| d.line_areas.is_some()) {
+        lines::texts(out, e, fit);
+        return true;
+    }
+    if shapes::of(e).is_some_and(|d| d.label_turned) {
+        turned::title(out, e, fit);
         return true;
     }
     // A shape's label: upright (not rotated with the shape), in its label box, or below it.
@@ -838,6 +847,12 @@ fn points_d(out: &mut String, pts: &[Point]) {
     }
 }
 
+mod lines;
+mod turned;
+#[cfg(test)]
+mod turned_tests;
+#[cfg(test)]
+mod process_tests;
 #[cfg(test)]
 mod option_tests;
 #[cfg(test)]

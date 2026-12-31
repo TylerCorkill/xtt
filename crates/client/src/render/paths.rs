@@ -540,6 +540,22 @@ fn grow_path(path: &mut shapes::Path, grow: f32) {
     }
 }
 
+/// Fill `path` (non-zero).
+pub(crate) fn fill_path(mesh: &mut Mesh, path: &Path, color: [u8; 4], tol: f32) {
+    if color[3] == 0 {
+        return;
+    }
+    let mut buf = mesh.buffers();
+    FILLER.with_borrow_mut(|t| {
+        let _ = t.tessellate_path(
+            path,
+            &FillOptions::tolerance(tol).with_fill_rule(FillRule::NonZero),
+            &mut BuffersBuilder::new(&mut buf, |v: FillVertex| PathVertex { pos: v.position().to_array(), color }),
+        );
+    });
+    mesh.restore(buf);
+}
+
 /// Fill closed contours that don't overlap, as one path (non-zero).
 fn fill_contours(mesh: &mut Mesh, contours: &[shapes::Path], color: [u8; 4], tol: f32) {
     if color[3] == 0 || contours.iter().all(|c| c.points.len() < 3) {
@@ -630,13 +646,18 @@ fn tessellate_shape(mesh: &mut Mesh, def: &ShapeDef, el: &Element, tol: f32, the
     }
 }
 
-/// A rule inside a shape (a divider, a column), in its outline's colour and width.
+/// A rule inside a shape (a section's divider), in its outline's colour and width.
 pub(crate) fn rule(mesh: &mut Mesh, el: &Element, points: Vec<Point>, style: StrokeStyle, theme: Theme, tol: f32) {
+    // The layout is upright; on a turned shape the rule turns with the outline.
+    let turn = |p: Point| xtt_doc::geom::rotate(p, el.center(), el.transform.rotation);
+    placed_rule(mesh, el, points.into_iter().map(turn).collect(), style, theme, tol);
+}
+
+/// [`rule`] for points already where they go on the board (a grid's column).
+pub(crate) fn placed_rule(mesh: &mut Mesh, el: &Element, points: Vec<Point>, style: StrokeStyle, theme: Theme, tol: f32) {
     if el.stroke_width > 0.0 {
         let color = with_opacity(theme.color(el.stroke_color), el.opacity);
-        // The layout is upright; on a turned shape the rule turns with the outline.
-        let turn = |p: Point| xtt_doc::geom::rotate(p, el.center(), el.transform.rotation);
-        let path = shapes::Path { points: points.into_iter().map(turn).collect(), closed: false };
+        let path = shapes::Path { points, closed: false };
         stroke_contour(mesh, &path, style, el.stroke_width, color, tol);
     }
 }
@@ -808,6 +829,8 @@ pub struct PathCache {
     cursor: Option<(Mesh, Mesh)>,
     /// Hover and selection outlines of library shapes, by element and colour.
     outlines: HashMap<(ElementId, [u8; 4]), Outline>,
+    /// Turned titles, apart from their shapes' meshes: they are hidden while edited.
+    titles: IdMap<ElementId, CacheEntry>,
 }
 
 struct Outline {
@@ -929,6 +952,40 @@ impl PathCache {
         &e.mesh
     }
 
+    /// The mesh of `el`'s turned title, made by `build` when the element or the zoom bucket
+    /// changes, under the same refinement budget as [`Self::get`].
+    pub(crate) fn title(
+        &mut self,
+        el: &Element,
+        version: u64,
+        tol_bucket: i32,
+        theme: Theme,
+        build: impl FnOnce(f32) -> Mesh,
+    ) -> &Mesh {
+        let mut key = Fx(mesh_key(el, version, theme));
+        // Without a version the key is of the geometry, which leaves the text out.
+        if version == 0 {
+            key.f(el.font_size);
+            el.text.bytes().for_each(|b| key.add(b as u64));
+        }
+        let (key, frame) = (key.0, self.frame);
+        let e = self
+            .titles
+            .entry(el.id)
+            .or_insert_with(|| CacheEntry { key: !key, bucket: tol_bucket, mesh: Mesh::default(), last_used: 0 });
+        let stale = e.key != key;
+        let refine = !stale && !(0..=MAX_FINER_BUCKETS).contains(&(e.bucket - tol_bucket));
+        if stale || (refine && self.budget > 0) {
+            self.budget -= u32::from(!stale);
+            e.mesh = build(tol_of_bucket(tol_bucket));
+            (e.key, e.bucket) = (key, tol_bucket);
+        } else if refine {
+            self.pending += 1;
+        }
+        e.last_used = frame;
+        &e.mesh
+    }
+
     /// Start an overlay: outlines not drawn before [`Self::end_outlines`] are dropped.
     pub fn begin_outlines(&mut self) {
         self.outlines.values_mut().for_each(|o| o.used = false);
@@ -999,6 +1056,7 @@ impl PathCache {
             self.live = None;
         }
         self.live_used = false;
+        self.titles.retain(|_, e| f - e.last_used <= max_age);
     }
     pub fn len(&self) -> usize {
         self.entries.len()

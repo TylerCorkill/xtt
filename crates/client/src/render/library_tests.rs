@@ -286,7 +286,8 @@ fn a_label_below_is_upright_centred_under_the_shape_and_never_cut_off() {
 
 #[test]
 fn every_entry_keeps_its_label_box_inside_its_box() {
-    for def in entries().filter(|d| !matches!(d.label, shapes::Label::None | shapes::Label::Below)) {
+    // A turned title's label box is its editor's, longer than the band is wide.
+    for def in entries().filter(|d| !matches!(d.label, shapes::Label::None | shapes::Label::Below) && !d.label_turned) {
         for (w, h) in [(def.width, def.height), (900.0, 40.0), (40.0, 900.0)] {
             let e = shape(def.id, at(10.0, 20.0, w, h, 0.0));
             let (o, s) = label_box(&e).unwrap();
