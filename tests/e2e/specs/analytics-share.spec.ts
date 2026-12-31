@@ -163,4 +163,136 @@ test.describe('sharing analytics', () => {
       expectClean(umami, board, 'Secret plan', person('Owner', board), invite.slice('/i/'.length));
     });
   }
+
+  test('an invite is created, copied and joined by a second user', async ({ aliceCtx, bobCtx, board }) => {
+    await aliceCtx.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const owner = await stubUmami(aliceCtx);
+    const guest = await stubUmami(bobCtx);
+    const alice = await aliceCtx.newPage();
+    const bob = await bobCtx.newPage();
+    await ownBoard(alice, board);
+    await openBoardShare(alice);
+    const invite = await createInvite(alice);
+    await expect.poll(sent(owner, 'invite-create')).toEqual([undefined]);
+    await alice.locator('#share-invite-copy').click();
+    await expect.poll(sent(owner, 'link-copy')).toEqual([{ from: 'board', kind: 'invite' }]);
+
+    await signIn(bob, person('Guest', board), invite);
+    await bob.locator('#invite-join').click();
+    await bob.waitForURL((u) => u.pathname === `/b/${board}`);
+    await waitForBoard(bob);
+    await expect.poll(sent(guest, 'invite-join')).toEqual([{ result: 'ok' }]);
+    await settle(bob);
+    expect(guest.events('invite-join')).toHaveLength(1);
+    expect(owner.events('invite-create')).toHaveLength(1);
+
+    for (const umami of [owner, guest]) {
+      expectClean(umami, invite.slice('/i/'.length), board, 'Secret plan', person('Owner', board), person('Guest', board));
+    }
+  });
+
+  test('a join that fails is counted by what the server answered', async ({ bobCtx, board }) => {
+    const umami = await stubUmami(bobCtx);
+    const page = await bobCtx.newPage();
+    // Well formed, but no invite has it.
+    const token = 'A'.repeat(43);
+    await signIn(page, person('Guest', board), `/i/${token}`);
+    const accept = '**/api/invites/*/accept';
+    const answers: [result: string, title: string, fake?: { status: number; json: object } | 'offline'][] = [
+      ['not_found', 'This invite link isn’t valid'],
+      ['revoked', 'This invite link was revoked', { status: 410, json: { error: 'invite_revoked' } }],
+      ['expired', 'This invite link has expired', { status: 410, json: { error: 'invite_expired' } }],
+      ['error', 'Something went wrong', { status: 500, json: { error: 'internal' } }],
+      ['error', 'Something went wrong', { status: 200, json: {} }],
+      ['error', 'Something went wrong', 'offline'],
+    ];
+    const results: { result: string }[] = [];
+    for (const [result, title, fake] of answers) {
+      await page.unroute(accept);
+      if (fake) await page.route(accept, (route) => fake === 'offline' ? route.abort() : route.fulfill(fake));
+      await page.goto(`/i/${token}`);
+      await page.locator('#invite-join').click();
+      await expect(page.locator('#invite-title')).toHaveText(title);
+      results.push({ result });
+      await expect.poll(sent(umami, 'invite-join')).toEqual(results);
+    }
+
+    // A 401 sends the person to sign in: nothing to count.
+    await page.unroute(accept);
+    await page.route(accept, (route) => route.fulfill({ status: 401, json: { error: 'not_signed_in' } }));
+    await page.goto(`/i/${token}`);
+    const views = umami.views().length;
+    await page.locator('#invite-join').click();
+    await page.waitForURL((u) => u.pathname === '/login');
+    await expect.poll(() => umami.views().length).toBeGreaterThan(views);
+    await settle(page);
+    expect(sent(umami, 'invite-join')()).toEqual(results);
+    expectClean(umami, token, person('Guest', board));
+  });
+
+  test('a visibility change is counted once the server accepts it', async ({ aliceCtx, board }) => {
+    const umami = await stubUmami(aliceCtx);
+    const page = await aliceCtx.newPage();
+    const changes = sent(umami, 'visibility-change');
+    const api = `**/api/boards/${board}`;
+    const refuse = () => page.route(api, (route) => route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 403, json: { error: 'forbidden' } })
+      : route.fallback());
+    const failure = page.locator('#toasts .toast', { hasText: 'Couldn’t change access' });
+    await ownBoard(page, board);
+
+    await openBoardShare(page);
+    const option = (v: string) => page.locator(`#share-owner [data-visibility="${v}"]`);
+    await option('public').click();
+    await expect.poll(changes).toEqual([{ to: 'public' }]);
+    await option('public').click(); // already chosen
+    await refuse();
+    await option('private').click();
+    await expect(failure).toBeVisible();
+    await expect(option('public')).toHaveAttribute('aria-checked', 'true');
+    await settle(page);
+    expect(changes()).toEqual([{ to: 'public' }]);
+    await page.unroute(api);
+
+    await page.goto('/boards');
+    await boardsMenu(page, board, 'share');
+    const listed = (v: string) => page.locator(`#share-access [data-visibility="${v}"]`);
+    await listed('private').click();
+    await expect.poll(changes).toEqual([{ to: 'public' }, { to: 'private' }]);
+    await refuse();
+    await listed('public').click();
+    await expect(failure).toBeVisible();
+    await expect(listed('private')).toHaveAttribute('aria-checked', 'true');
+    await settle(page);
+    expect(changes()).toEqual([{ to: 'public' }, { to: 'private' }]);
+    expectClean(umami, board, 'Secret plan', person('Owner', board));
+  });
+
+  test('a second click while /boards waits for the server is ignored', async ({ aliceCtx, board }) => {
+    const umami = await stubUmami(aliceCtx);
+    const page = await aliceCtx.newPage();
+    await ownBoard(page, board);
+    await page.goto('/boards');
+    await boardsMenu(page, board, 'share');
+
+    let requests = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(`**/api/boards/${board}`, async (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      requests++;
+      await held;
+      await route.continue();
+    });
+    const option = page.locator('#share-access [data-visibility="public"]');
+    await option.click();
+    await expect.poll(() => requests).toBe(1);
+    await option.click();
+    await settle(page);
+    expect(requests).toBe(1);
+    release();
+    await expect.poll(sent(umami, 'visibility-change')).toEqual([{ to: 'public' }]);
+    await settle(page);
+    expect(umami.events('visibility-change')).toHaveLength(1);
+  });
 });

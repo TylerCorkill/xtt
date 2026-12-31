@@ -475,14 +475,16 @@ function openShare(b: BoardSummary, from: HTMLElement | null) {
 byId('share-copy').addEventListener('click', () => copy(shareUrl.value, shareUrl));
 function pickVisibility(btn: HTMLElement) {
   const b = sharing, v = btn.dataset.visibility as Visibility;
-  if (!b || v === b.visibility) return;
-  const prev = b.visibility;
+  /* The option shown as chosen, which may still be waiting for the server. */
+  if (!b || btn.getAttribute('aria-checked') === 'true') return;
   setVisibility(v);
+  const revert = () => { if (sharing === b) setVisibility(b.visibility); };
   call<BoardPatch>('PATCH', api(b), { visibility: v }).then((res) => {
-    if (!res.ok) { setVisibility(prev); return failed('change access', res); }
+    if (!res.ok) { revert(); return failed('change access', res); }
+    track('visibility-change', { to: v });
     update(b, { visibility: res.data.visibility });
     toast(v === 'private' ? 'Board is now private' : 'Anyone with the link can open this board', 'success');
-  }, () => { setVisibility(prev); failed('change access'); });
+  }, () => { revert(); failed('change access'); });
 }
 all('#share-access [data-visibility]').forEach((btn) => btn.addEventListener('click', () => pickVisibility(btn)));
 radioKeys(byId('share-access'), pickVisibility);

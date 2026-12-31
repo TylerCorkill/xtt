@@ -151,8 +151,10 @@ if (dialog && owner) {
       const prev: Visibility = v === 'private' ? 'public' : 'private';
       setVisibility(v);
       api<BoardPatch>('PATCH', base(id), { visibility: v }).then((res) => {
-        if (res.ok) toast(v === 'private' ? 'Board is now private' : 'Anyone with the link can open this board', 'success');
-        else { setVisibility(prev); failed('change access', res); }
+        if (res.ok) {
+          track('visibility-change', { to: v });
+          toast(v === 'private' ? 'Board is now private' : 'Anyone with the link can open this board', 'success');
+        } else { setVisibility(prev); failed('change access', res); }
       }, () => { setVisibility(prev); failed('change access'); });
     });
   });
@@ -174,6 +176,7 @@ if (dialog && owner) {
     api<NewInvite>('POST', base(id) + '/invites').then((res) => {
       create.disabled = false;
       if (!res.ok) return failed('create an invite link', res);
+      track('invite-create');
       inviteUrl.value = location.origin + res.data.url;
       inviteNew.dataset.invite = res.data.id;
       inviteNew.hidden = false;

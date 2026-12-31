@@ -65,6 +65,9 @@ Event list (add each new event here):
 | page view | none | A page loads, or its cleaned path changes |
 | `share-open` | `from`: `board` or `boards` | A share dialog opens, on the board page or `/boards` |
 | `link-copy` | `from`: `board` or `boards`; `kind`: `board` or `invite` | A copy button or menu item copies a link (not when the copy fails, or for Ctrl+C by hand) |
+| `invite-create` | none | The server returns a new invite link |
+| `invite-join` | `result`: `ok`, `expired`, `revoked`, `not_found` or `error` | "Join board" gets an answer (nothing for a 401, which goes to sign-in) |
+| `visibility-change` | `to`: `public` or `private` | The server accepts a visibility change, on the board page or `/boards` |
 
 ## Architecture
 
