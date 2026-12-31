@@ -151,6 +151,9 @@ registration, production checklist) is `docs/AUTH.md`.
   arrows, arrows with waypoints and self-loops are never routed around anything. Undo, redo and
   Escape put saved paths back without routing, unless someone else has since moved an attached
   shape.
+* When both of an arrow's shapes move by the same amount (or the one it is attached to, if the
+  arrow is moving with it), the arrow is shifted whole instead: only its position changes, and on
+  release a shifted elbow arrow is routed again only if it came to rest across something.
 * `camera.rs` is the shared world↔screen contract (CSS px; renderer applies DPR).
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,

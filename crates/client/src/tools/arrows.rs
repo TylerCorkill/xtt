@@ -5,11 +5,13 @@
 
 use super::geom::*;
 use super::edit::Editor;
-use super::router::{End, MARGIN, route, route_around};
+use super::router::{End, MARGIN, count_routing, route, route_around};
 use super::{Ctx, Tools};
 use crate::store::Store;
 use std::collections::{BTreeSet, HashSet};
-use xtt_doc::{Bindings, Element, ElementId, ElementKind, Field, Point, Routing, Transform, paint_cmp};
+use xtt_doc::{
+    Bindings, Element, ElementId, ElementKind, Field, FieldTag, Point, Routing, Transform, paint_cmp,
+};
 use xtt_protocol::Rect;
 
 /// Gap between an arrow tip and the bound shape's outline (world units).
@@ -20,6 +22,8 @@ pub const DRAG_OBSTACLE_LIMIT: usize = 64;
 pub const RELEASE_OBSTACLE_LIMIT: usize = 256;
 /// Shapes this close to an end shape are obstacles from the first round.
 const SEED_REACH: f32 = 32.0;
+/// Two moves this close on each axis are the same move.
+const SAME_MOVE: f32 = 0.05;
 
 /// Topmost bindable element (not a path) under `p`.
 pub fn bind_target(store: &Store, p: Point, tol: f32, exclude: Option<ElementId>) -> Option<ElementId> {
@@ -146,6 +150,7 @@ pub fn routed(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform
     if is_elbow(arrow) {
         return elbow(store, arrow, limit);
     }
+    count_routing();
     let c = center(&arrow.transform);
     let mut pts: Vec<Point> =
         abs_points(arrow).into_iter().map(|p| rotate_about(p, c, arrow.transform.rotation)).collect();
@@ -167,7 +172,66 @@ pub fn routed(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform
     Some(path_from_abs(&pts, 0.0))
 }
 
-/// Re-route every arrow bound to one of `moved`. Uses the store's reverse binding index, so
+/// How far the open transaction has moved `id` without resizing or turning it.
+fn translation(ed: &Editor, store: &Store, id: ElementId) -> Option<Point> {
+    let &Field::Transform(was) = ed.tx_before(id, FieldTag::Transform)? else { return None };
+    let now = live(store, Some(id))?.transform;
+    (now.w == was.w && now.h == was.h && now.rotation == was.rotation).then(|| pt(now.x - was.x, now.y - was.y))
+}
+
+fn near(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() <= SAME_MOVE && (a.y - b.y).abs() <= SAME_MOVE
+}
+
+/// Where `arrow` goes when the open transaction has moved both its shapes by the same amount:
+/// there as a whole, points untouched. An arrow attached at one end does so only if it is
+/// itself being moved along with its shape. Worked out from where things were when the
+/// transaction began, so a long drag can't drift.
+fn shift(ed: &Editor, store: &Store, arrow: &Element) -> Option<Transform> {
+    if ed.tx_before(arrow.id, FieldTag::Points).is_some() {
+        return None;
+    }
+    let own = match ed.tx_before(arrow.id, FieldTag::Transform) {
+        Some(&Field::Transform(t)) => Some(t),
+        _ => None,
+    };
+    let start = own.unwrap_or(arrow.transform);
+    let by = match (arrow.bindings.start, arrow.bindings.end) {
+        (Some(a), Some(b)) => {
+            let d = translation(ed, store, a)?;
+            near(d, translation(ed, store, b)?).then_some(d)?
+        }
+        (Some(s), None) | (None, Some(s)) => {
+            own?;
+            let (d, mine) = (translation(ed, store, s)?, translation(ed, store, arrow.id)?);
+            near(d, mine).then_some(d)?
+        }
+        (None, None) => return None,
+    };
+    Some(Transform { x: start.x + by.x, y: start.y + by.y, ..start })
+}
+
+/// Route an elbow arrow that has been shifted whole, if it came to rest across something.
+/// With no clear way it keeps the shifted path.
+fn settle_shifted(ed: &mut Editor, store: &mut Store, id: ElementId) {
+    let Some(arrow) = store.doc.get_live(id) else { return };
+    let looped = arrow.bindings.start.is_some() && arrow.bindings.start == arrow.bindings.end;
+    if !is_elbow(arrow) || !arrow.waypoints.is_empty() || looped {
+        return;
+    }
+    let Some((ends, own)) = elbow_ends(store, arrow) else { return };
+    let path: Vec<Point> = arrow.points.iter().map(|p| arrow.local_to_world(*p)).collect();
+    if store.obstacles_crossed(&path, 0.0, own, &ends).is_empty() {
+        return;
+    }
+    if let Some(path) = clear_route(store, ends, own, RELEASE_OBSTACLE_LIMIT) {
+        let (t, pts) = path_from_abs(&path, 0.0);
+        write_route(ed, store, id, t, pts);
+    }
+}
+
+/// Re-route every arrow bound to one of `moved`, or shift it whole when both its shapes
+/// moved alike (checking it against the board once the gesture is over). Uses the store's reverse binding index, so
 /// it costs O(moved + bound arrows), not a scan of the document. `restored` are arrows whose
 /// saved path was just put back (see [`Editor::take_restored`]): those keep it, unless an
 /// attached shape is elsewhere now.
@@ -192,7 +256,15 @@ pub fn update_bound_arrows(tools: &mut Tools, ctx: &mut Ctx, moved: &[ElementId]
     let store = &mut *ctx.store;
     tools.editor.derived(|ed| {
         for arrow in arrows {
-            if let Some((t, pts)) = routed(store, &arrow, limit) {
+            if let Some(t) = shift(ed, store, &arrow) {
+                // A selected arrow is already there.
+                if !near(pt(t.x, t.y), pt(arrow.transform.x, arrow.transform.y)) {
+                    ed.set(store, arrow.id, Field::Transform(t));
+                }
+                if limit == RELEASE_OBSTACLE_LIMIT {
+                    settle_shifted(ed, store, arrow.id);
+                }
+            } else if let Some((t, pts)) = routed(store, &arrow, limit) {
                 write_route(ed, store, arrow.id, t, pts);
             }
         }

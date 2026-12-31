@@ -1490,3 +1490,4 @@ fn moving_a_shape_routes_only_its_own_arrows() {
 
 mod avoid;
 mod drop;
+mod shift;

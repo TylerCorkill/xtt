@@ -127,6 +127,13 @@ impl Editor {
         self.tx.as_ref().is_some_and(|tx| !tx.changes.is_empty())
     }
 
+    /// The value `tag` of `id` had before the open transaction first wrote it. `None` when
+    /// it hasn't, and for elements the transaction created.
+    pub fn tx_before(&self, id: ElementId, tag: FieldTag) -> Option<&Field> {
+        let tx = self.tx.as_ref()?;
+        tx.index.get(&(id, tag)).map(|&i| &tx.changes[i].before).filter(|_| !tx.created.contains(&id))
+    }
+
     /// Close the transaction without recording history (ops already sent stay sent).
     pub fn discard(&mut self) {
         self.tx = None;
