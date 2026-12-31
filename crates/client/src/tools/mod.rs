@@ -33,7 +33,7 @@ use crate::store::Store;
 use edit::Editor;
 use geom::*;
 use xtt_doc::geom::{height_for_label, label_box};
-use xtt_doc::{Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
+use xtt_doc::{Arrowhead, Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
 pub use commands::{Command, command_for_key};
@@ -737,6 +737,31 @@ impl Tools {
                 self.editor.set(ctx.store, id, field.clone());
             }
             self.reroute_moved(ctx);
+            self.editor.commit();
+        }
+        self.sync_chosen(ctx.store);
+        self.touch();
+    }
+
+    /// Set the head at one end (`start`: the first point) of the selected unlocked arrows,
+    /// leaving each arrow's other end as it is (one undo step).
+    pub fn set_head(&mut self, ctx: &mut Ctx, start: bool, head: Arrowhead) {
+        self.flush_routes(ctx);
+        let changed: Vec<(ElementId, Arrowheads)> = self
+            .selected_elements(ctx.store)
+            .iter()
+            .filter(|e| !e.locked && e.kind == ElementKind::Arrow)
+            .filter_map(|e| {
+                let mut heads = e.arrowheads;
+                *(if start { &mut heads.start } else { &mut heads.end }) = head;
+                (heads != e.arrowheads).then_some((e.id, heads))
+            })
+            .collect();
+        if !changed.is_empty() {
+            self.editor.begin();
+            for (id, heads) in changed {
+                self.editor.set(ctx.store, id, Field::Arrowheads(heads));
+            }
             self.editor.commit();
         }
         self.sync_chosen(ctx.store);
