@@ -505,15 +505,38 @@ fn cap_arc(c: Point, start: Point, r: f32, segs: usize) -> Vec<Point> {
 fn world_geometry(def: &ShapeDef, el: &Element, grow: f32, tol: f32) -> Option<Geometry> {
     let t = &el.transform;
     let c = el.center();
-    let (w, h) = (t.w.abs() + 2.0 * grow, t.h.abs() + 2.0 * grow);
+    // Parts that keep their size don't move out with a grown box, so for those each contour
+    // is grown about its own middle instead.
+    let held = !def.fixed_x.is_empty() || !def.fixed_y.is_empty();
+    let by = if held { 0.0 } else { grow };
+    let (w, h) = (t.w.abs() + 2.0 * by, t.h.abs() + 2.0 * by);
     let mut g = def.geometry(Rect { x: c.x - w * 0.5, y: c.y - h * 0.5, w, h }, tol)?;
+    if held && grow != 0.0 {
+        g.outline.iter_mut().for_each(|path| grow_path(path, grow));
+    }
     if t.rotation != 0.0 {
-        let paths = g.outline.iter_mut().chain(g.edges.iter_mut().flatten()).chain(&mut g.lines).chain(&mut g.details);
+        let paths = g.outline.iter_mut().chain(g.edges.iter_mut().flatten()).chain(&mut g.lines);
+        let paths = paths.chain(&mut g.heavy).chain(&mut g.details);
         for p in paths.flat_map(|path| &mut path.points) {
             *p = rotate(*p, c, t.rotation);
         }
     }
     Some(g)
+}
+
+/// Push each side of a contour's own box out by `grow`.
+fn grow_path(path: &mut shapes::Path, grow: f32) {
+    let zero = Point { x: f32::INFINITY, y: f32::INFINITY };
+    let (lo, hi) = path.points.iter().fold((zero, Point { x: -zero.x, y: -zero.y }), |(lo, hi), p| {
+        (Point { x: lo.x.min(p.x), y: lo.y.min(p.y) }, Point { x: hi.x.max(p.x), y: hi.y.max(p.y) })
+    });
+    let scale = |v: f32, lo: f32, hi: f32| {
+        let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+        if half > 0.0 { mid + (v - mid) * (half + grow) / half } else { v }
+    };
+    for p in &mut path.points {
+        *p = Point { x: scale(p.x, lo.x, hi.x), y: scale(p.y, lo.y, hi.y) };
+    }
 }
 
 /// Fill closed contours that don't overlap, as one path (non-zero).
@@ -583,6 +606,9 @@ fn tessellate_shape(mesh: &mut Mesh, def: &ShapeDef, el: &Element, tol: f32, the
     if sw > 0.0 {
         for path in g.stroked().iter().chain(&g.lines) {
             stroke_contour(mesh, path, el.stroke_style, sw, stroke, tol);
+        }
+        for path in &g.heavy {
+            stroke_contour(mesh, path, el.stroke_style, 2.0 * sw, stroke, tol);
         }
     }
     fill_contours(mesh, &g.details, stroke, tol);

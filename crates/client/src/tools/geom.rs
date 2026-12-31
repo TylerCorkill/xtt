@@ -224,7 +224,7 @@ pub fn attachment_points(e: &Element) -> Vec<(Point, Side)> {
     if !pins::pinnable(e.kind) {
         return Vec::new();
     }
-    pins::dot_anchors(e)
+    pins::dot_anchors(e, &e.transform)
         .into_iter()
         .map(|a| {
             let way = pins::direction(e, &e.transform, a);

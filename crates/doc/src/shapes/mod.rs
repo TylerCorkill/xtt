@@ -9,6 +9,7 @@
 //! A pack is one file holding a `pub const PACK: Pack` and one line in [`PACKS`].
 //! Ids are saved in boards, so a released id is permanent.
 
+mod fixed;
 mod flowchart;
 mod geometry;
 mod search;
@@ -107,6 +108,22 @@ impl Sections {
     pub const LEFT: Sections = Sections { first: LabelAlign::Start, rest: LabelAlign::Start };
 }
 
+/// What kind of band a shape's label area is (see [`ShapeDef::band`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Band {
+    /// Not a band: the label wraps in its area and the shape grows with it.
+    #[default]
+    None,
+    /// The label is one line with no padding above or below, typed line breaks drawn as
+    /// spaces, cut off at the area's end. The shape never grows for it. The area keeps its
+    /// size across the line (see [`ShapeDef::fixed_y`] and [`ShapeDef::fixed_x`]).
+    Fixed,
+    /// A [`Band::Fixed`] holding the shape's title, and the only place that edits it: a
+    /// double-click elsewhere inside acts as on empty board. It selects the shape when
+    /// clicked, filled or not.
+    Title,
+}
+
 /// One catalogue entry. Write it as `ShapeDef { id: …, ..ShapeDef::DEFAULT }`, so a new
 /// setting doesn't touch the packs that don't use it.
 #[derive(Debug)]
@@ -126,9 +143,24 @@ pub struct ShapeDef {
     pub edges: Option<&'static [Seg]>,
     /// Extra lines: stroked, never filled.
     pub lines: &'static [Seg],
+    /// Lines stroked at twice the element's stroke width, never filled; any number of pieces.
+    /// For a heavy outline, repeat it here and set `edges` to `Some(&[])`.
+    pub heavy: &'static [Seg],
     /// Closed contours filled in the stroke colour, such as a hub's dots.
     pub details: &'static [Seg],
     pub label: Label,
+    /// The label is left-aligned in its area, still centred from top to bottom.
+    pub label_left: bool,
+    pub band: Band,
+    /// Spans `(from, to)` of the default width that keep their size while the rest of the box
+    /// stretches, sorted and apart. Everything the entry draws or places goes through them,
+    /// so a part is fixed to an edge (with any inset in its span), a corner, or the centre.
+    /// The spans hold across the whole entry: a centred part stays centred only when as much
+    /// is held, and as much is free, on one side of it as on the other. In a box smaller
+    /// than the spans they shrink to fit.
+    pub fixed_x: &'static [(f32, f32)],
+    /// [`ShapeDef::fixed_x`] for the height.
+    pub fixed_y: &'static [(f32, f32)],
     pub pins: &'static [Pin],
     /// A new element starts with no fill.
     pub no_fill: bool,
@@ -163,8 +195,13 @@ impl ShapeDef {
         outline: &[],
         edges: None,
         lines: &[],
+        heavy: &[],
         details: &[],
         label: Label::None,
+        label_left: false,
+        band: Band::None,
+        fixed_x: &[],
+        fixed_y: &[],
         pins: &[],
         no_fill: false,
         dashed: false,

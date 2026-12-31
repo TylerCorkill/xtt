@@ -36,8 +36,7 @@ use edit::Editor;
 use geom::*;
 use crate::render::text::TextLayout;
 use xtt_doc::geom::{LabelAlign, arrow_label, height_for_label, label_box};
-use xtt_doc::shapes::{self, Label};
-use xtt_doc::title::title_area;
+use xtt_doc::shapes::{self, Band, Label};
 use xtt_doc::{Arrowhead, Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
@@ -305,6 +304,8 @@ pub struct TextEdit {
     /// The label of a shape with sections: raw text from the top left of its box, never
     /// wrapped.
     pub sections: bool,
+    /// A fixed band's label: one line, which the editor doesn't wrap.
+    pub one_line: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1304,16 +1305,6 @@ impl Tools {
         store.hit_test(p, tol)
     }
 
-    /// What a double-click or the Text tool at `p` edits: the topmost hit, or a shape it is
-    /// inside. A frame counts only in its title area; elsewhere it isn't there.
-    pub(crate) fn text_target(&self, store: &Store, p: Point, tol: f32) -> Option<ElementId> {
-        let counts = |id: &ElementId| {
-            let Some(e) = store.doc.get_live(*id).filter(|e| shapes::is_frame(e)) else { return true };
-            title_area(e).is_some_and(|(o, s)| (o.x..=o.x + s.x).contains(&p.x) && (o.y..=o.y + s.y).contains(&p.y))
-        };
-        store.hit_test_all(p, tol).into_iter().find(counts).or_else(|| store.shape_at(p))
-    }
-
     /// Selection frame (oriented for a single element, axis-aligned for groups).
     pub fn selection_frame(&self, store: &Store) -> Option<Frame> {
         let els = self.selected_elements(store);
@@ -1496,6 +1487,7 @@ impl Tools {
             text: e.text.clone(),
             align: CENTRED,
             sections: shapes::has_sections(e),
+            one_line: false,
         };
         // The renderer draws labels upright, so the editor isn't rotated either.
         if let Some(l) = arrow_label(e) {
@@ -1503,10 +1495,13 @@ impl Tools {
             edit.align = (l.align_x, l.align_y);
         } else if let Some((origin, size)) = label_box(e) {
             (edit.origin, edit.size, edit.rotation) = (origin, size, 0.0);
-            edit.align = match shapes::of(e).map(|d| d.label) {
+            let def = shapes::of(e);
+            edit.one_line = def.is_some_and(|d| d.band != Band::None);
+            edit.align = match def.map(|d| (d.label, d.label_left)) {
                 _ if edit.sections => (LabelAlign::Start, LabelAlign::Start),
-                Some(Label::TopLeft(_)) => (LabelAlign::Start, LabelAlign::Start),
-                Some(Label::Below) => (LabelAlign::Middle, LabelAlign::Start),
+                Some((Label::TopLeft(_), _)) => (LabelAlign::Start, LabelAlign::Start),
+                Some((Label::Below, _)) => (LabelAlign::Middle, LabelAlign::Start),
+                Some((_, true)) => (LabelAlign::Start, LabelAlign::Middle),
                 _ => CENTRED,
             };
         }

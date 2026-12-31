@@ -154,7 +154,7 @@ impl Tools {
         let target = hint.map(|h| h.id);
         *(if i == 0 { &mut bindings.start } else { &mut bindings.end }) = target;
         let shape = target.and_then(|id| ctx.store.doc.get_live(id));
-        let dot = shape.zip(hint.and_then(|h| h.snap)).and_then(|(s, i)| pins::dot_anchors(s).get(i).copied());
+        let dot = shape.zip(hint.and_then(|h| h.snap)).and_then(|(s, i)| pins::dot_anchors(s, &s.transform).get(i).copied());
         let anchor = dot.or_else(|| shape.and_then(|s| pins::anchor_at(s, &s.transform, to, zoom)));
         if let Some((s, dot)) = shape.zip(dot) {
             to = pins::point(&s.transform, dot);

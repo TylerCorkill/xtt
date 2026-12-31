@@ -1,17 +1,20 @@
-//! Where a frame's title is: the part of it that selects the frame when it has no fill, and
-//! that a double-click edits. The rest of a frame's inside acts as empty board.
+//! Where a shape's title is, for the shapes only edited there: frames and shapes with a title
+//! band. It selects the shape when it has no fill, and a double-click on it edits it; a
+//! double-click elsewhere inside acts as on empty board.
 
-use crate::geom::{ARROW_LABEL_LINE_HEIGHT as LINE_HEIGHT, label_box, text_width, wrap_words};
-use crate::shapes::{self, Label};
+use crate::geom::{ARROW_LABEL_LINE_HEIGHT as LINE_HEIGHT, label_box, on_title_band, text_width, wrap_words};
+use crate::shapes::{self, Band, Label};
 use crate::{Element, Point};
 
-/// The title area of the frame `el`: `(top_left, size)`, upright like its label. It is the
-/// label as drawn, by estimate, or with no text one line's height where the text would
-/// start, the label box wide. `None` for anything but a frame that takes a label.
-///
-/// This is the one place that decides it: a title band belongs here.
+/// The title area of `el`: `(top_left, size)`, upright like its label. With a title band it is
+/// the band's label box. Otherwise, for a frame, it is the label as drawn, by estimate, or
+/// with no text one line's height where the text would start, the label box wide. `None` for
+/// any other element, and for one that takes no label.
 pub fn title_area(el: &Element) -> Option<(Point, Point)> {
-    let def = shapes::of(el).filter(|d| d.frame)?;
+    let def = shapes::of(el).filter(|d| d.frame || d.band == Band::Title)?;
+    if def.band == Band::Title {
+        return label_box(el);
+    }
     let (o, s) = label_box(el)?;
     let fs = el.font_size.max(0.1);
     let mut size = Point { x: s.x, y: fs * LINE_HEIGHT };
@@ -31,6 +34,17 @@ pub fn title_area(el: &Element) -> Option<(Point, Point)> {
         _ => Point { x: o.x + (s.x - size.x) / 2.0, y: o.y + (s.y - size.y) / 2.0 },
     };
     Some((origin, size))
+}
+
+/// Whether world point `p` is on the title of `el`: `None` unless `el` is a shape edited only
+/// there. A title band counts where it is, turned with the shape, and where its title is drawn.
+pub fn on_title(el: &Element, p: Point) -> Option<bool> {
+    let def = shapes::of(el).filter(|d| d.frame || d.band == Band::Title)?;
+    let band = def.band == Band::Title;
+    // An empty band is only where the band is.
+    let area = title_area(el).filter(|_| !band || !el.text.is_empty());
+    let drawn = area.is_some_and(|(o, s)| (o.x..=o.x + s.x).contains(&p.x) && (o.y..=o.y + s.y).contains(&p.y));
+    Some(drawn || on_title_band(el, p))
 }
 
 #[cfg(test)]

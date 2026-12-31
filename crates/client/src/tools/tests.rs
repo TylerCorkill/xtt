@@ -1900,6 +1900,7 @@ fn pasted_pins_and_shape_ids_the_server_would_refuse_are_dropped() {
 
 mod avoid;
 mod carry;
+mod catalogue;
 mod dots;
 mod drop;
 mod ends;

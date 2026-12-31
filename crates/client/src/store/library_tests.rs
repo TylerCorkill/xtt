@@ -2,6 +2,7 @@
 
 use super::hit_element;
 use xtt_doc::geom::{dist_to_polyline, dist_to_segment, point_in_polygon, rotate};
+use xtt_doc::geom::{on_title_band, outside_label_area};
 use xtt_doc::shapes::{self, Path, Rect, ShapeDef, testing};
 use xtt_doc::{Color, Element, ElementId, ElementKind, Point, Transform};
 
@@ -60,7 +61,9 @@ fn every_outline_is_hit_within_reach_and_missed_beyond() {
                     let mid = p((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
                     let n = p((a.y - b.y) / len, (b.x - a.x) / len);
                     for side in [1.0, -1.0] {
-                        for (d, hit) in [(reach - 0.6, true), (reach + 1.0, false)] {
+                        // A heavy line reaches half a stroke further.
+                        let extra = if def.heavy.is_empty() { 0.0 } else { e.stroke_width / 2.0 };
+                        for (d, hit) in [(reach - 0.6, true), (reach + extra + 1.0, false)] {
                             let q = p(mid.x + n.x * d * side, mid.y + n.y * d * side);
                             let inside = g.outline.iter().chain(&g.details).any(|c| point_in_polygon(q, &c.points));
                             // Another outline or extra line may be nearer.
@@ -69,6 +72,12 @@ fn every_outline_is_hit_within_reach_and_missed_beyond() {
                                 continue;
                             }
                             let w = world(q);
+                            // Title bands and label areas outside the outline are hit filled or not.
+                            let area = outside_label_area(&e)
+                                .is_some_and(|(o, s)| (o.x..=o.x + s.x).contains(&w.x) && (o.y..=o.y + s.y).contains(&w.y));
+                            if !hit && (area || on_title_band(&e, w)) {
+                                continue;
+                            }
                             if hit || !inside {
                                 assert_eq!(hit_element(&full, w, TOL), hit, "{} filled {q:?}", def.id);
                             } else {

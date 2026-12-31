@@ -27,7 +27,7 @@ impl Tools {
                 return;
             }
             // Inside an unfilled shape counts as the shape (to label it), not empty canvas.
-            match self.text_target(ctx.store, p.world, tol) {
+            match ctx.store.text_target(p.world, tol) {
                 Some(id) => {
                     if Self::is_editable_text(ctx.store, id) {
                         self.edit_element(ctx.store, id);
@@ -293,6 +293,7 @@ impl Tools {
             font_size: fs,
             color: self.style.stroke_color,
             text: String::new(),
+            one_line: false,
             align: CENTRED,
             sections: false,
         });

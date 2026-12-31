@@ -23,8 +23,9 @@ use crate::camera::Camera;
 use crate::idmap::{IdMap, IdSet};
 use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
-use xtt_doc::geom::{LabelAlign, arrow_label, label_box, round_rect_radius};
-use xtt_doc::shapes::{self, Label};
+use std::borrow::Cow;
+use xtt_doc::geom::{LabelAlign, arrow_label, label_box, one_line, outside_label_area, round_rect_radius};
+use xtt_doc::shapes::{self, Band, Label};
 use xtt_doc::{Color, Element, ElementId, ElementKind, StrokeStyle};
 use xtt_protocol::Rect;
 
@@ -77,6 +78,9 @@ pub struct TextItem {
     /// Vertically center inside a box of this world height starting at `y`. Taller text
     /// overflows evenly above and below.
     pub vcenter: Option<f32>,
+    /// A single line in a box this wide (world units) from `x`: `align` places it there, and a
+    /// longer one starts at `x` and is cut at the box's end. `wrap` is then None.
+    pub line: Option<f32>,
     pub color: [u8; 4],
     /// World `[x, y, w, h]` outside which the text is cut off (None: it isn't).
     pub clip: Option<[f32; 4]>,
@@ -211,7 +215,9 @@ pub fn pipe_of(el: &Element) -> Pipe {
 pub fn element_aabb(el: &Element) -> Rect {
     let t = &el.transform;
     let sw = el.stroke_width.max(0.0);
-    let pad = sw * 0.5 + 1.0 + if el.kind == ElementKind::Sticky { 12.0 } else { 0.0 };
+    // A heavy line is drawn twice as wide.
+    let heavy = if shapes::of(el).is_some_and(|d| !d.heavy.is_empty()) { sw * 0.5 } else { 0.0 };
+    let pad = sw * 0.5 + heavy + 1.0 + if el.kind == ElementKind::Sticky { 12.0 } else { 0.0 };
     let (w, h) = (t.w.abs(), t.h.abs());
     let (cx, cy) = (t.x + t.w * 0.5, t.y + t.h * 0.5);
     let (s, c) = t.rotation.sin_cos();
@@ -242,6 +248,10 @@ pub fn element_aabb(el: &Element) -> Rect {
         }
         _ => {}
     }
+    // Clickable even when empty, and upright, so it may stick out of a turned shape.
+    if let Some((o, s)) = outside_label_area(el) {
+        r = rect_union(r, Rect { x: o.x, y: o.y, w: s.x, h: s.y });
+    }
     r
 }
 
@@ -262,8 +272,8 @@ pub fn label_rect(el: &Element) -> Option<Rect> {
         return None;
     }
     let (o, s) = label_box(el)?;
-    // An arrow's box already fits its wrapped lines.
-    if el.kind == ElementKind::Arrow {
+    // An arrow's box already fits its wrapped lines; a band's one line is cut to its box.
+    if el.kind == ElementKind::Arrow || shapes::of(el).is_some_and(|d| d.band != Band::None) {
         return Some(Rect { x: o.x, y: o.y, w: s.x, h: s.y });
     }
     let fs = el.font_size.max(0.1);
@@ -471,6 +481,7 @@ fn arrow_text(el: &Element, version: u64, theme: Theme) -> Option<(TextItem, Str
         wrap,
         align,
         vcenter: None,
+        line: None,
         color: paths::with_opacity(theme.color(el.stroke_color), el.opacity),
         clip: None,
     };
@@ -493,6 +504,9 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
     }
     let t = &el.transform;
     let key = el.id.0.as_u128();
+    let def = shapes::of(el);
+    let band = def.is_some_and(|d| d.band != Band::None);
+    let mut line = None;
     let (x, y, wrap, align, vcenter, color) = match el.kind {
         ElementKind::Text => {
             (t.x, t.y, (t.w > 1.0).then_some(t.w), Align::Left, None, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
@@ -510,13 +524,20 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
             let (align, vcenter) = match top_anchored(el) {
                 Some(Label::TopLeft(_)) => (Align::Left, None),
                 Some(_) => (Align::Center, None),
+                None if def.is_some_and(|d| d.label_left) => (Align::Left, Some(s.y)),
                 None => (Align::Center, Some(s.y)),
             };
-            (o.x, o.y, Some(s.x), align, vcenter, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
+            line = band.then_some(s.x);
+            (o.x, o.y, (!band).then_some(s.x), align, vcenter, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
         }
     };
     let sig = text_sig(&el.text, version, el.font_size, wrap, align);
-    Some(TextItem { key, sig, x, y, font_size: el.font_size, wrap, align, vcenter, color, clip: None })
+    Some(TextItem { key, sig, x, y, font_size: el.font_size, wrap, align, vcenter, line, color, clip: None })
+}
+
+/// The string shaped for `el`'s [`text_item`].
+fn drawn_text<'a>(el: &'a Element, item: &TextItem) -> Cow<'a, str> {
+    if item.line.is_some() { Cow::Owned(one_line(&el.text)) } else { Cow::Borrowed(&el.text) }
 }
 
 /// Build the element part of a frame from the elements whose visual bounds meet `cull`.
@@ -619,8 +640,9 @@ pub fn build_content(
                 if shapes::has_sections(e) {
                     sections::texts(e, v, theme, text, &mut out.texts, &mut out.mesh);
                 } else if let Some(t) = text_item(e, v, theme) {
-                    text.shape(&t, &e.text);
-                    sections::underline_label(e, &t, text, &mut out.mesh);
+                    let drawn = drawn_text(e, &t);
+                    text.shape(&t, &drawn);
+                    sections::underline_label(e, &t, &drawn, text, &mut out.mesh);
                     out.texts.push(t);
                 }
             }
@@ -657,7 +679,7 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
             }
             Pipe::Text => {
                 if let Some(t) = text_item(p, 0, ov.theme) {
-                    text.shape(&t, &p.text);
+                    text.shape(&t, &drawn_text(p, &t));
                     out.texts.push(t);
                 }
             }
@@ -861,6 +883,7 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
                 wrap: None,
                 align: Align::Left,
                 vcenter: Some(h),
+                line: None,
                 color: ink_for(rc.color).0,
                 clip: None,
             };

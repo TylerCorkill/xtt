@@ -54,6 +54,7 @@ pub(crate) fn texts(
             wrap,
             align,
             vcenter: None,
+            line: None,
             color,
             clip,
         };
@@ -70,11 +71,11 @@ pub(crate) fn texts(
 }
 
 /// Underline every line of the label `item` (already shaped) if `el`'s entry says so.
-pub(crate) fn underline_label(el: &Element, item: &TextItem, sink: &mut dyn TextSink, mesh: &mut Mesh) {
+pub(crate) fn underline_label(el: &Element, item: &TextItem, drawn: &str, sink: &mut dyn TextSink, mesh: &mut Mesh) {
     if !shapes::of(el).is_some_and(|d| d.underline) {
         return;
     }
-    let spans = sink.line_spans(item, &el.text);
+    let spans = sink.line_spans(item, drawn);
     let lh = item.font_size * SECTION_LINE_HEIGHT;
     let top = item.y + item.vcenter.map_or(0.0, |h| (h - lh * spans.len() as f32) / 2.0);
     for (i, &span) in spans.iter().enumerate() {

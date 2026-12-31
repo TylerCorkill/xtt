@@ -288,7 +288,7 @@ pub fn shape_icon(def: &ShapeDef) -> (String, String, String) {
     let pad = 4.0;
     let view = format!("{} {} {} {}", -pad, -pad, def.width + 2.0 * pad, def.height + 2.0 * pad);
     match def.geometry(bx, 0.5) {
-        Some(g) => (view, d(g.stroked()) + &d(&g.lines) + &section_lines(def), d(&g.details)),
+        Some(g) => (view, d(g.stroked()) + &d(&g.lines) + &d(&g.heavy) + &section_lines(def), d(&g.details)),
         None => (view, String::new(), String::new()),
     }
 }

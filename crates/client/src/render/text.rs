@@ -75,6 +75,8 @@ struct Cached {
     content: Option<u64>,
     buffer: Buffer,
     height: f32,
+    /// The widest line's width.
+    width: f32,
     last_used: u64,
 }
 
@@ -162,6 +164,7 @@ impl TextSink for TextLayout {
             content: None,
             buffer: Buffer::new(fs, Metrics::new(t.font_size.max(1.0), t.font_size.max(1.0) * LINE_HEIGHT)),
             height: 0.0,
+            width: 0.0,
             last_used: 0,
         });
         e.last_used = self.frame;
@@ -178,7 +181,8 @@ impl TextSink for TextLayout {
         let fsz = t.font_size.max(0.5);
         let mut b = e.buffer.borrow_with(fs);
         b.set_metrics_and_size(Metrics::new(fsz, fsz * LINE_HEIGHT), t.wrap, None);
-        let align = match t.align {
+        // A single line is placed by `line_offset` when it is drawn.
+        let align = match if t.line.is_some() { Align::Left } else { t.align } {
             Align::Left => None,
             Align::Center => Some(glyphon::cosmic_text::Align::Center),
             Align::Right => Some(glyphon::cosmic_text::Align::Right),
@@ -186,6 +190,7 @@ impl TextSink for TextLayout {
         b.set_text(text, &Attrs::new().family(Family::Name(FONT_FAMILY)), Shaping::Advanced, align);
         b.shape_until_scroll(false);
         let lines = b.layout_runs().count().max(1);
+        e.width = b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
         e.height = lines as f32 * fsz * LINE_HEIGHT;
     }
 }
@@ -338,6 +343,17 @@ impl TextGpu {
     }
 }
 
+/// How far into a box `box_w` wide a single line `line_w` wide starts. One too long for the
+/// box starts at its beginning.
+fn line_offset(align: Align, box_w: f32, line_w: f32) -> f32 {
+    let room = (box_w - line_w).max(0.0);
+    match align {
+        Align::Left => 0.0,
+        Align::Center => room * 0.5,
+        Align::Right => room,
+    }
+}
+
 /// Prepare one renderer with `items`. Returns false when the atlas is full.
 #[allow(clippy::too_many_arguments)]
 fn prepare_one(
@@ -359,10 +375,11 @@ fn prepare_one(
     let areas = items.iter().filter_map(|t| {
         let e = entries.get(&t.key)?;
         let voff = t.vcenter.map_or(0.0, |h| (h - e.height) * 0.5);
-        let left = (t.x - cam.x) * scale;
+        let hoff = t.line.map_or(0.0, |w| line_offset(t.align, w, e.width));
+        let left = (t.x + hoff - cam.x) * scale;
         let top = (t.y + voff - cam.y) * scale;
         // cull fully off-screen text cheaply
-        let w_px = t.wrap.unwrap_or(f32::MAX / 4.0) * scale;
+        let w_px = t.wrap.or(t.line).unwrap_or(f32::MAX / 4.0) * scale;
         if top > px_h || top + e.height * scale < 0.0 || left > px_w || left + w_px < 0.0 {
             return None;
         }
@@ -374,6 +391,15 @@ fn prepare_one(
             right: ((x + w - cam.x) * scale).ceil() as i32,
             bottom: ((y + h - cam.y) * scale).ceil() as i32,
         });
+        // A single line is cut at its box's end (and keeps a pixel for overhang at its start).
+        let bounds = match t.line {
+            Some(w) => TextBounds {
+                left: ((t.x - cam.x) * scale).floor() as i32 - 1,
+                right: ((t.x + w - cam.x) * scale).ceil() as i32,
+                ..bounds
+            },
+            None => bounds,
+        };
         Some(TextArea { buffer: &e.buffer, left, top, scale: raster, bounds, default_color: GColor::rgba(r, g, b, a), custom_glyphs: &[] })
     });
     // FontSystem is only needed to rasterize glyphs not yet in the atlas; layout owns it, so
@@ -395,6 +421,7 @@ mod tests {
             wrap,
             align: Align::Left,
             vcenter: None,
+            line: None,
             color: [0, 0, 0, 255],
             clip: None,
         }
@@ -465,5 +492,18 @@ mod tests {
             assert!(s >= last && s <= i as f32 * 0.05 + 1e-6);
             last = s;
         }
+    }
+
+    #[test]
+    fn a_single_line_never_wraps_and_is_placed_in_its_box() {
+        let mut layout = TextLayout::new();
+        let long = "a title much longer than the box it is drawn in";
+        let t = TextItem { line: Some(50.0), ..item(1, long, None) };
+        layout.update(&[(t, long)]);
+        assert_eq!(layout.height(1), Some(20.0 * LINE_HEIGHT));
+        assert_eq!(line_offset(Align::Center, 100.0, 40.0), 30.0);
+        assert_eq!(line_offset(Align::Left, 100.0, 40.0), 0.0);
+        // Too long: it starts at the start.
+        assert_eq!(line_offset(Align::Center, 100.0, 400.0), 0.0);
     }
 }
