@@ -49,7 +49,7 @@ fn entries_are_well_formed() {
             assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0), "{}", s.id);
         }
         // A band has an area that keeps its size across the line.
-        if s.band != Band::None {
+        if matches!(s.band, Band::Fixed | Band::Title) {
             let (Label::Centred(a) | Label::TopLeft(a)) = s.label else { panic!("{}", s.id) };
             let kept = |spans: &[(f32, f32)], from: f32, to: f32| spans.iter().any(|&(x, y)| x <= from && to <= y);
             assert!(kept(s.fixed_y, a.y, a.y + a.h) || kept(s.fixed_x, a.x, a.x + a.w), "{}", s.id);
@@ -204,7 +204,7 @@ fn the_second_twelve_label_areas_are_inside_the_outline_and_clear_of_lines() {
 
 #[test]
 fn test_entries_cover_each_part_of_the_format() {
-    let has = |f: fn(&ShapeDef) -> bool| TEST_SHAPES.iter().any(f) && !all().any(f);
+    let has = |f: fn(&ShapeDef) -> bool| TEST_SHAPES.iter().any(f);
     assert!(has(|s| !s.details.is_empty()));
     assert!(has(|s| s.edges.is_some()));
     assert!(has(|s| s.no_fill));

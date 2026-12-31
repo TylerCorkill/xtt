@@ -65,8 +65,18 @@ An entry can also say, all without any stored field:
 * `band`: `Band::Fixed` makes the label one line with no padding above or below, typed line
   breaks as spaces, cut off at the area's end; the shape never grows for it. `Band::Title` is
   a fixed band that alone edits the title: a double-click elsewhere in the shape acts as on
-  empty board, and the band selects the shape even unfilled (`geom::on_title_band`;
-  `ShapeDef::title_area` is the band in a box).
+  empty board, and the band selects the shape even unfilled (`title::on_title`;
+  `ShapeDef::title_band` is the band in a box). `Band::Tight` draws like `Band::Fixed` in an area
+  that stretches with the box (the bus, clock and power labels).
+
+Settings for entries that don't follow the general rules:
+* **Points only** (`pins_only`, such as the logic gates): arrows attach only at `pins`. An end
+  dropped on, inside or near the shape is pinned to the nearest one, and an unpinned end leaves
+  from one too. A point may be off the outline, at the end of an extra line (a lead).
+* **No label** (`Label::None`): no editor opens, and the style panel hides Font size when every
+  selected element is such a shape.
+* **No outline** (an empty `outline`, such as ground and power): the shape is only lines, so
+  nothing is filled, and its whole box is what is clicked and attached to.
 
 ### Shape catalogue size
 Brotli bytes of the board page's assets (`index.html` and the `/_astro/` files it loads) after
@@ -222,7 +232,8 @@ registration, production checklist) is `docs/AUTH.md`.
   end shape, except when the other end is inside it: the router then leaves and enters it from
   inside, still going around the shapes in it (`router::container`). Only its title area hits
   when unfilled and edits its label; a double-click elsewhere inside acts as on an empty board.
-  `xtt_doc::title::title_area` alone decides where that is: the drawn text, or one line's height
+  `xtt_doc::title::on_title` alone decides where that is, for frames and title bands: a title
+  band where it is and where its title is drawn, otherwise the drawn text, or one line's height
   where the text would start.
 * Dragging a segment saves the path's corners in `Waypoints` (board positions, start to end; empty
   means automatic). Such a hand-placed arrow is never routed again: `tools/bends.rs` moves only the

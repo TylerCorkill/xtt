@@ -109,6 +109,8 @@ pub struct View<'a> {
     pub has_selection: bool,
     /// A selected arrow has a label, so the text size applies.
     pub labelled_arrow: bool,
+    /// Every selected element takes no label: see `format::labelless`.
+    pub labelless: bool,
     /// Show the style panel's Reset path (`Tools::can_reset_path`).
     pub can_reset_path: bool,
     pub zoom: f32,
@@ -187,7 +189,7 @@ struct Swatch {
 
 /// What [`Ui::sync_style`] reflects: style, mixed, has a selection, kinds, the select tool,
 /// Straight disabled, Reset path shown.
-type StyleKey = (Style, Mixed, bool, Vec<ElementKind>, bool, bool, bool, bool);
+type StyleKey = (Style, Mixed, bool, Vec<ElementKind>, bool, bool, bool, bool, bool);
 
 pub struct Ui {
     pub doc: Document,
@@ -485,7 +487,7 @@ impl Ui {
     }
 
     fn sync_style(&mut self, v: &View) {
-        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled, v.can_reset_path, v.labelled_arrow);
+        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled, v.can_reset_path, v.labelled_arrow, v.labelless);
         if self.last_style.as_ref() == Some(&key) {
             return;
         }
@@ -504,7 +506,8 @@ impl Ui {
             };
             set_attr(p, "data-context", ctx);
         }
-        let groups = style_groups(v.kinds, v.has_selection, v.labelled_arrow);
+        let mut groups = style_groups(v.kinds, v.has_selection, v.labelled_arrow);
+        groups.retain(|g| !(v.labelless && *g == "font"));
         for (g, name) in &self.groups {
             let shown = if name == "path" { v.can_reset_path } else { groups.contains(&name.as_str()) };
             set_hidden(g, !shown);

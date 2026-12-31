@@ -70,14 +70,16 @@ pub fn anchor_at(form: impl Into<Form>, t: &Transform, p: Point, zoom: f32) -> O
     if !pinnable(form.kind) || t.w < ON || t.h < ON {
         return None;
     }
+    // Where arrows attach only at points, a drop anywhere takes the nearest one.
+    if form.def.is_some_and(|d| d.pins_only) {
+        let away = |a: &Point| dist(point(&t, *a), p);
+        return dot_anchors(form, &t).into_iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+    }
     let probe = form.probe(t);
-    let mut on = bends::closest((form, t), p);
+    let on = bends::closest((form, t), p);
     let limit = (PIN_INSIDE_PX / zoom).min(t.w.min(t.h) / 4.0);
     if hit_element(&probe, p, 1e-3) && dist(p, on) > limit + 1e-3 {
         return None;
-    }
-    if form.def.is_some_and(|d| d.pins_only) {
-        on = nearest_outline_point(&probe, p);
     }
     let c = center(&t);
     let q = sub(rotate_about(on, c, -t.rotation), c);

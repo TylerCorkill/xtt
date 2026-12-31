@@ -12,6 +12,7 @@
 mod fixed;
 mod flowchart;
 mod geometry;
+mod hardware;
 mod search;
 mod uml;
 #[cfg(any(test, feature = "testing"))]
@@ -31,7 +32,7 @@ pub const LABEL_BELOW_WIDTH: f32 = 160.0;
 /// Every pack, in the order menus and search list them. When a pack is added, it keeps the
 /// mock's order: flowchart, UML, databases, systems and cloud, networks and security,
 /// hardware, theory, process and wireframe.
-pub const PACKS: &[Pack] = &[flowchart::PACK, uml::PACK];
+pub const PACKS: &[Pack] = &[flowchart::PACK, uml::PACK, hardware::PACK];
 
 /// A group of shapes.
 #[derive(Debug)]
@@ -122,6 +123,9 @@ pub enum Band {
     /// double-click elsewhere inside acts as on empty board. It selects the shape when
     /// clicked, filled or not.
     Title,
+    /// Text as in [`Band::Fixed`], in an area that stretches with the box: a label area too
+    /// small to wrap in, such as a bus's shaft.
+    Tight,
 }
 
 /// One catalogue entry. Write it as `ShapeDef { id: …, ..ShapeDef::DEFAULT }`, so a new
@@ -137,7 +141,8 @@ pub struct ShapeDef {
     pub width: f32,
     pub height: f32,
     /// Closed contours that don't overlap; the shape is their union. Filled, stroked (unless
-    /// `edges` says otherwise), hit and attached to. Empty: the shape is only `lines`.
+    /// `edges` says otherwise), hit and attached to. Empty: the shape is only `lines`, and its
+    /// whole box is hit and attached to.
     pub outline: &'static [Seg],
     /// What is stroked of an outline that is filled but not fully stroked. `None`: all of it.
     pub edges: Option<&'static [Seg]>,

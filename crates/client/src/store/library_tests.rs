@@ -114,10 +114,12 @@ fn extra_lines_and_shared_edges_are_hit_when_unfilled() {
     for dx in [-2.0, 2.0] {
         assert!(hit_element(&m, p(40.0 + 122.0 + dx, 30.0 + 40.0), TOL));
     }
-    // Lines only: nothing to be inside of.
-    let l = filled(shape(def("test.lines"), 0.0));
-    assert!(hit_element(&l, p(60.0, 40.0), TOL));
-    assert!(!hit_element(&l, p(48.0, 38.0), TOL));
+    // Lines only: the whole box, away from the lines too, filled or not.
+    let l = shape(def("test.lines"), 0.0);
+    for q in [p(60.0, 40.0), p(48.0, 38.0)] {
+        assert!(hit_element(&l, q, TOL) && hit_element(&filled(l.clone()), q, TOL));
+    }
+    assert!(!hit_element(&l, p(20.0, 38.0), TOL));
 }
 
 #[test]

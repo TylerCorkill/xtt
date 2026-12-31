@@ -130,6 +130,10 @@ impl<'a> HitTest<'a> {
         if let Some(def) = shapes::of(e) {
             // A heavy line reaches half a stroke further.
             let heavy = if def.heavy.is_empty() { 0.0 } else { e.stroke_width.max(0.0) / 2.0 };
+            // A shape with no outline is its box.
+            if def.outline.is_empty() {
+                return in_box(reach);
+            }
             if !in_box(reach + heavy) {
                 return false;
             }
