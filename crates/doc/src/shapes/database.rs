@@ -114,7 +114,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "db.multivalued",
         name: "Multivalued attribute",
-        words: "er erd chen double oval",
+        words: "er erd chen double oval list",
         width: 124.0,
         height: 72.0,
         lines: ATTRIBUTE_INNER,

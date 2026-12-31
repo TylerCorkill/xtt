@@ -85,7 +85,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "uml.class",
         name: "Class",
-        words: "type object oop fields methods",
+        words: "type object oop fields methods struct",
         width: 160.0,
         height: 112.0,
         outline: CLASS_BOX,
@@ -98,7 +98,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "uml.interface",
         name: "Interface",
-        words: "protocol contract trait api",
+        words: "protocol contract trait api abstract",
         width: 148.0,
         height: 104.0,
         outline: SECTION_BOX,
@@ -169,7 +169,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "uml.node",
         name: "Node",
-        words: "server device machine host deployment hardware",
+        words: "server device machine host deployment hardware cube",
         width: 144.0,
         height: 92.0,
         outline: NODE,
@@ -254,7 +254,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "uml.activation",
         name: "Activation bar",
-        words: "sequence execution bar call",
+        words: "sequence execution bar call focus",
         width: 16.0,
         height: 92.0,
         outline: ACTIVATION,
@@ -282,7 +282,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "uml.state",
         name: "State",
-        words: "state machine activity action status",
+        words: "state machine activity action status rounded",
         width: 136.0,
         height: 60.0,
         outline: STATE,
@@ -345,7 +345,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "uml.choice",
         name: "Choice",
-        words: "state activity decision branch diamond merge",
+        words: "state activity decision branch diamond merge junction",
         width: 48.0,
         height: 48.0,
         outline: CHOICE,
@@ -355,7 +355,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "uml.history",
         name: "History",
-        words: "state machine h resume",
+        words: "state machine h resume shallow",
         width: 40.0,
         height: 40.0,
         outline: HISTORY,
@@ -366,7 +366,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "uml.destroy",
         name: "Destroy",
-        words: "sequence delete destruction cross x",
+        words: "sequence delete destruction cross x end lifeline",
         width: 32.0,
         height: 32.0,
         heavy: DESTROY,
