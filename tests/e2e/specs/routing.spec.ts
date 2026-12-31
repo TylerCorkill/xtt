@@ -65,12 +65,21 @@ test('two people see the same elbow arrow, after a move and after a reload', asy
   await expectExport(request, board, (els) => arrowsOf(els).some((a) => a.routing === 'Elbow'), 'server has an elbow arrow');
   const drawn = corners(arrowsOf(await exportBoard(request, board))[0]);
 
-  // Move the second box by its left side; the arrow follows.
+  // Move the second box; the arrow follows. The arrow is deselected first and the box taken
+  // by its lower half: the arrow's tip is on the box's left side.
   await selectTool(alice, 'select');
-  await drag(alice, 660, 460, 600, 560);
-  await expect.poll(async () => JSON.stringify(corners(arrowsOf(await exportBoard(request, board))[0])), { message: 'arrow routed again' })
-    .not.toBe(JSON.stringify(drawn));
   await deselect(alice);
+  await drag(alice, 750, 480, 690, 580);
+  await deselect(alice);
+  // The server sees the drag as it goes: wait for where it ends, the box and then the arrow.
+  await expectExport(request, board, (els) => {
+    const box = live(els).find((e) => e.kind === 'Rectangle' && e.transform!.x === 600 && e.transform!.y === 520);
+    const tip = corners(arrowsOf(els)[0]).at(-1)!;
+    const on = (v: number, from: number, to: number) => v >= from - 0.01 && v <= to + 0.01;
+    const edge = (v: number, from: number, to: number) => Math.abs(v - from) < 0.01 || Math.abs(v - to) < 0.01;
+    return !!box && on(tip.x, 600, 720) && on(tip.y, 520, 600) && (edge(tip.x, 600, 720) || edge(tip.y, 520, 600));
+  }, 'the box has moved and the arrow is on it');
+  expect(corners(arrowsOf(await exportBoard(request, board))[0])).not.toEqual(drawn);
 
   const path = corners(arrowsOf(await exportBoard(request, board))[0]);
   expect(path.length).toBeGreaterThan(2);
