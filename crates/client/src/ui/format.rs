@@ -225,6 +225,7 @@ pub fn kind_label(k: ElementKind) -> &'static str {
     match k {
         ElementKind::Rectangle => "Rectangle",
         ElementKind::RoundedRectangle => "Rounded rectangle",
+        ElementKind::Shape => "Shape",
         ElementKind::Ellipse => "Ellipse",
         ElementKind::Diamond => "Diamond",
         ElementKind::Line => "Line",

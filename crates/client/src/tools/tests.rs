@@ -1,6 +1,6 @@
 use super::geom::pt;
 use super::*;
-use xtt_doc::{Op, Stamp};
+use xtt_doc::{Anchors, Op, Routing, Stamp};
 
 const ME: ClientId = 7;
 const OTHER: ClientId = 9;
@@ -399,6 +399,39 @@ fn double_arrow_tool_binds_both_ends_and_heads_are_editable() {
         h.tools.paste(&mut ctx, &old);
     }
     assert_eq!(h.store.doc.get(h.tools.selection[0]).unwrap().arrowheads, Arrowheads::END);
+}
+
+/// Copy and paste keeps the fields that have no tool yet, and clipboards copied before they
+/// existed paste with the defaults.
+#[test]
+fn copy_paste_keeps_routing_anchors_and_shape() {
+    let mut h = H::new();
+    h.tool(Tool::Arrow);
+    h.drag((10.0, 10.0), (110.0, 90.0), NONE);
+    let id = h.live()[0].id;
+    let anchors = Anchors { start: Some(Point { x: 0.25, y: 0.0 }), end: Some(Point { x: 1.0, y: 0.5 }) };
+    for field in [Field::Routing(Routing::Elbow), Field::Anchors(anchors), Field::Shape("test.unknown".into())] {
+        let op = xtt_doc::ops::set(&mut h.store.doc, 2, id, field);
+        h.store.apply(&op);
+    }
+    h.tools.selection = vec![id];
+    let clip = h.tools.copy_selection(&h.store).unwrap();
+    let paste = |h: &mut H, text: &str| {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        assert!(h.tools.paste_json(&mut ctx, text, None));
+        h.store.doc.get(h.tools.selection[0]).unwrap().clone()
+    };
+    let copy = paste(&mut h, &clip);
+    assert_ne!(copy.id, id);
+    assert_eq!((copy.routing, copy.anchors, copy.shape.as_str()), (Routing::Elbow, anchors, "test.unknown"));
+
+    let mut old: serde_json::Value = serde_json::from_str(&clip).unwrap();
+    let el = old["elements"][0].as_object_mut().unwrap();
+    for key in ["routing", "anchors", "shape"] {
+        assert!(el.remove(key).is_some(), "{key}");
+    }
+    let copy = paste(&mut h, &old.to_string());
+    assert_eq!((copy.routing, copy.anchors, copy.shape.as_str()), (Routing::Straight, Anchors::default(), ""));
 }
 
 #[test]

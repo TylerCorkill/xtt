@@ -5,7 +5,7 @@ use super::geom::*;
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use xtt_doc::{Arrowheads, Bindings, Color};
+use xtt_doc::{Anchors, Arrowheads, Bindings, Color, Routing};
 
 pub const MARKER: &str = "xtt/elements";
 
@@ -26,6 +26,13 @@ struct ClipElement {
     /// Absent from clipboards copied before arrowheads existed: an end head.
     #[serde(default)]
     arrowheads: Arrowheads,
+    /// The next three default the same way. `waypoints` are not carried yet.
+    #[serde(default)]
+    routing: Routing,
+    #[serde(default)]
+    anchors: Anchors,
+    #[serde(default)]
+    shape: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,6 +70,9 @@ impl Tools {
                     font_size: e.font_size,
                     bindings: e.bindings,
                     arrowheads: e.arrowheads,
+                    routing: e.routing,
+                    anchors: e.anchors,
+                    shape: e.shape.clone(),
                 })
                 .collect(),
         };
@@ -147,6 +157,9 @@ impl Tools {
                 Field::Locked(false),
                 Field::Bindings(bindings),
                 Field::Arrowheads(e.arrowheads),
+                Field::Routing(e.routing),
+                Field::Anchors(e.anchors),
+                Field::Shape(e.shape),
             ];
             self.editor.create(ctx.store, id, e.kind, fields);
             new_ids.push(id);

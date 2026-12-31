@@ -54,7 +54,7 @@ fn hit_with_fill(e: &Element, p: Point, tolerance: f32, filled: bool) -> bool {
     let reach = tolerance.max(0.0) + e.stroke_width.max(0.0) / 2.0;
     let in_box = |pad: f32| l.x >= x0 - pad && l.x <= x1 + pad && l.y >= y0 - pad && l.y <= y1 + pad;
     match e.kind {
-        ElementKind::Rectangle => {
+        ElementKind::Rectangle | ElementKind::Shape => {
             (filled && in_box(0.0)) || dist_to_box_outline(l, x0, x1, y0, y1) <= reach
         }
         ElementKind::RoundedRectangle => {

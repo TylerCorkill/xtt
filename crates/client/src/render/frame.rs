@@ -159,7 +159,8 @@ pub fn pipe_of(kind: ElementKind) -> Pipe {
         | ElementKind::RoundedRectangle
         | ElementKind::Ellipse
         | ElementKind::Diamond
-        | ElementKind::Sticky => Pipe::Shape,
+        | ElementKind::Sticky
+        | ElementKind::Shape => Pipe::Shape,
         ElementKind::Line | ElementKind::Arrow | ElementKind::Freehand => Pipe::Path,
         ElementKind::Text => Pipe::Text,
     }

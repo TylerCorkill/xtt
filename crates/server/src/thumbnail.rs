@@ -208,7 +208,7 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
     }
     let (x, y, w, h) = rect(e);
     match e.kind {
-        ElementKind::Rectangle | ElementKind::RoundedRectangle => {
+        ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Shape => {
             write!(out, r#"<rect x="{}" y="{}" width="{}" height="{}""#, n(x), n(y), n(w), n(h)).unwrap();
             let rx = if e.kind == ElementKind::RoundedRectangle {
                 xtt_doc::geom::round_rect_radius(w, h)

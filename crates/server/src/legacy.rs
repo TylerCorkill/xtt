@@ -4,7 +4,10 @@
 //!   id → element whose `stamps` is a `HashMap<FieldTag, Stamp>`, then the clock.
 //! * 2 — protocol 2–3: packed stamps with 13 fields (before `arrowheads`), decoded by
 //!   `xtt_doc::DocumentV2`; arrows read as an end head only, which is how they looked.
-//! * 3 — current: `xtt_doc::Document`'s own serde (packed stamps, 14 fields). See [`SNAPSHOT_FORMAT`].
+//! * 3 — protocol 4: packed stamps with 14 fields (before `routing`, `waypoints`, `anchors` and
+//!   `shape`), decoded by `xtt_doc::DocumentV3`; those read as their defaults.
+//! * 4 — current (protocol 5): `xtt_doc::Document`'s own serde (packed stamps, 18 fields). See
+//!   [`SNAPSHOT_FORMAT`].
 //!
 //! Op batches are unaffected: `Op` encodes the same in every protocol (new fields are
 //! appended variants). A board loaded from an older snapshot immediately writes a current one
@@ -18,7 +21,7 @@ use xtt_doc::{
 };
 
 /// Storage format written by this build.
-pub const SNAPSHOT_FORMAT: i64 = 3;
+pub const SNAPSHOT_FORMAT: i64 = 4;
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -71,6 +74,10 @@ impl From<ElementV1> for Element {
             locked: e.locked,
             bindings: e.bindings,
             arrowheads: Arrowheads::default(),
+            routing: Default::default(),
+            waypoints: Vec::new(),
+            anchors: Default::default(),
+            shape: String::new(),
             deleted: e.deleted,
             stamps,
             kind_stamp: e.kind_stamp,
@@ -89,6 +96,7 @@ pub fn decode_snapshot(format: i64, bytes: &[u8]) -> anyhow::Result<Document> {
             ))
         }
         2 => Ok(postcard::from_bytes::<xtt_doc::DocumentV2>(bytes)?.0),
+        3 => Ok(postcard::from_bytes::<xtt_doc::DocumentV3>(bytes)?.0),
         SNAPSHOT_FORMAT => Ok(postcard::from_bytes(bytes)?),
         other => anyhow::bail!("unknown snapshot format {other}"),
     }
@@ -154,6 +162,67 @@ pub fn sample_doc() -> Document {
     d
 }
 
+/// The document held by `tests/fixtures/snapshot-v3.bin`: every element kind and field of
+/// protocol 4, straight and bound arrows, a deleted element, a placeholder and a second
+/// client's edits. Fixed ids and stamps, so it can be compared with the decoded bytes.
+#[cfg(test)]
+pub fn v3_fixture_doc() -> Document {
+    use xtt_doc::{Arrowhead, Field, Op};
+    let id = |n: u128| ElementId(uuid::Uuid::from_u128(n));
+    let mut d = Document::new();
+    let (me, other) = (0x19_79B9_7F4A_7C15u64, 7u64);
+    let kinds = [
+        ElementKind::Rectangle,
+        ElementKind::Ellipse,
+        ElementKind::Diamond,
+        ElementKind::Line,
+        ElementKind::Arrow,
+        ElementKind::Freehand,
+        ElementKind::Text,
+        ElementKind::Sticky,
+        ElementKind::RoundedRectangle,
+        ElementKind::Arrow,
+    ];
+    for (i, kind) in kinds.into_iter().enumerate() {
+        let n = i as f32;
+        let stamp = d.next_stamp(me);
+        d.apply(&Op::Create {
+            id: id(i as u128 + 1),
+            kind,
+            stamp,
+            fields: vec![
+                Field::Transform(Transform { x: 10.0 * n, y: -5.0 * n, w: 100.0 + n, h: 50.0 + n, rotation: 0.25 * n }),
+                Field::Points(vec![Point { x: 0.0, y: 0.0 }, Point { x: 100.0 + n, y: 50.0 + n }]),
+                Field::Text(format!("element {i} \u{e9}")),
+                Field::StrokeColor(Color([10, 20, 30, 255])),
+                Field::FillColor(Color([40, 50, 60, i as u8 * 20])),
+                Field::StrokeWidth(1.0 + n),
+                Field::StrokeStyle([StrokeStyle::Solid, StrokeStyle::Dashed, StrokeStyle::Dotted][i % 3]),
+                Field::Opacity(1.0 / (1.0 + n)),
+                Field::FontSize(12.0 + n),
+                Field::Z(format!("a{}", i + 1)),
+                Field::Locked(i == 2),
+                Field::Bindings(Bindings::default()),
+                Field::Deleted(false),
+                Field::Arrowheads(Arrowheads::default()),
+            ],
+        });
+    }
+    let set = |d: &mut Document, client, n, field| {
+        let stamp = d.next_stamp(client);
+        d.apply(&Op::Set { id: id(n), stamp, field });
+    };
+    // The second arrow is bound at both ends and has a head at each.
+    set(&mut d, other, 10, Field::Bindings(Bindings { start: Some(id(1)), end: Some(id(2)) }));
+    set(&mut d, other, 10, Field::Arrowheads(Arrowheads { start: Arrowhead::Arrow, end: Arrowhead::Arrow }));
+    set(&mut d, other, 7, Field::Text("edited by another client".into()));
+    set(&mut d, me, 2, Field::Opacity(0.75));
+    set(&mut d, other, 3, Field::Deleted(true));
+    // Set before its Create: a placeholder.
+    set(&mut d, other, 99, Field::Text("early".into()));
+    d
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,10 +233,30 @@ mod tests {
         let got = decode_snapshot(1, &encode_v1(&d)).unwrap();
         assert_eq!(got, d);
         assert_eq!(got.clock(), d.clock());
-        let v3 = postcard::to_allocvec(&d).unwrap();
-        assert_eq!(decode_snapshot(SNAPSHOT_FORMAT, &v3).unwrap(), d);
-        assert!(v3.len() < encode_v1(&d).len());
-        assert!(decode_snapshot(4, &v3).is_err());
+        let now = postcard::to_allocvec(&d).unwrap();
+        assert_eq!(decode_snapshot(SNAPSHOT_FORMAT, &now).unwrap(), d);
+        assert!(now.len() < encode_v1(&d).len());
+        assert!(decode_snapshot(5, &now).is_err());
+    }
+
+    /// Bytes written by the protocol 4 code, before the four new fields.
+    #[test]
+    fn v3_snapshot_decodes_with_the_new_fields_at_their_defaults() {
+        use xtt_doc::{Anchors, Routing};
+        let bytes = include_bytes!("../tests/fixtures/snapshot-v3.bin");
+        let got = decode_snapshot(3, bytes).unwrap();
+        let want = v3_fixture_doc();
+        assert_eq!(got.snapshot(), want.snapshot());
+        assert_eq!(got.clock(), want.clock());
+        assert_eq!(got.len(), 11);
+        for e in got.all() {
+            assert_eq!((e.routing, e.anchors), (Routing::Straight, Anchors::default()), "{e:?}");
+            assert!(e.waypoints.is_empty() && e.shape.is_empty());
+        }
+        assert_eq!(got.all().filter(|e| e.kind == ElementKind::Arrow && e.bindings.end.is_some()).count(), 1);
+        assert_eq!(got.all().filter(|e| e.is_placeholder()).count(), 1);
+        // The formats differ: a format 3 snapshot is not readable as the current one.
+        assert!(decode_snapshot(SNAPSHOT_FORMAT, bytes).is_err());
     }
 
     #[test]
