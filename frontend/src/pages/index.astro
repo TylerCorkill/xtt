@@ -180,6 +180,12 @@ import Icon from '../components/Icon.astro';
         </div>
       </div>
 
+      <div class="style-group" data-group="path" role="group" aria-label="Path" hidden>
+        <div class="segmented">
+          <button type="button" class="seg" data-action="reset-path">Reset path</button>
+        </div>
+      </div>
+
       <div class="style-group" data-group="font" role="group" aria-labelledby="lbl-font">
         <h3 class="style-label" id="lbl-font">Font size</h3>
         <div class="segmented">
@@ -265,6 +271,7 @@ import Icon from '../components/Icon.astro';
     <button type="button" role="menuitem" data-action="send-backward" data-requires="selection"><span>Send backward</span><kbd>[</kbd></button>
     <button type="button" role="menuitem" data-action="send-to-back" data-requires="selection"><span>Send to back</span><kbd>Mod [</kbd></button>
     <div class="menu-sep" role="separator"></div>
+    <button type="button" role="menuitem" data-action="reset-path" hidden><span>Reset path</span></button>
     <button type="button" role="menuitem" data-action="toggle-lock" data-requires="selection"><span>Lock / unlock</span><kbd>Mod Shift L</kbd></button>
     <button type="button" role="menuitem" data-action="zoom-selection" data-requires="selection"><span>Zoom to selection</span><kbd>Shift 2</kbd></button>
     <button type="button" role="menuitem" data-action="export-png"><span>Export as PNG</span><kbd>Mod Shift E</kbd></button>

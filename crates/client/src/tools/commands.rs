@@ -38,6 +38,8 @@ pub enum Command {
     Nudge(f32, f32),
     /// Edit the single selected text/sticky (Enter).
     EditSelected,
+    /// Clear the saved bends of the selected, unlocked elbow arrows and route them again.
+    ResetPath,
 }
 
 impl Command {
@@ -56,6 +58,7 @@ impl Command {
             "duplicate" => Command::Duplicate,
             "select-all" => Command::SelectAll,
             "delete" => Command::Delete,
+            "reset-path" => Command::ResetPath,
             "bring-forward" => Command::BringForward,
             "send-backward" => Command::SendBackward,
             "bring-to-front" => Command::BringToFront,
@@ -137,7 +140,7 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
     // does too, once it is known not to be a pan.
     if matches!(
         cmd,
-        Undo | Redo | Cut | Duplicate | Delete | BringForward | SendBackward | BringToFront | SendToBack | ToggleLock
+        Undo | Redo | Cut | Duplicate | Delete | BringForward | SendBackward | BringToFront | SendToBack | ToggleLock | ResetPath
     ) {
         tools.flush_routes(ctx);
     }
@@ -266,6 +269,7 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
             tools.commit_release(ctx);
             tools.touch();
         }
+        Command::ResetPath => arrows::reset_path(tools, ctx),
         Command::EditSelected => {
             if let [id] = tools.selection.as_slice() {
                 let id = *id;

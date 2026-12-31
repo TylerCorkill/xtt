@@ -105,6 +105,8 @@ pub struct View<'a> {
     /// Kinds of the selected elements (or of the active drawing tool).
     pub kinds: &'a [ElementKind],
     pub has_selection: bool,
+    /// Show the style panel's Reset path (`Tools::can_reset_path`).
+    pub can_reset_path: bool,
     pub zoom: f32,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -178,6 +180,10 @@ struct Swatch {
     sticky: Option<bool>,
 }
 
+/// What [`Ui::sync_style`] reflects: style, mixed, has a selection, kinds, the select tool,
+/// Straight disabled, Reset path shown.
+type StyleKey = (Style, Mixed, bool, Vec<ElementKind>, bool, bool, bool);
+
 pub struct Ui {
     pub doc: Document,
     pub body: HtmlElement,
@@ -194,7 +200,7 @@ pub struct Ui {
     el: HashMap<&'static str, Element>,
     // diff caches
     last_tool: Option<(Tool, Tool, Tool)>,
-    last_style: Option<(Style, Mixed, bool, Vec<ElementKind>, bool, bool)>,
+    last_style: Option<StyleKey>,
     last_cursor: Option<Option<&'static str>>,
     reflected: Reflected,
     last_peers: Option<Vec<PeerView>>,
@@ -370,12 +376,11 @@ impl Ui {
     }
 
     pub fn announce(&mut self, msg: &str) {
-        if msg != self.last_announce
-            && let Some(s) = self.get("sr-status")
-        {
-            set_text(s, msg);
-            self.last_announce = msg.to_string();
-        }
+        let Some(s) = self.get("sr-status") else { return };
+        // A screen reader only speaks a change, so a repeat gets a trailing no-break space.
+        let text = if msg == self.last_announce { format!("{msg}\u{a0}") } else { msg.to_string() };
+        set_text(s, &text);
+        self.last_announce = text;
     }
 
     /// Reflect app state into the DOM (diffed).
@@ -462,7 +467,7 @@ impl Ui {
     }
 
     fn sync_style(&mut self, v: &View) {
-        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled);
+        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled, v.can_reset_path);
         if self.last_style.as_ref() == Some(&key) {
             return;
         }
@@ -483,7 +488,8 @@ impl Ui {
         }
         let groups = style_groups(v.kinds, v.has_selection);
         for (g, name) in &self.groups {
-            set_hidden(g, !groups.contains(&name.as_str()));
+            let shown = if name == "path" { v.can_reset_path } else { groups.contains(&name.as_str()) };
+            set_hidden(g, !shown);
         }
         let sticky_ctx = !v.kinds.is_empty() && v.kinds.iter().all(|k| *k == ElementKind::Sticky);
         let s = &v.style;
@@ -724,7 +730,7 @@ impl Ui {
 
     // ───────────────────────── context menu ─────────────────────────
 
-    pub fn open_context_menu(&self, client_x: f32, client_y: f32, has_selection: bool) {
+    pub fn open_context_menu(&self, client_x: f32, client_y: f32, has_selection: bool, can_reset_path: bool) {
         let Some(menu) = self.get("context-menu") else { return };
         if let Ok(list) = menu.query_selector_all("[data-requires=\"selection\"]") {
             for i in 0..list.length() {
@@ -732,6 +738,9 @@ impl Ui {
                     set_disabled(&e, !has_selection);
                 }
             }
+        }
+        if let Ok(Some(item)) = menu.query_selector("[data-action=\"reset-path\"]") {
+            set_hidden(&item, !can_reset_path);
         }
         set_hidden(menu, false);
         // Keep on screen.

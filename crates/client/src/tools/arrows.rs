@@ -171,6 +171,59 @@ pub(crate) fn needs_search(store: &Store, arrow: &Element) -> bool {
     is_elbow(arrow) && arrow.waypoints.is_empty() && !is_self_loop(store, arrow)
 }
 
+/// The elbow arrows Reset path applies to: selected, unlocked and hand-placed.
+pub(crate) fn resettable<'s>(tools: &Tools, store: &'s Store) -> impl Iterator<Item = &'s Element> {
+    tools.selection.iter().filter_map(|id| store.doc.get_live(*id)).filter(|e| is_hand_placed(e) && !e.locked)
+}
+
+/// Hand the selected arrows back to automatic routing, as one undo step. Routed like a nudge:
+/// a frame's budget at a time.
+pub(crate) fn reset_path(tools: &mut Tools, ctx: &mut Ctx) {
+    if !tools.is_idle() {
+        return;
+    }
+    let ids: Vec<ElementId> = resettable(tools, ctx.store).map(|e| e.id).collect();
+    if ids.is_empty() {
+        return;
+    }
+    tools.editor.begin();
+    for &id in &ids {
+        tools.routes.queue(Job::Reset(id));
+    }
+    let msg = match ids.len() {
+        1 => "Path reset".to_string(),
+        n => format!("{n} paths reset"),
+    };
+    tools.commit_release(ctx);
+    tools.announce(msg);
+    tools.touch();
+}
+
+/// Clear one arrow's bends and write its route. With no clear way it is the plain elbow.
+pub(crate) fn reset(ed: &mut Editor, store: &mut Store, id: ElementId) {
+    let Some(arrow) = store.doc.get_live(id).filter(|a| is_hand_placed(a) && !a.locked) else { return };
+    if let Some((t, pts)) = automatic(store, arrow) {
+        write_route(ed, store, id, t, pts);
+    }
+}
+
+/// The path `arrow` would have if its bends weren't saved.
+pub(crate) fn automatic(store: &Store, arrow: &Element) -> Option<(Transform, Vec<Point>)> {
+    let mut arrow = arrow.clone();
+    arrow.waypoints.clear();
+    elbow(store, &arrow, RELEASE_OBSTACLE_LIMIT)
+}
+
+/// The automatic route of `arrow`, if its drawn path is on it: the same segments once pieces
+/// of no length and in one line are merged, each within `tolerance` (world units).
+pub(crate) fn back_on_automatic(store: &Store, arrow: &Element, tolerance: f32) -> Option<(Transform, Vec<Point>)> {
+    let (t, pts) = automatic(store, arrow)?;
+    let path = bends::tidy(&arrow.points.iter().map(|p| arrow.local_to_world(*p)).collect::<Vec<_>>());
+    let auto = bends::tidy(&pts.iter().map(|p| pt(t.x + p.x, t.y + p.y)).collect::<Vec<_>>());
+    let close = |(a, b): (&Point, &Point)| (a.x - b.x).abs() <= tolerance && (a.y - b.y).abs() <= tolerance;
+    (path.len() == auto.len() && path.iter().zip(&auto).all(close)).then_some((t, pts))
+}
+
 /// Write an arrow's path: Transform, Points and Waypoints, all three with consecutive stamps
 /// whenever any of them changes, so that one writer's whole path wins.
 pub(crate) fn write_path(

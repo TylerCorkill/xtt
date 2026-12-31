@@ -11,6 +11,10 @@ pub const SEGMENT_TOUCH_PX: f32 = 20.0;
 /// A segment is horizontal or vertical when its ends differ by no more than this (world units).
 pub(crate) const SQUARE_EPS: f32 = 0.05;
 
+/// A drag that ends this close (screen px) to the automatic route hands the arrow back to it.
+const BACK_PX: f32 = 6.0;
+pub(crate) const AUTOMATIC_AGAIN: &str = "Path is automatic again";
+
 /// A segment of the selected arrow found under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SegmentHit {
@@ -98,6 +102,17 @@ impl Tools {
         }
         // Once more: a shape may have moved since the last pointer move.
         self.move_segment(&mut d, p, ctx);
+        // Dragged back onto the route xtt would choose: hand the arrow back to it. Compared
+        // only if the drag wrote bends of its own, so a click or a full return changes nothing.
+        let id = d.origin.id;
+        let tolerance = BACK_PX / ctx.camera.zoom;
+        let dragged = ctx.store.doc.get_live(id).filter(|a| self.editor.tx_changed() && !a.waypoints.is_empty());
+        if !self.editor.tx_is_noop()
+            && let Some((t, pts)) = dragged.and_then(|a| arrows::back_on_automatic(ctx.store, a, tolerance))
+        {
+            arrows::write_route(&mut self.editor, ctx.store, id, t, pts);
+            self.announce(AUTOMATIC_AGAIN);
+        }
         if self.editor.tx_is_noop() {
             self.editor.discard();
         } else {

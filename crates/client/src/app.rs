@@ -894,6 +894,10 @@ mod imp {
                     }
                     let (tools, mut ctx) = self.ctx();
                     tools.exec(cmd, &mut ctx);
+                    // Its button and menu item hide, so focus would be left on nothing.
+                    if cmd == Command::ResetPath {
+                        let _ = self.canvas.focus();
+                    }
                 }
                 AppEvent::SetTool(tool) => {
                     if self.tools.editing.is_some() {
@@ -934,7 +938,8 @@ mod imp {
                         self.tools.select(Vec::new());
                     }
                     let has_sel = !self.tools.selection.is_empty();
-                    self.ui.open_context_menu(client.x, client.y, has_sel);
+                    let can_reset = self.tools.can_reset_path(&self.store);
+                    self.ui.open_context_menu(client.x, client.y, has_sel, can_reset);
                 }
                 AppEvent::Resize => self.resize(),
                 AppEvent::Theme => {
@@ -985,6 +990,7 @@ mod imp {
                     }
                     UiRequest::ExportPng => self.export_png(),
                     UiRequest::Toast(msg) => dom::toast(&msg, "info"),
+                    UiRequest::Announce(msg) => self.ui.announce(&msg),
                 }
             }
             if let Some(edit) = self.tools.editing.clone() {
@@ -1083,6 +1089,7 @@ mod imp {
                 straight_disabled: straight_disabled(&self.store, &sel),
                 kinds: &kinds,
                 has_selection,
+                can_reset_path: self.tools.can_reset_path(&self.store),
                 zoom: self.camera.zoom,
                 can_undo: self.tools.can_undo(),
                 can_redo: self.tools.editor.can_redo(),

@@ -35,6 +35,8 @@ pub(crate) enum Job {
     Crossed(ElementId),
     /// A resized or rotated arrow with both ends free.
     Free(ElementId),
+    /// A hand-placed arrow whose bends Reset path clears.
+    Reset(ElementId),
 }
 
 pub struct Routes {
@@ -190,6 +192,7 @@ impl Tools {
             }
             Job::Shifted(id) => arrows::settle_shifted(&mut self.editor, ctx.store, id),
             Job::Crossed(id) => arrows::route_crossed(&mut self.editor, ctx.store, id),
+            Job::Reset(id) => arrows::reset(&mut self.editor, ctx.store, id),
             Job::Free(id) => {
                 let free = ctx.store.doc.get_live(id).is_some_and(|a| arrows::needs_search(ctx.store, a));
                 if free {

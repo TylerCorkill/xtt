@@ -149,7 +149,7 @@ document.addEventListener('keydown', (e) => {
 /* ---- Context menu: arrow-key focus movement (presentational) ---- */
 contextMenu.addEventListener('keydown', (e) => {
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
-  const bs = all('[role=menuitem]:not([disabled])', contextMenu);
+  const bs = all('[role=menuitem]:not([disabled]):not([hidden])', contextMenu);
   if (!bs.length) return;
   bs[stepIndex(e.key, bs.indexOf(document.activeElement as HTMLElement), bs.length)].focus();
   e.preventDefault(); e.stopPropagation();

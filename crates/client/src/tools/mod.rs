@@ -300,6 +300,8 @@ pub enum UiRequest {
     ReadClipboard,
     ExportPng,
     Toast(String),
+    /// Say this to screen readers (`#sr-status`).
+    Announce(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -576,6 +578,19 @@ impl Tools {
 
     pub fn touch(&mut self) {
         self.version += 1;
+    }
+
+    pub(crate) fn announce(&mut self, msg: impl Into<String>) {
+        self.request(UiRequest::Announce(msg.into()));
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        matches!(self.state, State::Idle)
+    }
+
+    /// Whether Reset path applies to the selection.
+    pub fn can_reset_path(&self, store: &Store) -> bool {
+        arrows::resettable(self, store).next().is_some()
     }
 
     pub fn take_ops(&mut self) -> Vec<xtt_doc::Op> {
