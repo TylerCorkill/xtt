@@ -65,6 +65,8 @@ Event list (add each new event here):
 | page view | none | A page loads, or its cleaned path changes |
 | `app-ready` | `renderer`: `webgpu`, `webgl2`; `load`: `<2s`, `2–5s`, `5–15s`, `>15s` | The board's renderer started (`body[data-boot=ready]`), once |
 | `app-failed` | none | The board failed to start: no WebGPU or WebGL2, or the wasm didn't load, once |
+| `access-refused` | `gate`: `sign-in`, `forbidden`; `from`: `home`, `board` | The server refuses the board (`body[data-gate]`), once; `from` is the address the page was opened at |
+| `connection-lost` | none | A connection that was online first drops (not by a refusal), once |
 
 ## Architecture
 
