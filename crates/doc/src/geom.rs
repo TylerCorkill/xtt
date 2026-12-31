@@ -993,6 +993,10 @@ fn shape_label_box(def: &ShapeDef, el: &Element) -> Option<(Point, Point)> {
         Label::Centred(_) | Label::TopLeft(_) => {
             let area = def.label_area(Rect::from(t))?;
             let inset = 2.0 * LABEL_PADDING + sw;
+            // A turned title is edited in an upright box as long as its band.
+            if def.label_turned {
+                return Some(upright(el, area, Point { x: (area.h - inset).max(1.0), y: area.w.max(1.0) }));
+            }
             // A band has no padding above or below its one line.
             let inset_y = if def.band == Band::None { inset } else { 0.0 };
             let size = Point { x: (area.w - inset).max(1.0), y: (area.h - inset_y).max(1.0) };
@@ -1002,7 +1006,7 @@ fn shape_label_box(def: &ShapeDef, el: &Element) -> Option<(Point, Point)> {
 }
 
 /// An upright box of `size` centred where the centre of `area` turns to.
-fn upright(el: &Element, area: Rect, size: Point) -> (Point, Point) {
+pub(crate) fn upright(el: &Element, area: Rect, size: Point) -> (Point, Point) {
     let mid = Point { x: area.x + area.w / 2.0, y: area.y + area.h / 2.0 };
     let mid = rotate(mid, el.center(), el.transform.rotation);
     (Point { x: mid.x - size.x / 2.0, y: mid.y - size.y / 2.0 }, size)

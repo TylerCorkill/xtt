@@ -68,6 +68,10 @@ An entry can also say, all without any stored field:
   empty board, and the band selects the shape even unfilled (`title::on_title`;
   `ShapeDef::title_band` is the band in a box). `Band::Tight` draws like `Band::Fixed` in an area
   that stretches with the box (the bus, clock and power labels).
+* `label_turned`: with `Band::Title`, the title reads from bottom to top along a band down the
+  shape, a quarter turn from it at any angle ([ADR 0040](arch/0040-turned-titles-as-glyph-outlines.md)).
+  `shape_text::turned_title` is its frame, which the renderer (glyph outlines, `render/turned.rs`)
+  and thumbnails read; it is edited in an upright box centred on the band.
 
 Settings for entries that don't follow the general rules:
 * **Points only** (`pins_only`, such as the logic gates): arrows attach only at `pins`. An end

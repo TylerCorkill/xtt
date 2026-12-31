@@ -20,6 +20,11 @@ mod catalogue_tests;
 mod library_tests;
 pub mod paths;
 mod sections;
+mod turned;
+#[cfg(test)]
+mod turned_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod turned_gpu;
 pub mod style;
 pub mod text;
 pub mod tokens;

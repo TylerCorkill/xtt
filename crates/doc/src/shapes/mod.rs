@@ -157,6 +157,10 @@ pub struct ShapeDef {
     /// The label is left-aligned in its area, still centred from top to bottom.
     pub label_left: bool,
     pub band: Band,
+    /// The label is turned 90°, reading from bottom to top, along a [`Band::Title`] that runs
+    /// down the shape (see [`crate::shape_text::turned_title`]). Its area's width is the
+    /// band's thickness, which is kept (see [`ShapeDef::fixed_x`]).
+    pub label_turned: bool,
     /// Spans `(from, to)` of the default width that keep their size while the rest of the box
     /// stretches, sorted and apart. Everything the entry draws or places goes through them,
     /// so a part is fixed to an edge (with any inset in its span), a corner, or the centre.
@@ -205,6 +209,7 @@ impl ShapeDef {
         label: Label::None,
         label_left: false,
         band: Band::None,
+        label_turned: false,
         fixed_x: &[],
         fixed_y: &[],
         pins: &[],

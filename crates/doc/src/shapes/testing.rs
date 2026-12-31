@@ -13,6 +13,13 @@ const SIDES: &[Pin] = &[
     Pin { x: 0.0, y: 20.0, side: Side::Left },
 ];
 
+const SIDES_200: &[Pin] = &[
+    Pin { x: 100.0, y: 0.0, side: Side::Top },
+    Pin { x: 200.0, y: 50.0, side: Side::Right },
+    Pin { x: 100.0, y: 100.0, side: Side::Bottom },
+    Pin { x: 0.0, y: 50.0, side: Side::Left },
+];
+
 pub const SHAPES: &[ShapeDef] = &[
     // Two details in the stroke colour, no label, arrows at its points only.
     ShapeDef {
@@ -159,6 +166,21 @@ pub const SHAPES: &[ShapeDef] = &[
             Pin { x: 80.0, y: 100.0, side: Side::Bottom },
             Pin { x: 0.0, y: 50.0, side: Side::Left },
         ],
+        ..ShapeDef::DEFAULT
+    },
+    // A title turned along a band down the left, such as a pool's.
+    ShapeDef {
+        id: "test.turned",
+        name: "Test turned title",
+        width: 200.0,
+        height: 100.0,
+        outline: &[Move(0.0, 0.0), Line(200.0, 0.0), Line(200.0, 100.0), Line(0.0, 100.0), Close],
+        lines: &[Move(44.0, 0.0), Line(44.0, 100.0)],
+        label: Label::Centred(Rect { x: 0.0, y: 0.0, w: 44.0, h: 100.0 }),
+        label_turned: true,
+        band: Band::Title,
+        fixed_x: &[(0.0, 44.0)],
+        pins: SIDES_200,
         ..ShapeDef::DEFAULT
     },
     // A square that keeps its size at the left, with a left-aligned label beside it that

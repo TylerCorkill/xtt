@@ -387,6 +387,10 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
         section_text(out, e, fit);
         return true;
     }
+    if shapes::of(e).is_some_and(|d| d.label_turned) {
+        turned::title(out, e, fit);
+        return true;
+    }
     // A shape's label: upright (not rotated with the shape), in its label box, or below it.
     let area = match library.as_ref().map(|l| l.0) {
         None if e.kind == ElementKind::Arrow => {
@@ -749,6 +753,9 @@ fn points_d(out: &mut String, pts: &[Point]) {
     }
 }
 
+mod turned;
+#[cfg(test)]
+mod turned_tests;
 #[cfg(test)]
 mod option_tests;
 #[cfg(test)]
