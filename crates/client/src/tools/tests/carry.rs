@@ -14,8 +14,15 @@ fn placed() -> (H, ElementId, ElementId, ElementId) {
     let arrow = h.arrow(Tool::Arrow, &[(50.0, 50.0), (450.0, 110.0)]);
     h.click_select(&[arrow]);
     h.drag_segment(arrow, 0, 80.0);
+    h.add(900.0, 700.0, 20.0, 20.0);
     h.tools.take_ops();
     (h, a, b, arrow)
+}
+
+/// The arrow with a box it isn't attached to: a single arrow has no resize box.
+fn resizable(h: &mut H, arrow: ElementId) {
+    let far = h.live().iter().find(|e| e.transform.x == 900.0).unwrap().id;
+    h.click_select(&[arrow, far]);
 }
 
 impl H {
@@ -80,7 +87,7 @@ fn act(h: &mut H, what: Act, a: ElementId, b: ElementId, arrow: ElementId) -> El
             h.cmd(Command::Nudge(10.0, 5.0));
         }
         Act::Resize => {
-            h.click_select(&[arrow]);
+            resizable(h, arrow);
             h.drag_handle(Handle::SE, 60.0, 30.0);
         }
         Act::GroupResize => {
@@ -316,7 +323,7 @@ fn escape_and_a_second_finger_restore_path_bends_and_bindings() {
             let (mut h, a, b, arrow) = placed();
             match what {
                 Act::Move => h.click_select(&[]),
-                Act::Resize => h.click_select(&[arrow]),
+                Act::Resize => resizable(&mut h, arrow),
                 _ => group(&mut h, &[a, b, arrow]),
             }
             let (from, to) = match what {

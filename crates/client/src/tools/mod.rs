@@ -18,6 +18,7 @@ pub mod clipboard;
 pub mod commands;
 pub mod draw;
 pub mod edit;
+pub mod ends;
 pub mod geom;
 pub mod router;
 pub mod segments;
@@ -409,6 +410,9 @@ pub enum Handle {
     SE,
     SW,
     Rotate,
+    /// An arrow's first and last point.
+    Start,
+    End,
 }
 
 impl Handle {
@@ -425,15 +429,17 @@ impl Handle {
             Handle::NW => (-1.0, -1.0),
             Handle::SE => (1.0, 1.0),
             Handle::SW => (-1.0, 1.0),
-            Handle::Rotate => (0.0, 0.0),
+            Handle::Rotate | Handle::Start | Handle::End => (0.0, 0.0),
         }
     }
     pub fn is_corner(self) -> bool {
         matches!(self, Handle::NE | Handle::NW | Handle::SE | Handle::SW)
     }
     fn cursor(self, rotation: f32) -> &'static str {
-        if self == Handle::Rotate {
-            return "grab";
+        match self {
+            Handle::Rotate => return "grab",
+            Handle::Start | Handle::End => return "move",
+            _ => {}
         }
         let (dx, dy) = self.dir();
         let a = dy.atan2(dx) + rotation;
@@ -458,6 +464,7 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Where a box handle is. An arrow's ends aren't on the frame.
     pub fn handle_pos(&self, h: Handle, zoom: f32) -> Point {
         let local = if h == Handle::Rotate {
             pt(0.0, -self.h / 2.0 - ROTATE_HANDLE_OFFSET_PX / zoom)
@@ -738,10 +745,13 @@ impl Tools {
             && let Some(p) = self.last_pointer
         {
             let segment = self.segment_at(store, camera, p.world, p.is_touch);
-            if let Some(s) = segment.filter(|s| s.dot) {
+            let handle = self.handle_at(store, camera, p.world, p.is_touch);
+            // An end wins over a segment handle in the same place.
+            let end = handle.is_some_and(|(h, _)| matches!(h, Handle::Start | Handle::End));
+            if let Some(s) = segment.filter(|s| s.dot && !end) {
                 return Some(s.cursor());
             }
-            if let Some((h, f)) = self.handle_at(store, camera, p.world) {
+            if let Some((h, f)) = handle {
                 return Some(h.cursor(f.rot));
             }
             if let Some(s) = segment {
@@ -1191,17 +1201,21 @@ impl Tools {
         !els.is_empty() && els.iter().all(|e| !e.locked)
     }
 
-    /// Handle under the world point `p`, if any.
-    pub fn handle_at(&self, store: &Store, camera: &Camera, p: Point) -> Option<(Handle, Frame)> {
+    /// Handle under the world point `p`, if any. A single arrow has its two ends and no
+    /// others.
+    pub fn handle_at(&self, store: &Store, camera: &Camera, p: Point, touch: bool) -> Option<(Handle, Frame)> {
         if !self.handles_enabled(store) {
             return None;
         }
         let f = self.selection_frame(store)?;
+        if self.end_arrow(store).is_some() {
+            return self.end_at(store, camera, p, touch).map(|h| (h, f));
+        }
         let tol = HANDLE_HIT_PX / camera.zoom;
         let small = f.w.max(f.h) * camera.zoom < 4.0 * HANDLE_SIZE_PX;
         let single_line = {
             let els = self.selected_elements(store);
-            els.len() == 1 && matches!(els[0].kind, ElementKind::Line | ElementKind::Arrow)
+            els.len() == 1 && els[0].kind == ElementKind::Line
         };
         let mut handles: Vec<Handle> = Vec::new();
         handles.extend(Handle::RESIZE.iter().copied().filter(|h| h.is_corner()));
@@ -1248,7 +1262,10 @@ impl Tools {
         overlay.erasing.extend_from_slice(self.erase_preview());
         let els = self.selected_elements(store);
         let handles = self.handles_enabled(store) && !matches!(self.state, State::Moving { .. });
-        if els.len() == 1 {
+        // One unlocked arrow has handles on its ends and no box.
+        let end_arrow = self.end_arrow(store);
+        overlay.ends = end_arrow.filter(|_| handles).and_then(arrows::path_ends);
+        if els.len() == 1 && end_arrow.is_none() {
             let t = &els[0].transform;
             overlay.selection.push(SelectionBox {
                 id: Some(els[0].id),

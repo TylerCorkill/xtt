@@ -1395,13 +1395,15 @@ fn dragging_an_elbow_arrow_alone_detaches_it_and_keeps_its_path() {
 
 #[test]
 fn resizing_or_rotating_an_elbow_arrow_routes_it_again() {
-    // Alone: both ends detach and the free arrow is routed between its new ends.
+    // Without its shapes (a single arrow has no resize box, so with a box it isn't attached
+    // to): both ends detach and the free arrow is routed between its new ends.
     let (mut h, a, b, arrow) = linked();
     let before = h.el(arrow);
-    h.click_select(&[arrow]);
+    let far = h.rect(600.0, 400.0, 50.0, 50.0);
+    h.click_select(&[arrow, far]);
     h.drag_handle(Handle::SE, 60.0, 40.0);
     assert_eq!(h.ends(arrow), (None, None));
-    assert_eq!(h.path(arrow).last(), Some(&pt(360.0, 290.0)));
+    assert_ne!(h.path(arrow), geom::abs_points(&before));
     h.assert_elbow(arrow);
     h.cmd(Command::Undo);
     assert_eq!((h.path(arrow), h.ends(arrow)), (geom::abs_points(&before), (Some(a), Some(b))));
@@ -1436,7 +1438,7 @@ fn resizing_or_rotating_an_elbow_arrow_routes_it_again() {
 
     // Escape puts the bindings back too.
     h.cmd(Command::Undo);
-    h.click_select(&[arrow]);
+    h.click_select(&[arrow, other]);
     let p = h.tools.selection_frame(&h.store).unwrap().handle_pos(Handle::SE, 1.0);
     h.down(p.x, p.y, NONE);
     h.mv(p.x + 50.0, p.y + 50.0, NONE);
@@ -1779,6 +1781,7 @@ fn switching_to_elbow_goes_around_a_shape() {
 mod avoid;
 mod carry;
 mod drop;
+mod ends;
 mod follow;
 mod segment_drag;
 mod segments;

@@ -962,14 +962,7 @@ mod imp {
                 AppEvent::Rename(name) => self.net.rename(&name),
                 AppEvent::ContextMenu { screen, client } => {
                     let world = self.camera.screen_to_world(screen);
-                    let tol = tools::HIT_TOLERANCE_PX / self.camera.zoom;
-                    if let Some(id) = self.tools.hit(&self.store, world, tol) {
-                        if !self.tools.selection.contains(&id) {
-                            self.tools.select(vec![id]);
-                        }
-                    } else if !self.tools.selection_frame(&self.store).is_some_and(|f| f.contains(world)) {
-                        self.tools.select(Vec::new());
-                    }
+                    self.tools.context_select(&self.store, &self.camera, world);
                     let has_sel = !self.tools.selection.is_empty();
                     let can_reset = self.tools.can_reset_path(&self.store);
                     self.ui.open_context_menu(client.x, client.y, has_sel, can_reset);

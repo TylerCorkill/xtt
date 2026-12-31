@@ -21,7 +21,7 @@ impl H {
         self.tools.segment_at(&self.store, &self.cam, pt(at.0 + dx / z, at.1 + dy / z), touch)
     }
     /// The cursor with the pointer over the world point `at`.
-    fn cursor_at(&mut self, at: Point) -> Option<&'static str> {
+    pub(super) fn cursor_at(&mut self, at: Point) -> Option<&'static str> {
         let s = self.cam.world_to_screen(at);
         self.mv(s.x, s.y, NONE);
         self.tools.cursor(&self.store, &self.cam)
@@ -85,23 +85,19 @@ fn the_cursor_matches_the_segment() {
 }
 
 #[test]
-fn dots_beat_resize_handles_and_handles_beat_the_rest() {
+fn an_end_beats_a_segment_handle_in_the_same_place() {
     for zoom in ZOOMS {
         let mut h = H::new();
         h.cam.zoom = zoom;
-        // An L: both segments' middles sit on edge handles of the resize box.
-        let arrow = h.bent(&[(0.0, 0.0), (200.0, 0.0), (200.0, 200.0)]);
+        // A first segment just long enough for a handle, its middle 12 px from the start.
+        let w = 24.0 / zoom;
+        let arrow = h.bent(&[(0.0, 0.0), (w, 0.0), (w, 200.0), (400.0, 200.0)]);
         h.click_select(&[arrow]);
-        assert_eq!(h.cursor_at(pt(100.0, 0.0)), Some("ns-resize"), "{zoom}");
-        assert_eq!(h.cursor_at(pt(200.0, 100.0)), Some("ew-resize"), "{zoom}");
-        // The corner: a resize handle.
-        assert_eq!(h.cursor_at(pt(200.0, 0.0)), Some("nesw-resize"), "{zoom}");
-        // A step whose bbox handles lie on a segment, away from its middle: the handle wins.
-        let step = h.bent(&[(0.0, 400.0), (50.0, 400.0), (50.0, 500.0), (400.0, 500.0)]);
-        h.click_select(&[step]);
-        assert_eq!(h.cursor_at(pt(200.0, 500.0)), Some("ns-resize"), "{zoom}: the bottom handle");
-        assert_eq!(h.cursor_at(pt(0.0, 400.0)), Some("nwse-resize"), "{zoom}");
-        assert_eq!(h.cursor_at(pt(400.0, 500.0)), Some("nwse-resize"), "{zoom}");
+        // 6 px from the start and 6 px from the segment's handle.
+        assert_eq!(h.cursor_at(pt(w / 4.0, 0.0)), Some("move"), "{zoom}");
+        assert_eq!(h.cursor_at(pt(w / 2.0, 0.0)), Some("ns-resize"), "{zoom}");
+        // No resize handles: the corner of the old box is just a corner of the path.
+        assert_eq!(h.cursor_at(pt(400.0, 0.0)), None, "{zoom}");
     }
 }
 

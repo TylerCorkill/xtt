@@ -61,7 +61,7 @@ and talk to it only through WS (`/ws/{board}`, postcard binary frames) and HTTP
 - Tools are chosen by toolbar click and by shortcut; the active button has `aria-pressed="true"` and every other has `"false"`.
 
 **Editing**
-- Select by click and by marquee; shift-click toggles selection. Move, resize (8 handles), rotate.
+- Select by click and by marquee; shift-click toggles selection. Move, resize (8 handles), rotate; a single arrow has end handles instead and is resized or rotated only in a group.
 - Delete and Backspace tombstone the element (`Deleted(true)`) and do not remove it from the log.
 - Copy/paste and duplicate produce new ids. Z-order (bring forward, send back) uses `zindex::between` and converges.
 - Locked elements can't be moved or edited.

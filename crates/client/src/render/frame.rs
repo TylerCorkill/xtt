@@ -649,6 +649,20 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
         });
     }
 
+    // The selected arrow's end handles, above the segment handles: an end wins.
+    for p in ov.ends.iter().flatten() {
+        let r = END_HANDLE_PX * 0.5 / zoom;
+        out.shapes.push(ShapeInstance {
+            center: [p.x, p.y],
+            half: [r, r],
+            params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
+            kind: KIND_ELLIPSE,
+            fill: pal.handle_fill.0,
+            stroke: accent.0,
+            _pad: 0,
+        });
+    }
+
     // Remote cursors: arrow glyph (path pipe) + pill (shape pipe) + name (text pipe).
     let inv = 1.0 / zoom;
     for rc in &ov.remote_cursors {
@@ -990,6 +1004,21 @@ mod tests {
             assert_eq!(s.half, [SEGMENT_HANDLE_PX * 0.5 / zoom; 2]);
             assert_eq!(s.kind, KIND_ELLIPSE);
             assert_eq!(s.params[1], SELECTION_STROKE_PX / zoom);
+        }
+    }
+
+    #[test]
+    fn an_arrows_ends_are_two_circles_at_one_screen_size_and_no_box() {
+        let p = |x, y| Point { x, y };
+        let ov = Overlay { ends: Some([p(0.0, 0.0), p(100.0, 40.0)]), ..Default::default() };
+        for zoom in [1.0, 4.0] {
+            let cam = Camera { zoom, width: 800.0, height: 600.0, ..Default::default() };
+            let scene = Scene { camera: &cam, source: &SliceSource::new(&[]), overlay: &ov, background: Color([0; 4]) };
+            let mut f = FrameData::default();
+            build_frame(&scene, &mut PathCache::default(), &mut EstimateText, &mut f);
+            let circles: Vec<_> = f.overlay.shapes.iter().map(|s| (s.kind, s.center, s.half)).collect();
+            let half = [END_HANDLE_PX * 0.5 / zoom; 2];
+            assert_eq!(circles, [(KIND_ELLIPSE, [0.0, 0.0], half), (KIND_ELLIPSE, [100.0, 40.0], half)], "{zoom}");
         }
     }
 

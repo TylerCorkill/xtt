@@ -25,7 +25,9 @@ impl Tools {
                         return;
                     }
                 }
-                None if self.segment_at(ctx.store, ctx.camera, p.world, p.is_touch).is_none() => {
+                None if self.segment_at(ctx.store, ctx.camera, p.world, p.is_touch).is_none()
+                    && self.end_at(ctx.store, ctx.camera, p.world, p.is_touch).is_none() =>
+                {
                     self.new_text_at(p.world);
                     return;
                 }
@@ -33,14 +35,20 @@ impl Tools {
             }
         }
 
+        // An end wins over a segment handle in the same place.
+        if self.end_at(ctx.store, ctx.camera, p.world, p.is_touch).is_some() {
+            self.end_down(p);
+            return;
+        }
+
         if let Some(segment) = self.segment_at(ctx.store, ctx.camera, p.world, p.is_touch)
-            && (segment.dot || self.handle_at(ctx.store, ctx.camera, p.world).is_none())
+            && (segment.dot || self.handle_at(ctx.store, ctx.camera, p.world, p.is_touch).is_none())
         {
             self.segment_down(segment, p, ctx.store);
             return;
         }
 
-        if let Some((handle, frame)) = self.handle_at(ctx.store, ctx.camera, p.world) {
+        if let Some((handle, frame)) = self.handle_at(ctx.store, ctx.camera, p.world, p.is_touch) {
             let origins: Vec<Element> = self.selected_elements(ctx.store).into_iter().cloned().collect();
             self.editor.begin();
             if handle == Handle::Rotate {
@@ -80,8 +88,7 @@ impl Tools {
             None => {
                 // Dragging from inside the current selection's frame moves it (lets you grab
                 // an unfilled shape by its interior once selected).
-                let inside_sel = !p.mods.shift
-                    && self.selection_frame(ctx.store).is_some_and(|f| f.contains(p.world));
+                let inside_sel = !p.mods.shift && self.inside_selection(ctx.store, p.world);
                 if !inside_sel {
                     let base = if p.mods.shift { self.selection.clone() } else { Vec::new() };
                     self.selection = base.clone();

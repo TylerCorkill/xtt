@@ -94,7 +94,7 @@ impl Tools {
     pub(crate) fn segment_up(&mut self, mut d: Box<SegmentDrag>, p: PointerInfo, ctx: &mut Ctx) {
         if !d.dragging {
             // A click: select and deselect as a press anywhere else does.
-            if self.handle_at(ctx.store, ctx.camera, d.press.world).is_none() {
+            if self.handle_at(ctx.store, ctx.camera, d.press.world, d.press.is_touch).is_none() {
                 self.press(d.press, ctx);
                 self.select_up(p, ctx);
             }

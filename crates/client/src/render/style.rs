@@ -139,6 +139,8 @@ pub const SEGMENT_HANDLE_PX: f32 = 10.0;
 /// Shortest segment with a handle.
 pub const SEGMENT_HANDLE_MIN_PX: f32 = 20.0;
 pub const ROTATE_HANDLE_PX: f32 = 10.0;
+/// Diameter of the handle on each end of a selected arrow.
+pub const END_HANDLE_PX: f32 = 10.0;
 pub const ROTATE_HANDLE_OFFSET_PX: f32 = 16.0;
 pub const CURSOR_LABEL_FONT_PX: f32 = 12.0;
 pub const CURSOR_LABEL_H_PX: f32 = 19.0;
