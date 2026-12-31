@@ -2,7 +2,7 @@
 //! that no released shape uses yet. [`super::get`] finds them; [`super::all`] leaves them out.
 
 use super::Seg::{Arc, Close, Line, Move};
-use super::{Label, Pin, Rect, Seg, ShapeDef, Side};
+use super::{Label, Pin, Rect, Sections, Seg, ShapeDef, Side};
 
 const BOX: &[Seg] = &[Move(0.0, 0.0), Line(80.0, 0.0), Line(80.0, 40.0), Line(0.0, 40.0), Close];
 
@@ -86,6 +86,29 @@ pub const SHAPES: &[ShapeDef] = &[
         pins: &[Pin { x: 0.0, y: 20.0, side: Side::Left }],
         label_outside_outline: true,
         own_label_sizing: true,
+        ..ShapeDef::DEFAULT
+    },
+    // An underlined label.
+    ShapeDef {
+        id: "test.underline",
+        name: "Test underline",
+        width: 120.0,
+        height: 60.0,
+        outline: &[Move(0.0, 0.0), Line(120.0, 0.0), Line(120.0, 60.0), Line(0.0, 60.0), Close],
+        label: Label::Centred(Rect { x: 0.0, y: 0.0, w: 120.0, h: 60.0 }),
+        underline: true,
+        ..ShapeDef::DEFAULT
+    },
+    // Sections with the first one's last line underlined.
+    ShapeDef {
+        id: "test.underlined-title",
+        name: "Test underlined title",
+        width: 120.0,
+        height: 100.0,
+        outline: &[Move(0.0, 0.0), Line(120.0, 0.0), Line(120.0, 100.0), Line(0.0, 100.0), Close],
+        label: Label::Centred(Rect { x: 0.0, y: 0.0, w: 120.0, h: 100.0 }),
+        sections: Some(Sections::TITLED),
+        underline: true,
         ..ShapeDef::DEFAULT
     },
 ];

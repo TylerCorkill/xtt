@@ -12,6 +12,7 @@
 mod flowchart;
 mod geometry;
 mod search;
+mod uml;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
@@ -20,6 +21,7 @@ mod tests;
 pub use geometry::{Attachment, Geometry, MIN_TOLERANCE, Path, Rect};
 pub use search::search;
 
+use crate::geom::LabelAlign;
 use crate::{Element, ElementKind};
 
 /// Width of a [`Label::Below`] label, in world units: it wraps here whatever the shape's size.
@@ -28,7 +30,7 @@ pub const LABEL_BELOW_WIDTH: f32 = 160.0;
 /// Every pack, in the order menus and search list them. When a pack is added, it keeps the
 /// mock's order: flowchart, UML, databases, systems and cloud, networks and security,
 /// hardware, theory, process and wireframe.
-pub const PACKS: &[Pack] = &[flowchart::PACK];
+pub const PACKS: &[Pack] = &[flowchart::PACK, uml::PACK];
 
 /// A group of shapes.
 #[derive(Debug)]
@@ -87,6 +89,24 @@ pub enum Label {
     None,
 }
 
+/// A shape whose text is split into sections by `---` lines, with a divider between them
+/// (laid out by [`crate::geom::section_layout`]). Lines never wrap, the box only grows, and
+/// the shape stays upright.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sections {
+    /// How the first section's lines sit across the box.
+    pub first: LabelAlign,
+    /// How every later section's do.
+    pub rest: LabelAlign,
+}
+
+impl Sections {
+    /// A centred title over left-aligned sections.
+    pub const TITLED: Sections = Sections { first: LabelAlign::Middle, rest: LabelAlign::Start };
+    /// Every section left-aligned.
+    pub const LEFT: Sections = Sections { first: LabelAlign::Start, rest: LabelAlign::Start };
+}
+
 /// One catalogue entry. Write it as `ShapeDef { id: …, ..ShapeDef::DEFAULT }`, so a new
 /// setting doesn't touch the packs that don't use it.
 #[derive(Debug)]
@@ -120,6 +140,13 @@ pub struct ShapeDef {
     pub pins_only: bool,
     /// The label changes the size by the entry's own rule, not the general grow-to-fit.
     pub own_label_sizing: bool,
+    /// The text is split into sections; `label` is then the whole box.
+    pub sections: Option<Sections>,
+    /// The text a new element starts with.
+    pub starting_text: &'static str,
+    /// Underline every line of the label or, with `sections`, the last line of the first
+    /// section.
+    pub underline: bool,
 }
 
 impl ShapeDef {
@@ -140,6 +167,9 @@ impl ShapeDef {
         label_outside_outline: false,
         pins_only: false,
         own_label_sizing: false,
+        sections: None,
+        starting_text: "",
+        underline: false,
     };
 }
 
@@ -155,6 +185,12 @@ pub fn get(id: &str) -> Option<&'static ShapeDef> {
     #[cfg(any(test, feature = "testing"))]
     let found = found.or_else(|| testing::SHAPES.iter().find(|s| s.id == id));
     found
+}
+
+/// Whether `el`'s text is split into sections (see [`Sections`]): it then grows only to fit,
+/// and can't be rotated.
+pub fn has_sections(el: &Element) -> bool {
+    of(el).is_some_and(|d| d.sections.is_some())
 }
 
 /// The entry `el` is drawn as: `None` unless it is a `Shape` with a known id.
