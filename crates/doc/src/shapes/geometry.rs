@@ -1,6 +1,8 @@
 //! A catalogue entry stretched to a box, with curves flattened.
 
-use super::{LABEL_BELOW_WIDTH, Label, Seg, ShapeDef, Side};
+use super::fixed::Axis;
+use super::letters::{self, Lettering};
+use super::{Band, LABEL_BELOW_WIDTH, Label, Seg, ShapeDef, Side};
 use crate::{Point, Transform};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -28,7 +30,7 @@ impl From<&Transform> for Rect {
 
 impl Rect {
     /// With a non-negative size (shapes are never mirrored); `None` if anything is not finite.
-    fn normalised(self) -> Option<Rect> {
+    pub(crate) fn normalised(self) -> Option<Rect> {
         let r =
             Rect { x: self.x.min(self.x + self.w), y: self.y.min(self.y + self.h), w: self.w.abs(), h: self.h.abs() };
         // The far corner too: two finite numbers can add up to infinity.
@@ -52,7 +54,7 @@ pub struct Attachment {
 }
 
 /// A shape's paths in a box. Draw: fill `outline` (non-zero), stroke [`Geometry::stroked`],
-/// stroke `lines`, fill `details` in the stroke colour.
+/// stroke `lines`, stroke `heavy` at twice the width, fill `details` in the stroke colour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Geometry {
     /// Closed contours. Empty for a shape made only of lines.
@@ -60,8 +62,14 @@ pub struct Geometry {
     /// Set for an outline that is not fully stroked: what to stroke of it.
     pub edges: Option<Vec<Path>>,
     pub lines: Vec<Path>,
+    /// Stroked at twice the stroke width.
+    pub heavy: Vec<Path>,
     /// Closed contours.
     pub details: Vec<Path>,
+    /// Filled and stroked like the outline: what a shape's text adds, such as a stack's cells.
+    pub boxes: Vec<Path>,
+    /// Stroked solid at their own width, whatever the stroke width.
+    pub letters: Vec<Lettering>,
 }
 
 impl Geometry {
@@ -73,23 +81,24 @@ impl Geometry {
 
 /// Maps the entry's coordinates into a box.
 #[derive(Clone, Copy)]
-struct Stretch {
-    x: f32,
-    y: f32,
-    sx: f32,
-    sy: f32,
+pub(super) struct Stretch {
+    pub(super) x: Axis,
+    pub(super) y: Axis,
 }
 
 impl Stretch {
-    fn point(self, x: f32, y: f32) -> Point {
-        Point { x: self.x + x * self.sx, y: self.y + y * self.sy }
+    pub(super) fn point(self, x: f32, y: f32) -> Point {
+        Point { x: self.x.at(x), y: self.y.at(y) }
     }
 }
 
 impl ShapeDef {
-    fn stretch(&self, bx: Rect) -> Option<Stretch> {
+    pub(super) fn stretch(&self, bx: Rect) -> Option<Stretch> {
         let r = bx.normalised()?;
-        Some(Stretch { x: r.x, y: r.y, sx: r.w / self.width, sy: r.h / self.height })
+        Some(Stretch {
+            x: Axis::new(r.x, r.w, self.width, self.fixed_x),
+            y: Axis::new(r.y, r.h, self.height, self.fixed_y),
+        })
     }
 
     /// The paths stretched to `bx` (unrotated, results in the same space), curves flattened to
@@ -98,12 +107,34 @@ impl ShapeDef {
         let s = self.stretch(bx)?;
         // Not `max`: NaN must fall to the floor too.
         let tol = if tolerance > MIN_TOLERANCE { tolerance } else { MIN_TOLERANCE };
+        let k = self.scale(bx);
+        let details = if self.round_details { dots(self.details, s, k, tol) } else { flatten(self.details, s, tol) };
+        let letter = |l: &letters::Letter| {
+            // The middle of the letter moves with the box; its size keeps its proportions.
+            let at = s.point(l.x, letters::middle(l.y, l.size));
+            letters::draw(&l.glyph.to_string(), (at.x, at.y), l.size, k, false, tol)
+        };
         Some(Geometry {
             outline: flatten(self.outline, s, tol),
             edges: self.edges.map(|e| flatten(e, s, tol)),
             lines: flatten(self.lines, s, tol),
-            details: flatten(self.details, s, tol),
+            heavy: flatten(self.heavy, s, tol),
+            details,
+            boxes: Vec::new(),
+            letters: self.letters.iter().map(letter).collect(),
         })
+    }
+
+    /// [`Geometry`] with what `text` adds to it in a shape with cells: what is drawn and hit.
+    pub fn geometry_with(&self, bx: Rect, tolerance: f32, text: &str) -> Option<Geometry> {
+        let mut g = self.geometry(bx, tolerance)?;
+        if let Some(c) = self.cell_layout(bx, text) {
+            g.boxes = c.boxes;
+            g.lines.extend(c.lines);
+            g.details.extend(c.details);
+            g.letters.extend(c.letters);
+        }
+        Some(g)
     }
 
     /// The label area stretched to `bx`; how text sits in it is `self.label`. For
@@ -111,17 +142,33 @@ impl ShapeDef {
     /// height of its own. `None` for no label or a non-finite box.
     pub fn label_area(&self, bx: Rect) -> Option<Rect> {
         let r = bx.normalised()?;
-        let s = self.stretch(bx)?;
         match self.label {
-            Label::Centred(a) | Label::TopLeft(a) => {
-                let o = s.point(a.x, a.y);
-                Some(Rect { x: o.x, y: o.y, w: a.w * s.sx, h: a.h * s.sy })
-            }
+            Label::Centred(a) | Label::TopLeft(a) => self.area_in(bx, a),
             Label::Below => {
                 Some(Rect { x: r.x + r.w / 2.0 - LABEL_BELOW_WIDTH / 2.0, y: r.y + r.h, w: LABEL_BELOW_WIDTH, h: 0.0 })
             }
             Label::None => None,
         }
+    }
+
+    /// An area in the entry's coordinates stretched to `bx`. `None` for a non-finite box.
+    pub fn area_in(&self, bx: Rect, a: Rect) -> Option<Rect> {
+        let s = self.stretch(bx)?;
+        let o = s.point(a.x, a.y);
+        Some(Rect { x: o.x, y: o.y, w: s.x.length(a.x, a.w), h: s.y.length(a.y, a.h) })
+    }
+
+    /// The title band stretched to `bx`. `None` for an entry without one or a non-finite box.
+    /// Whether a point is on an element's title is [`crate::title::on_title`].
+    pub fn title_band(&self, bx: Rect) -> Option<Rect> {
+        if self.band == Band::Title { self.label_area(bx) } else { None }
+    }
+
+    /// The box height whose label area is `area_h` tall. `None` where the height doesn't
+    /// change the area: no label area, or one that keeps its height.
+    pub fn height_for_area(&self, area_h: f32) -> Option<f32> {
+        let (Label::Centred(a) | Label::TopLeft(a)) = self.label else { return None };
+        Axis::size_for(self.height, self.fixed_y, a.y, a.h, area_h)
     }
 
     /// The attachment points stretched to `bx`, in the entry's order (any number of them).
@@ -142,7 +189,26 @@ fn finish(out: &mut Vec<Path>, points: &mut Vec<Point>, closed: bool) {
     }
 }
 
-fn flatten(segs: &[Seg], s: Stretch, tol: f32) -> Vec<Path> {
+/// Contours that keep their proportions: each one's middle moves with the box, and its size
+/// is scaled by `k`.
+fn dots(segs: &[Seg], s: Stretch, k: f32, tol: f32) -> Vec<Path> {
+    let one = Stretch { x: Axis::new(0.0, 1.0, 1.0, &[]), y: Axis::new(0.0, 1.0, 1.0, &[]) };
+    let mut out = flatten(segs, one, (tol / k).max(MIN_TOLERANCE));
+    for path in &mut out {
+        let span = |f: fn(&Point) -> f32| {
+            let v = path.points.iter().map(f);
+            (v.clone().fold(f32::MAX, f32::min) + v.fold(f32::MIN, f32::max)) / 2.0
+        };
+        let mid = Point { x: span(|p| p.x), y: span(|p| p.y) };
+        let at = s.point(mid.x, mid.y);
+        for p in &mut path.points {
+            *p = Point { x: at.x + (p.x - mid.x) * k, y: at.y + (p.y - mid.y) * k };
+        }
+    }
+    out
+}
+
+pub(super) fn flatten(segs: &[Seg], s: Stretch, tol: f32) -> Vec<Path> {
     let mut out = Vec::new();
     let mut pts: Vec<Point> = Vec::new();
     // The current position, in the entry's coordinates (arcs are solved there).
@@ -224,7 +290,7 @@ fn arc(
     }
     let centre = (cx + (from.0 + to.0) / 2.0, cy + (from.1 + to.1) / 2.0);
     // The sagitta of a chord, on the larger stretched radius.
-    let r = (rx * s.sx).max(ry * s.sy);
+    let r = (rx * s.x.most()).max(ry * s.y.most());
     let step = 2.0 * (1.0 - tol / r).clamp(-1.0, 1.0).acos().min(PI);
     // At least one segment a quarter turn, so a coarse tolerance keeps the shape.
     let least = (delta.abs() / FRAC_PI_2 - 1e-3).ceil().max(1.0) as usize;

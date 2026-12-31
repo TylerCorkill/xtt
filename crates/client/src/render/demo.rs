@@ -129,10 +129,11 @@ pub async fn render_demo(canvas_id: String, count: u32) -> Result<String, JsValu
             rect: Rect { x: el.transform.x, y: el.transform.y, w: el.transform.w, h: el.transform.h },
             rotation: el.transform.rotation,
             show_handles: true,
+            rotate_handle: true,
         });
         overlay.hover = Some(elements[2].id);
         overlay.erasing.push(elements[0].id);
-        overlay.selection.push(SelectionBox { id: None, rect: Rect { x: 30.0, y: 190.0, w: 520.0, h: 220.0 }, rotation: 0.0, show_handles: false });
+        overlay.selection.push(SelectionBox { id: None, rect: Rect { x: 30.0, y: 190.0, w: 520.0, h: 220.0 }, rotation: 0.0, show_handles: false, rotate_handle: true });
         overlay.remote_selections.push((elements[3].id, Color([230, 100, 30, 255])));
         overlay.marquee = Some(Rect { x: 600.0, y: 420.0, w: 220.0, h: 140.0 });
         overlay.remote_cursors.push(RemoteCursor { world: Point { x: 660.0, y: 200.0 }, color: Color([156, 39, 176, 255]), name: "Alice".into() });

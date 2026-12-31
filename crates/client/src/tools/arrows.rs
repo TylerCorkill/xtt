@@ -4,6 +4,7 @@
 //! around the shapes in the way (see [`clear_route`]).
 
 use super::bends;
+use super::lifelines;
 use super::geom::*;
 use super::pins;
 use super::edit::Editor;
@@ -12,6 +13,7 @@ use super::router::{End, MARGIN, count_routing, route, route_around};
 use super::{Ctx, Tools};
 use crate::store::Store;
 use std::collections::{BTreeSet, HashSet};
+use xtt_doc::shapes;
 use xtt_doc::validate::MAX_WAYPOINTS;
 use xtt_doc::{
     Anchors, Bindings, Element, ElementId, ElementKind, Field, FieldTag, Point, Routing, Transform, paint_cmp,
@@ -29,6 +31,16 @@ const SEED_REACH: f32 = 32.0;
 /// Two moves this close on each axis are the same move.
 const SAME_MOVE: f32 = 0.05;
 
+/// Whether an arrow end at `p` can attach to `e`: inside it or within `tol` of its outline,
+/// filled or not. A frame takes ends only that near its outline, from either side.
+pub(crate) fn attaches_at(e: &Element, p: Point, tol: f32) -> bool {
+    if shapes::is_frame(e) {
+        dist(p, nearest_outline_point(e, p)) <= tol
+    } else {
+        hit_element(e, p, tol)
+    }
+}
+
 /// Topmost bindable element (not a path) under `p`.
 pub fn bind_target(store: &Store, p: Point, tol: f32, exclude: Option<ElementId>) -> Option<ElementId> {
     bind_targets(store, p, tol).into_iter().find(|id| Some(*id) != exclude)
@@ -37,13 +49,15 @@ pub fn bind_target(store: &Store, p: Point, tol: f32, exclude: Option<ElementId>
 /// Every bindable element under `p`, topmost first.
 pub fn bind_targets(store: &Store, p: Point, tol: f32) -> Vec<ElementId> {
     let r = Rect { x: p.x - tol, y: p.y - tol, w: 2.0 * tol, h: 2.0 * tol };
-    store
+    let mut ids: Vec<ElementId> = store
         .query(r)
         .into_iter()
         .rev()
-        .filter(|e| !is_path_kind(e.kind) && hit_element(e, p, tol))
+        .filter(|e| !is_path_kind(e.kind) && attaches_at(e, p, tol))
         .map(|e| e.id)
-        .collect()
+        .collect();
+    lifelines::prefer_bar(store, &mut ids);
+    ids
 }
 
 fn live(store: &Store, id: Option<ElementId>) -> Option<&Element> {
@@ -74,7 +88,10 @@ pub fn clear_route(
 ) -> Option<Vec<Point>> {
     let mut found: Vec<(ElementId, Rect)> = Vec::new();
     for end in &ends {
-        if let End::Shape { transform, .. } = end {
+        // Not round a frame: what is inside it may be far from the arrow.
+        if let End::Shape { form, transform, .. } = end
+            && !form.def.is_some_and(|d| d.frame)
+        {
             let r = transform_aabb(transform);
             let near = Rect {
                 x: r.x.min(r.x + r.w) - SEED_REACH,
@@ -142,6 +159,7 @@ fn elbow_ends(store: &Store, arrow: &Element) -> Option<([End; 2], [Option<Eleme
             None => *id = None,
         }
     }
+    lifelines::orient(&mut ends);
     Some((ends, own))
 }
 
@@ -433,7 +451,11 @@ pub fn routed(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform
     // A pinned end stands off its pin, straight out of the outline.
     let tip = |e: &Element, pin: Option<Point>, aim: Point| match pin {
         Some(p) => {
-            let out = pins::normal(e, &e.transform, p);
+            let mut out = pins::normal(e, &e.transform, p);
+            // A lifeline's line is left towards the other end.
+            if shapes::of(e).is_some_and(|d| lifelines::on_stem(d, &e.transform, p) && e.transform.rotation == 0.0) {
+                out = pt(if aim.x >= pins::point(&e.transform, p).x - SAME_MOVE { 1.0 } else { -1.0 }, 0.0);
+            }
             add(pins::point(&e.transform, p), pt(out.x * BIND_GAP, out.y * BIND_GAP))
         }
         None => boundary_point(e, aim, BIND_GAP),

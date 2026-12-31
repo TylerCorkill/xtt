@@ -35,11 +35,92 @@ Releasing a change to the stored format is in [`RELEASE.md`](RELEASE.md).
 only an id (`flow.database`); `shapes::of` finds its `ShapeDef`, and an unknown or empty id
 finds nothing, so it stays a rectangle. Entries are Rust constants in the coordinates of their
 default size; `ShapeDef::geometry`, `label_area` and `attachments` stretch them to a box.
-`ShapeDef::words` holds the other words people search for.
+`ShapeDef::words` holds the other words people search for, and `ShapeDef::starting_text` the
+text a new element starts with.
+
+`ShapeDef::sections` splits an element's one text field into sections at `---` lines.
+`geom::section_layout` places them and their dividers from line counts alone, for the
+renderer (and so PNG export), the text editor's box and thumbnails; only the client measures
+widths, in the board's font, to grow the box when the text or font size changes. Such shapes
+stay upright. `ShapeDef::underline` underlines every line of a label or, with sections, the
+last line of the first one.
 To add a pack: write `shapes/<pack>.rs` with a `pub const PACK: Pack`, then add its `mod` line
 and its line in `shapes::PACKS`, in the order given there. The tests in `shapes/tests.rs` run
 over every entry. Ids are permanent once released. Entries that exist only for tests are in
 `shapes/testing.rs` (feature `testing`).
+
+An entry can also say, all without any stored field:
+
+* `label_left`: the label is left-aligned, still centred from top to bottom.
+* `label_outside_outline`: the label area is in the box but off the outline. It is clicked and
+  double-clicked even when empty (`geom::outside_label_area`); arrows still attach to the
+  outline only.
+* `fixed_x` / `fixed_y`: spans of the default width or height that keep their size while the
+  rest stretches, and shrink together in a box smaller than they are. The map applies to
+  everything the entry draws or places (outline, lines, label area, pins), so a centred part
+  needs as much held, and as much free, on both sides of it. Because a resize can then leave a
+  saved pin fraction off the outline, `tools::pins::settle` moves it back.
+* `heavy`: lines stroked at twice the element's stroke width (in thumbnails, twice the width
+  after the minimum).
+* `band`: `Band::Fixed` makes the label one line with no padding above or below, typed line
+  breaks as spaces, cut off at the area's end; the shape never grows for it. `Band::Title` is
+  a fixed band that alone edits the title: a double-click elsewhere in the shape acts as on
+  empty board, and the band selects the shape even unfilled (`title::on_title`;
+  `ShapeDef::title_band` is the band in a box). `Band::Tight` is a line centred in an area that stretches with the box, with no padding: a
+  longer one runs on past the area to both sides (the bus, clock and power labels, a tensor's
+  and a layer's).
+* `label_turned`: with `Band::Title`, the title reads from bottom to top along a band down the
+  shape, a quarter turn from it at any angle ([ADR 0040](arch/0040-turned-titles-as-glyph-outlines.md)).
+  `shape_text::turned_title` is its frame, which the renderer (glyph outlines, `render/turned.rs`)
+  and thumbnails read; it is edited in an upright box centred on the band.
+* `line_areas`: in place of one label, each typed line has its own area, one line, cut off at
+  its edge: stacked areas (a text input's label and placeholder) or equal columns of a row with
+  dividers down the shape (a data grid). `shape_text::line_boxes` and `column_dividers` place
+  them for the renderer and thumbnails, and the editor takes them as raw lines.
+
+Settings for entries that don't follow the general rules:
+* **Points only** (`pins_only`, such as the logic gates, and the topic and access point,
+  whose gaps a straight arrow would pass through): arrows attach only at `pins`. An end
+  dropped on, inside or near the shape is pinned to the nearest one, and an unpinned end leaves
+  from one too. A point may be off the outline, at the end of an extra line (a lead).
+* **No label** (`Label::None`): no editor opens, and the style panel hides Font size when every
+  selected element is such a shape.
+* **No outline** (an empty `outline`, such as ground and power): the shape is only lines, so
+  nothing is filled, and its whole box is what is clicked and attached to.
+* **Outline not drawn** (`unseen_outline`, such as the stack and queue): the outline is where
+  the box is clicked and arrows attach, and only the lines and cells are drawn.
+* **Starting text**: `starting_text` is what a new element says and `starting_size` its font
+  size (0 keeps the style's). Closing the editor on unchanged text never grows the shape.
+* **Fixed letters** (`letters`: a glyph, a centre line, a baseline and a size in entry
+  coordinates; the multiplexer's 0, 1 and M, the neuron's Σ and f): drawn as line glyphs from
+  one set in `shapes/letters.rs`, so the board, PNG export and thumbnails agree without a font.
+  They are solid, in the stroke colour, whatever the stroke style and width, and keep their
+  proportions: their centre moves with the box and their size follows the smaller of its two
+  scales, as do the dots of `round_details`. A bar over a letter is a glyph of its own.
+
+### Cells
+`ShapeDef::cells` fills an area of a shape with cells made from the element's text, and
+nothing else: `ShapeDef::cell_layout(box, text)` (`shapes/cells.rs`) gives their boxes,
+dividers, dots, muted index digits and values to the renderer, hit testing and thumbnails
+alike, so there is no stored count and nothing to measure. The shape never grows; a line makes
+a cell, blank ones at the end included (the editor's commit keeps them, unlike other labels),
+and there is always at least one. At most 32 are made, and the last then shows "…". A value is
+upright, centred in its (turned) cell, no larger than the font size or 70% of the cell's
+height, and cut off at the cell. Such a shape's editor is upright, centred on the cells, at
+least as wide as the box and unwrapped.
+
+* **Array, stack, queue, register, memory layout** (`CellRule::Across` / `Down`): a line a
+  cell, the area shared equally, across or down (line 1 is the stack's top). The stack and
+  queue draw each cell as a box. The array numbers its cells underneath, and hides all the
+  numbers when the widest doesn't fit its cell with 2 to spare.
+* **Memory** (`CellRule::Memory`): a line a row; the first word is the address, in the left
+  column, and the rest of the line the data. A blank line is a blank row.
+* **Matrix** (`CellRule::Matrix`): a line a row, split on spaces and tabs; as many columns as
+  the longest row (shorter rows end blank), at most 16 and 32 rows, with "…" at the limit.
+* **Hash table** (`CellRule::HashTable`): a line a bucket, split on spaces into its chain of
+  entries, at most 4 (more and the fourth shows "…"). A filled bucket has a dot with a link to
+  its chain. All entries are one width, and their height follows the bucket's. Entries are part
+  of the shape: clicking one selects the table.
 
 ### Shape catalogue size
 Brotli bytes of the board page's assets (`index.html` and the `/_astro/` files it loads) after
@@ -54,6 +135,19 @@ Brotli bytes of the board page's assets (`index.html` and the `/_astro/` files i
 The difference includes library code the empty build's optimiser drops, so it errs high. At
 218 bytes a shape, 152 shapes come to about 33,000 bytes, under the 150,000 above which packs
 would load on demand.
+
+With all eight packs (measured the same way on 31 December 2026, at phase 3):
+
+| Build | Bytes | |
+|---|---|---|
+| all packs | 1,595,450 | |
+| flowchart only | 1,566,322 | the seven new packs' entries: 29,128 |
+| no packs | 1,559,356 | all entries: 36,094 |
+| phase 2 (`2923ef2`) | 1,539,038 | phase 3 adds 56,412, code included |
+| before the library (`34df9a6`) | 1,497,820 | the whole library adds 97,630 |
+
+The whole library, panel and code included, is under the 150,000 limit, so packs still ship
+with the client.
 
 ## Consistency model
 * Element fields are **LWW registers** stamped `(lamport, client_id)`; `Document::apply` is
@@ -186,6 +280,18 @@ registration, production checklist) is `docs/AUTH.md`.
   arrows, arrows with waypoints and self-loops are never routed around anything. Undo, redo and
   Escape put saved paths back without routing, unless someone else has since moved an attached
   shape.
+* A **frame** is a library shape that holds other things, such as a cloud region or a trust
+  boundary. A pack marks one with `frame: true` on its `ShapeDef`; it is the entry's, not the
+  element's, so nothing about it is stored (a filled, locked or rotated one is still a frame).
+  Arrows pass it because `store::obstacle_box` answers `None` for it. An end attaches to it only
+  within `BIND_DISTANCE_PX` of its outline, from either side (`arrows::attaches_at`); farther
+  inside, the end is free or takes what is there. As one of an arrow's own ends it is an ordinary
+  end shape, except when the other end is inside it: the router then leaves and enters it from
+  inside, still going around the shapes in it (`router::container`). Only its title area hits
+  when unfilled and edits its label; a double-click elsewhere inside acts as on an empty board.
+  `xtt_doc::title::on_title` alone decides where that is, for frames and title bands: a title
+  band where it is and where its title is drawn, otherwise the drawn text, or one line's height
+  where the text would start.
 * Dragging a segment saves the path's corners in `Waypoints` (board positions, start to end; empty
   means automatic). Such a hand-placed arrow is never routed again: `tools/bends.rs` moves only the
   end whose shape changed and slides the bend next to it, working from the path and shapes as the

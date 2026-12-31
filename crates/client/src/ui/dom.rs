@@ -109,6 +109,8 @@ pub struct View<'a> {
     pub has_selection: bool,
     /// A selected arrow has a label, so the text size applies.
     pub labelled_arrow: bool,
+    /// Every selected element takes no label: see `format::labelless`.
+    pub labelless: bool,
     /// Show the style panel's Reset path (`Tools::can_reset_path`).
     pub can_reset_path: bool,
     pub zoom: f32,
@@ -187,7 +189,7 @@ struct Swatch {
 
 /// What [`Ui::sync_style`] reflects: style, mixed, has a selection, kinds, the select tool,
 /// Straight disabled, Reset path shown.
-type StyleKey = (Style, Mixed, bool, Vec<ElementKind>, bool, bool, bool, bool);
+type StyleKey = (Style, Mixed, bool, Vec<ElementKind>, bool, bool, bool, bool, bool);
 
 pub struct Ui {
     pub doc: Document,
@@ -485,7 +487,7 @@ impl Ui {
     }
 
     fn sync_style(&mut self, v: &View) {
-        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled, v.can_reset_path, v.labelled_arrow);
+        let key = (v.style, v.mixed, v.has_selection, v.kinds.to_vec(), v.tool == Tool::Select, v.straight_disabled, v.can_reset_path, v.labelled_arrow, v.labelless);
         if self.last_style.as_ref() == Some(&key) {
             return;
         }
@@ -504,7 +506,8 @@ impl Ui {
             };
             set_attr(p, "data-context", ctx);
         }
-        let groups = style_groups(v.kinds, v.has_selection, v.labelled_arrow);
+        let mut groups = style_groups(v.kinds, v.has_selection, v.labelled_arrow);
+        groups.retain(|g| !(v.labelless && *g == "font"));
         for (g, name) in &self.groups {
             let shown = if name == "path" { v.can_reset_path } else { groups.contains(&name.as_str()) };
             set_hidden(g, !shown);
@@ -634,7 +637,12 @@ impl Ui {
     pub fn open_text_editor(&mut self, edit: &TextEdit, camera: &Camera) {
         let Some(ta) = self.text_editor.clone() else { return };
         ta.set_value(&edit.text);
-        let _ = ta.set_attribute("data-kind", editor_kind(edit.kind));
+        let kind = match () {
+            _ if edit.sections => "sections",
+            _ if edit.cells => "cells",
+            _ => editor_kind(edit.kind),
+        };
+        let _ = ta.set_attribute("data-kind", kind);
         self.editor_pos = None;
         self.position_text_editor(edit, camera);
         ta.set_hidden(false);
@@ -685,6 +693,35 @@ impl Ui {
         }
         let sticky = edit.kind == ElementKind::Sticky;
         let _ = s.set_property("font-size", &px(edit.font_size * z));
+        if edit.sections {
+            // Raw text from the top left, unwrapped: at least the box, wider and taller as
+            // the lines need (`autosize_sections`).
+            let _ = ta.set_attribute("data-box-w", &(edit.size.x * z).to_string());
+            let _ = ta.set_attribute("data-box-h", &(edit.size.y * z).to_string());
+            for (name, value) in [("padding", "0px"), ("min-height", ""), ("box-sizing", "content-box")] {
+                let _ = s.set_property(name, value);
+            }
+            let _ = s.set_property("white-space", "pre");
+            let _ = s.set_property("text-align", "left");
+            let _ = s.set_property("transform", "none");
+            let _ = s.set_property("color", &self.ink_css(edit.color));
+            autosize_sections(&ta);
+            return;
+        }
+        if edit.cells {
+            // One value a line, centred on the cells and unwrapped: at least the shape's
+            // width, growing evenly to both sides (`autosize_cells`).
+            let _ = ta.set_attribute("data-box-w", &(edit.size.x * z).to_string());
+            let _ = ta.set_attribute("data-box-h", &(edit.size.y * z).to_string());
+            for (name, value) in [("padding", "0px"), ("min-height", ""), ("box-sizing", "content-box")] {
+                let _ = s.set_property(name, value);
+            }
+            let _ = s.set_property("white-space", "pre");
+            let _ = s.set_property("text-align", "center");
+            let _ = s.set_property("color", &self.ink_css(edit.color));
+            autosize_cells(&ta);
+            return;
+        }
         if is_label(edit.kind) {
             // A label: a shape's is the label box's width, an arrow's its wrap width, aligned
             // as `TextEdit::align` says (`autosize_label`).
@@ -695,7 +732,8 @@ impl Ui {
             let _ = s.set_property("min-height", "");
             let _ = s.set_property("padding", "0px");
             let _ = s.set_property("box-sizing", "border-box");
-            let _ = s.set_property("white-space", "pre-wrap");
+            // A fixed band holds one line, which scrolls rather than wraps.
+            let _ = s.set_property("white-space", if edit.one_line { "pre" } else { "pre-wrap" });
             let align = match align_x {
                 LabelAlign::Start => "left",
                 LabelAlign::Middle => "center",
@@ -942,8 +980,36 @@ pub fn autosize_editor(ta: &HtmlTextAreaElement) {
         Some("label") => {
             autosize_label(ta);
         }
+        Some("sections") => autosize_sections(ta),
+        Some("cells") => autosize_cells(ta),
         kind => autosize(ta, kind == Some("sticky")),
     }
+}
+
+/// Size the editor of a shape with sections: its box (`data-box-w`/`-h`, screen px), or as
+/// much as its lines need.
+fn autosize_sections(ta: &HtmlTextAreaElement) {
+    autosize(ta, false);
+    let s = ta.style();
+    for (attr, property) in [("data-box-w", "width"), ("data-box-h", "height")] {
+        let min = ta.get_attribute(attr).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        if s.get_property_value(property).ok().as_deref().and_then(parse_px).is_none_or(|v| v < min) {
+            let _ = s.set_property(property, &px(min));
+        }
+    }
+}
+
+/// Size the editor of a shape with cells as [`autosize_sections`] does, then shift it so
+/// that it stays centred on its box (`data-box-w`/`-h`).
+fn autosize_cells(ta: &HtmlTextAreaElement) {
+    autosize_sections(ta);
+    let s = ta.style();
+    let grown = |attr: &str, property: &str| {
+        let min = ta.get_attribute(attr).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        s.get_property_value(property).ok().as_deref().and_then(parse_px).map_or(0.0, |v| v - min)
+    };
+    let (x, y) = (grown("data-box-w", "width"), grown("data-box-h", "height"));
+    let _ = s.set_property("transform", &format!("translate({}, {})", px(-x / 2.0), px(-y / 2.0)));
 }
 
 /// Lay out a label editor in its box (`data-box-h`, screen px), keeping the `data-anchor`

@@ -3,6 +3,7 @@
 use super::bends;
 use super::geom::*;
 use super::*;
+use xtt_doc::shapes;
 
 const SNAP_STEP: f32 = std::f32::consts::PI / 12.0; // 15°
 
@@ -26,7 +27,7 @@ impl Tools {
                 return;
             }
             // Inside an unfilled shape counts as the shape (to label it), not empty canvas.
-            match self.hit(ctx.store, p.world, tol).or_else(|| ctx.store.shape_at(p.world)) {
+            match ctx.store.text_target(p.world, tol) {
                 Some(id) => {
                     if Self::is_editable_text(ctx.store, id) {
                         self.edit_element(ctx.store, id);
@@ -292,7 +293,10 @@ impl Tools {
             font_size: fs,
             color: self.style.stroke_color,
             text: String::new(),
+            one_line: false,
+            cells: false,
             align: CENTRED,
+            sections: false,
         });
     }
 }
@@ -364,6 +368,7 @@ pub(crate) fn resize_elements(
             tools.editor.set(ctx.store, e.id, Field::FontSize((e.font_size * map.sy.abs()).max(1.0)));
         }
     }
+    tools.keep_levels(ctx, origins);
     // Bends scale by the same rule as points.
     let scaled = |p: Point| add(frame.c, rotate(map.apply(rotate(sub(p, frame.c), -frame.rot)), frame.rot));
     let selected = origins.iter().map(|e| e.id).collect();
@@ -448,7 +453,8 @@ pub(crate) fn rotate_elements(tools: &mut Tools, ctx: &mut Ctx, frame: &Frame, o
     for e in origins.iter().filter(|e| !arrows::is_elbow(e)) {
         let t = e.transform;
         let c = rotate_about(center(&t), frame.c, delta);
-        let rotation = normalize_angle(t.rotation + delta);
+        // Text in sections can't turn, so its shape only moves.
+        let rotation = if shapes::has_sections(e) { t.rotation } else { normalize_angle(t.rotation + delta) };
         let nt = Transform { x: c.x - t.w / 2.0, y: c.y - t.h / 2.0, rotation, ..t };
         tools.editor.set(ctx.store, e.id, Field::Transform(nt));
         // A bound arrow is re-computed after each move, so turn the points it began with.

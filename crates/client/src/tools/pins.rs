@@ -6,7 +6,7 @@ use super::geom::*;
 use super::outline::Solid;
 use super::router::End;
 use xtt_doc::geom::round_rect_radius;
-use xtt_doc::shapes::{ShapeDef, Side};
+use xtt_doc::shapes::{Rect as Area, ShapeDef, Side};
 use xtt_doc::{Element, ElementKind, Point, Transform};
 
 /// A drop this far (screen px) inside an outline still pins, but never more than a quarter
@@ -31,17 +31,28 @@ pub fn pinnable(kind: ElementKind) -> bool {
     matches!(kind, Rectangle | RoundedRectangle | Ellipse | Diamond | Sticky | Shape)
 }
 
-/// Where `def`'s catalogue point `i` is, as an anchor.
-fn pin_anchor(def: &ShapeDef, i: usize) -> Point {
+/// Where `def`'s catalogue point `i` is in a box the size of `t`, as an anchor. It depends on
+/// the size only where the entry has parts that keep theirs.
+fn pin_anchor(def: &ShapeDef, t: &Transform, i: usize) -> Point {
     let p = def.pins[i];
-    pt(p.x / def.width, p.y / def.height)
+    let (w, h) = (t.w.abs(), t.h.abs());
+    if !keeps_sizes(def) || w < ON || h < ON {
+        return pt(p.x / def.width, p.y / def.height);
+    }
+    let at = def.attachments(Area { x: 0.0, y: 0.0, w, h })[i].point;
+    pt(at.x / w, at.y / h)
+}
+
+/// Whether a resize can move the entry's outline and points off the fractions saved.
+fn keeps_sizes(def: &ShapeDef) -> bool {
+    !def.fixed_x.is_empty() || !def.fixed_y.is_empty()
 }
 
 /// The attachment points of a shape of this form, as anchors: the catalogue's for a library
 /// shape, however many, else [`DOT_ANCHORS`].
-pub fn dot_anchors(form: impl Into<Form>) -> Vec<Point> {
+pub fn dot_anchors(form: impl Into<Form>, t: &Transform) -> Vec<Point> {
     match form.into().def {
-        Some(def) => (0..def.pins.len()).map(|i| pin_anchor(def, i)).collect(),
+        Some(def) => (0..def.pins.len()).map(|i| pin_anchor(def, t, i)).collect(),
         None => DOT_ANCHORS.to_vec(),
     }
 }
@@ -59,14 +70,18 @@ pub fn anchor_at(form: impl Into<Form>, t: &Transform, p: Point, zoom: f32) -> O
     if !pinnable(form.kind) || t.w < ON || t.h < ON {
         return None;
     }
-    let probe = form.probe(t);
-    let mut on = bends::closest((form, t), p);
-    let limit = (PIN_INSIDE_PX / zoom).min(t.w.min(t.h) / 4.0);
-    if hit_element(&probe, p, 1e-3) && dist(p, on) > limit + 1e-3 {
-        return None;
-    }
+    // Where arrows attach only at points, a drop anywhere takes the nearest one.
     if form.def.is_some_and(|d| d.pins_only) {
-        on = nearest_outline_point(&probe, p);
+        let away = |a: &Point| dist(point(&t, *a), p);
+        return dot_anchors(form, &t).into_iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+    }
+    let on = bends::closest((form, t), p);
+    // Lifelines and activation bars always pin: their middle is no place to aim at.
+    let level = form.def.is_some_and(|d| d.level_pins);
+    let probe = form.probe(t);
+    let limit = (PIN_INSIDE_PX / zoom).min(t.w.min(t.h) / 4.0);
+    if !level && hit_element(&probe, p, 1e-3) && dist(p, on) > limit + 1e-3 {
+        return None;
     }
     let c = center(&t);
     let q = sub(rotate_about(on, c, -t.rotation), c);
@@ -78,7 +93,7 @@ pub fn anchor_at(form: impl Into<Form>, t: &Transform, p: Point, zoom: f32) -> O
 pub fn dots(form: impl Into<Form>, t: &Transform, zoom: f32) -> Option<Vec<Point>> {
     let form = form.into();
     let big = t.w.abs().min(t.h.abs()) * zoom >= DOT_MIN_SIDE_PX - 1e-3;
-    (pinnable(form.kind) && big).then(|| dot_anchors(form).into_iter().map(|a| point(t, a)).collect())
+    (pinnable(form.kind) && big).then(|| dot_anchors(form, t).into_iter().map(|a| point(t, a)).collect())
 }
 
 /// The attachment point an end at `p` snaps to: the nearest in reach, which is never more
@@ -162,7 +177,7 @@ pub fn slide(form: impl Into<Form>, t: &Transform, anchor: Point, key: Point, st
     if form.def.is_some_and(|d| d.pins_only) {
         let from = point(&t, anchor);
         let way = |a: &Point| sub(point(&t, *a), from);
-        return dot_anchors(form)
+        return dot_anchors(form, &t)
             .into_iter()
             .filter(|a| way(a).x * key.x + way(a).y * key.y > ON)
             .min_by(|a, b| way(a).x.hypot(way(a).y).total_cmp(&way(b).x.hypot(way(b).y)));
@@ -226,10 +241,19 @@ pub fn side_name(form: impl Into<Form>, t: &Transform, anchor: Point) -> String 
 
 /// `anchor` as it is routed: a rounded rectangle's corner radius follows its shorter side and
 /// is capped, so after a resize a saved spot can be off the outline. It goes back onto it along
-/// the line from the centre; the saved value stays as it is.
+/// the line from the centre; the saved value stays as it is. A library shape with parts that
+/// keep their size moves a spot that a resize left off its outline to the nearest point of it,
+/// or to the nearest attachment point where arrows attach only at those.
 pub fn settle(form: impl Into<Form>, t: &Transform, anchor: Point) -> Point {
-    let kind = form.into().kind;
+    let form = form.into();
+    let kind = form.kind;
     let t = normalized(*t);
+    if let Some(def) = form.def.filter(|d| keeps_sizes(d))
+        && t.w >= ON
+        && t.h >= ON
+    {
+        return settle_fixed(def, &t, anchor);
+    }
     if kind != ElementKind::RoundedRectangle || t.w < ON || t.h < ON {
         return anchor;
     }
@@ -256,6 +280,22 @@ pub fn settle(form: impl Into<Form>, t: &Transform, anchor: Point) -> Point {
     pt(0.5 + q.x * s / t.w, 0.5 + q.y * s / t.h)
 }
 
+/// [`settle`] for a library shape with parts that keep their size.
+fn settle_fixed(def: &ShapeDef, t: &Transform, anchor: Point) -> Point {
+    let flat = Transform { x: 0.0, y: 0.0, rotation: 0.0, ..*t };
+    let q = pt(anchor.x * t.w, anchor.y * t.h);
+    let spot = if def.pins_only {
+        let pins = (0..def.pins.len()).map(|i| pin_anchor(def, &flat, i)).map(|a| pt(a.x * t.w, a.y * t.h));
+        pins.min_by(|a, b| dist(*a, q).total_cmp(&dist(*b, q)))
+    } else {
+        Solid::new(def, &flat).and_then(|s| s.closest(q))
+    };
+    match spot {
+        Some(s) if dist(s, q) > ON => pt(s.x / t.w, s.y / t.h),
+        _ => anchor,
+    }
+}
+
 /// Where the pin `anchor` is on the board.
 pub fn point(t: &Transform, anchor: Point) -> Point {
     let t = normalized(*t);
@@ -265,8 +305,12 @@ pub fn point(t: &Transform, anchor: Point) -> Point {
 
 /// The way out of a library shape at the pin, unturned: a catalogue point faces its side.
 fn library_normal(def: &ShapeDef, t: &Transform, anchor: Point) -> Option<Point> {
+    // A lifeline's line has two ways out; a tie goes right.
+    if super::lifelines::on_stem(def, t, anchor) {
+        return Some(pt(1.0, 0.0));
+    }
     let at_pin = |i: &usize| {
-        let a = pin_anchor(def, *i);
+        let a = pin_anchor(def, t, *i);
         (a.x - anchor.x).abs() <= 1e-3 && (a.y - anchor.y).abs() <= 1e-3
     };
     if let Some(i) = (0..def.pins.len()).find(at_pin) {
@@ -333,6 +377,6 @@ pub fn direction(form: impl Into<Form>, t: &Transform, anchor: Point) -> Point {
 
 /// The router's end for an arrow attached to `shape`, pinned or not.
 pub fn end_of(shape: &Element, anchor: Option<Point>) -> End {
-    let pin = anchor.filter(|_| pinnable(shape.kind)).map(|a| settle(shape.kind, &shape.transform, a));
+    let pin = anchor.filter(|_| pinnable(shape.kind)).map(|a| settle(shape, &shape.transform, a));
     End::Shape { form: shape.into(), transform: shape.transform, pin }
 }

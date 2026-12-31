@@ -30,8 +30,8 @@ fn entries_are_well_formed() {
         assert_eq!(validate::shape_id(s.id), Ok(()), "{}", s.id);
         assert!(!s.name.is_empty(), "{}", s.id);
         assert!(s.width > 0.0 && s.height > 0.0 && s.width.is_finite() && s.height.is_finite(), "{}", s.id);
-        assert!(!s.outline.is_empty() || !s.lines.is_empty(), "{}", s.id);
-        for segs in [s.outline, s.edges.unwrap_or(&[]), s.lines, s.details] {
+        assert!(!s.outline.is_empty() || !s.lines.is_empty() || !s.heavy.is_empty(), "{}", s.id);
+        for segs in [s.outline, s.edges.unwrap_or(&[]), s.lines, s.heavy, s.details] {
             assert!(segs.first().is_none_or(|f| matches!(f, Seg::Move(..))), "{}", s.id);
             for seg in segs {
                 let finite = match *seg {
@@ -44,6 +44,16 @@ fn entries_are_well_formed() {
             }
         }
         assert!(s.pins.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{}", s.id);
+        for (spans, size) in [(s.fixed_x, s.width), (s.fixed_y, s.height)] {
+            assert!(spans.iter().all(|&(a, b)| 0.0 <= a && a < b && b <= size), "{}", s.id);
+            assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0), "{}", s.id);
+        }
+        // A band has an area that keeps its size across the line.
+        if matches!(s.band, Band::Fixed | Band::Title) {
+            let (Label::Centred(a) | Label::TopLeft(a)) = s.label else { panic!("{}", s.id) };
+            let kept = |spans: &[(f32, f32)], from: f32, to: f32| spans.iter().any(|&(x, y)| x <= from && to <= y);
+            assert!(kept(s.fixed_y, a.y, a.y + a.h) || kept(s.fixed_x, a.x, a.x + a.w), "{}", s.id);
+        }
         if let Label::Centred(a) | Label::TopLeft(a) = s.label {
             assert!([a.x, a.y, a.w, a.h].iter().all(|v| v.is_finite()) && a.w > 0.0 && a.h > 0.0, "{}", s.id);
         }
@@ -66,7 +76,8 @@ fn everything_stays_in_place_at_any_size() {
             for path in g.outline.iter().chain(&g.details) {
                 assert!(path.closed && path.points.len() >= 3, "{} {w}x{h}", s.id);
             }
-            let paths = g.outline.iter().chain(&g.lines).chain(&g.details).chain(g.edges.iter().flatten());
+            let paths = g.outline.iter().chain(&g.lines).chain(&g.heavy).chain(&g.details);
+            let paths = paths.chain(g.edges.iter().flatten());
             for q in paths.flat_map(|p| &p.points) {
                 assert!(q.x.is_finite() && q.y.is_finite() && inside(*q), "{} {w}x{h} {q:?}", s.id);
             }
@@ -80,7 +91,7 @@ fn everything_stays_in_place_at_any_size() {
             }
             for a in s.attachments(bx) {
                 let near =
-                    g.outline.iter().chain(&g.lines).map(|p| distance_to(p, a.point)).fold(f32::INFINITY, f32::min);
+                    g.outline.iter().chain(&g.lines).chain(&g.heavy).map(|p| distance_to(p, a.point)).fold(f32::INFINITY, f32::min);
                 assert!(near <= eps, "{} {w}x{h} {a:?} is {near} off", s.id);
             }
         }
@@ -193,7 +204,7 @@ fn the_second_twelve_label_areas_are_inside_the_outline_and_clear_of_lines() {
 
 #[test]
 fn test_entries_cover_each_part_of_the_format() {
-    let has = |f: fn(&ShapeDef) -> bool| TEST_SHAPES.iter().any(f) && !all().any(f);
+    let has = |f: fn(&ShapeDef) -> bool| TEST_SHAPES.iter().any(f);
     assert!(has(|s| !s.details.is_empty()));
     assert!(has(|s| s.edges.is_some()));
     assert!(has(|s| s.no_fill));
@@ -205,6 +216,12 @@ fn test_entries_cover_each_part_of_the_format() {
     assert!(has(|s| s.label_outside_outline));
     assert!(has(|s| s.pins_only));
     assert!(has(|s| s.own_label_sizing));
+    // These are for packs to use, so released shapes may.
+    let test = |f: fn(&ShapeDef) -> bool| TEST_SHAPES.iter().any(f);
+    assert!(test(|s| s.label_left));
+    assert!(test(|s| s.band == Band::Title));
+    assert!(test(|s| !s.heavy.is_empty()));
+    assert!(test(|s| !s.fixed_x.is_empty() && !s.fixed_y.is_empty()));
 
     let bx = rect(0.0, 0.0, 80.0, 40.0);
     let open = get("test.open-sides").unwrap().geometry(bx, 0.1).unwrap();
@@ -287,4 +304,86 @@ fn curves_are_flat_to_the_tolerance() {
         // The half ellipse bulges up to the box's top, not down.
         assert!(top.iter().any(|q| q.y < tol + 1e-2));
     }
+}
+
+#[test]
+fn exactly_the_container_shapes_are_frames() {
+    // A pack that adds one of these marks it; no other shipped entry is a frame.
+    const FRAMES: [&str; 10] = [
+        "sys.region",
+        "net.trust-boundary",
+        "uml.package",
+        "uml.system-boundary",
+        "uml.fragment",
+        "uml.composite-state",
+        "bp.pool",
+        "bp.lane",
+        "bp.window",
+        "bp.phone-screen",
+    ];
+    for s in all() {
+        assert_eq!(s.frame, FRAMES.contains(&s.id), "{}", s.id);
+    }
+    assert!(get("test.frame").unwrap().frame);
+}
+
+/// The width and height of the box round a path.
+fn size(path: &Path) -> (f32, f32) {
+    let span = |f: fn(&Point) -> f32| {
+        let v: Vec<f32> = path.points.iter().map(f).collect();
+        v.iter().copied().fold(f32::MIN, f32::max) - v.iter().copied().fold(f32::MAX, f32::min)
+    };
+    (span(|p| p.x), span(|p| p.y))
+}
+
+#[test]
+fn fixed_parts_keep_their_size_or_shrink_to_fit() {
+    let s = get("test.title").unwrap();
+    // Very wide and very tall: the band, both markers and their places.
+    for (w, h) in [(160.0, 100.0), (4000.0, 100.0), (160.0, 4000.0), (2000.0, 3000.0)] {
+        let bx = rect(10.0, 20.0, w, h);
+        let g = s.geometry(bx, 0.1).unwrap();
+        let [band, top, bottom] = [&g.lines[0], &g.lines[1], &g.lines[2]];
+        assert_eq!((band.points[0], band.points[1]), (p(10.0, 52.0), p(10.0 + w, 52.0)), "{w}x{h}");
+        assert_eq!((size(top), size(bottom)), ((16.0, 16.0), (16.0, 16.0)), "{w}x{h}");
+        // Set in from the right and top, and from the bottom, centred.
+        assert_eq!(top.points[1], p(10.0 + w - 4.0, 28.0), "{w}x{h}");
+        assert_eq!(bottom.points[0].x + 8.0, 10.0 + w / 2.0, "{w}x{h}");
+        assert_eq!(bottom.points[2].y, 20.0 + h - 4.0, "{w}x{h}");
+        assert_eq!(s.title_band(bx), Some(rect(10.0, 20.0, w - 24.0, 32.0)), "{w}x{h}");
+    }
+    // Very small: shrunk together, inside the box.
+    let g = s.geometry(rect(0.0, 0.0, 20.0, 26.0), 0.01).unwrap();
+    assert_eq!(g.lines[0].points[0].y, 16.0, "the band is half the fixed 52");
+    // The fixed 64 across is shrunk into 20, the fixed 52 down into 26.
+    assert_eq!(size(&g.lines[1]), (5.0, 8.0));
+    assert!(g.lines.iter().flat_map(|l| &l.points).all(|q| (0.0..=20.0).contains(&q.x) && (0.0..=26.0).contains(&q.y)));
+
+    // A marker fixed at the left, centred from top to bottom.
+    let s = get("test.checkbox").unwrap();
+    for (w, h) in [(180.0, 44.0), (3000.0, 44.0), (180.0, 2000.0), (10.0, 8.0)] {
+        let square = &s.geometry(rect(0.0, 0.0, w, h), 0.1).unwrap().outline[0];
+        let expected = if w < 28.0 { (w * 20.0 / 28.0, h) } else { (20.0, 20.0) };
+        let got = size(square);
+        assert!((got.0 - expected.0).abs() < 1e-3 && (got.1 - expected.1).abs() < 1e-3, "{w}x{h} {got:?}");
+        if h > 20.0 {
+            assert_eq!(square.points[0].y + 10.0, h / 2.0);
+        }
+    }
+    // The label area takes what's left, and pins follow their parts.
+    assert_eq!(s.label_area(rect(0.0, 0.0, 400.0, 100.0)), Some(rect(28.0, 0.0, 372.0, 100.0)));
+    assert_eq!(s.attachments(rect(0.0, 0.0, 400.0, 100.0))[0].point, p(0.0, 50.0));
+}
+
+#[test]
+fn height_for_an_area_is_the_inverse_of_the_area() {
+    for s in every() {
+        for want in [1.0, 30.0, 500.0] {
+            let Some(h) = s.height_for_area(want) else { continue };
+            let area = s.label_area(rect(0.0, 0.0, s.width, h)).unwrap();
+            assert!((area.h - want).abs() < 1e-2, "{} {want} {h} {}", s.id, area.h);
+        }
+    }
+    // A band across the top keeps its height, whatever the box.
+    assert_eq!(get("test.title").unwrap().height_for_area(500.0), None);
 }

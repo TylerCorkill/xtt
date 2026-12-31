@@ -2,10 +2,11 @@
 
 use xtt_doc::geom::drawn_points;
 use xtt_doc::geom::{
-    Head, arrow_heads, arrowhead_pad, dist_to_ellipse, dist_to_polyline, label_box, point_in_polygon,
-    round_rect_radius, sd_round_box,
+    Head, arrow_heads, arrowhead_pad, dist_to_ellipse, dist_to_polyline, label_box, on_title_band,
+    outside_label_area, point_in_polygon, round_rect_radius, sd_round_box,
 };
 use xtt_doc::shapes::{self, Geometry, Path, Rect, ShapeDef};
+use xtt_doc::title::{on_title, title_area};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use xtt_doc::{Arrowhead, Element, ElementKind, Point, Routing};
@@ -34,7 +35,10 @@ fn dist_to_box_outline(p: Point, x0: f32, x1: f32, y0: f32, y1: f32) -> f32 {
 /// * Library shapes: filled ones anywhere inside the outline's contours, and everyone within
 ///   reach of the outline or the extra lines (see [`hit_shape`]).
 /// * Text / Sticky: anywhere inside the box (expanded by `tolerance`).
-/// * A shape's or arrow's label: anywhere inside its [`label_box`], filled or not.
+/// * A shape's or arrow's label: anywhere inside its [`label_box`], filled or not. A frame's
+///   instead: anywhere inside its [`title_area`], empty or not.
+/// * A title band, and a label area outside the outline: anywhere on it, filled or not, with
+///   or without text.
 pub fn hit_element(e: &Element, p: Point, tolerance: f32) -> bool {
     !e.deleted && HitTest::new(e, tolerance).hit(p)
 }
@@ -55,14 +59,24 @@ pub fn hit_segment(e: &Element, a: Point, b: Point, tolerance: f32) -> bool {
         let f = i as f32 / steps as f32;
         let p = Point { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
         let near_box = p.x >= lo.x - pad && p.x <= hi.x + pad && p.y >= lo.y - pad && p.y <= hi.y + pad;
-        (near_box || test.in_label(p)) && test.hit(p)
+        (near_box || test.in_label(p) || test.in_area(p)) && test.hit(p)
     })
 }
 
+fn in_rect((o, s): (Point, Point), p: Point) -> bool {
+    (o.x..=o.x + s.x).contains(&p.x) && (o.y..=o.y + s.y).contains(&p.y)
+}
+
+/// Whether a double-click or the text tool at `p`, having hit `e`, edits its text: anywhere,
+/// but on a frame or a shape with a title band only on its title ([`on_title`]).
+pub fn edits_text_at(e: &Element, p: Point) -> bool {
+    on_title(e, p).unwrap_or(true)
+}
+
 /// Whether world point `p` lies inside a labelable shape, filled or not (double-clicking
-/// inside an empty rectangle edits its label).
+/// inside an empty rectangle edits its label). Never a frame, whose inside is empty board.
 pub fn inside_shape(e: &Element, p: Point) -> bool {
-    e.kind.has_label() && !e.deleted && HitTest::new(e, 0.0).hit_body(p, true)
+    e.kind.has_label() && !e.deleted && !shapes::is_frame(e) && HitTest::new(e, 0.0).hit_body(p, true)
 }
 
 /// One element's hit test, keeping what it builds for the next point.
@@ -70,6 +84,8 @@ struct HitTest<'a> {
     e: &'a Element,
     tolerance: f32,
     label: OnceCell<Option<(Point, Point)>>,
+    /// A label area that is hit even when empty, outside the outline.
+    area: OnceCell<Option<(Point, Point)>>,
     /// A library shape's paths.
     geometry: OnceCell<Option<Geometry>>,
     /// A line's points as drawn.
@@ -79,20 +95,36 @@ struct HitTest<'a> {
 
 impl<'a> HitTest<'a> {
     fn new(e: &'a Element, tolerance: f32) -> Self {
-        Self { e, tolerance, label: OnceCell::new(), geometry: OnceCell::new(), path: OnceCell::new(), heads: OnceCell::new() }
+        Self { e, tolerance, label: OnceCell::new(), area: OnceCell::new(), geometry: OnceCell::new(), path: OnceCell::new(), heads: OnceCell::new() }
     }
 
     fn hit(&self, p: Point) -> bool {
-        self.in_label(p) || self.hit_body(p, self.e.is_filled())
+        let part = shapes::has_sections(self.e) && shapes::is_frame(self.e) && on_title(self.e, p) == Some(true);
+        part || self.in_label(p) || self.in_area(p) || self.hit_body(p, self.e.is_filled())
+    }
+
+    fn in_area(&self, p: Point) -> bool {
+        let area = self.area.get_or_init(|| outside_label_area(self.e));
+        area.is_some_and(|a| in_rect(a, p)) || on_title_band(self.e, p)
     }
 
     fn in_label(&self, p: Point) -> bool {
         let e = self.e;
         let label = self.label.get_or_init(|| {
-            let shown = !e.text.is_empty() && (e.kind != ElementKind::Arrow || !e.text.trim().is_empty());
+            if shapes::is_frame(e) {
+                // The text of a fragment's parts counts as well as its tab.
+                if shapes::has_sections(e) {
+                    return None;
+                }
+                return title_area(e);
+            }
+            // A shape with cells is hit by what it draws, not by where its text is edited.
+            let shown = !e.text.is_empty()
+                && (e.kind != ElementKind::Arrow || !e.text.trim().is_empty())
+                && shapes::of(e).is_none_or(|d| d.cells.is_none());
             if shown { label_box(e) } else { None }
         });
-        label.is_some_and(|(o, s)| (o.x..=o.x + s.x).contains(&p.x) && (o.y..=o.y + s.y).contains(&p.y))
+        label.is_some_and(|b| in_rect(b, p))
     }
 
     fn hit_body(&self, p: Point, filled: bool) -> bool {
@@ -104,11 +136,17 @@ impl<'a> HitTest<'a> {
         let reach = tolerance.max(0.0) + e.stroke_width.max(0.0) / 2.0;
         let in_box = |pad: f32| l.x >= x0 - pad && l.x <= x1 + pad && l.y >= y0 - pad && l.y <= y1 + pad;
         if let Some(def) = shapes::of(e) {
-            if !in_box(reach) {
+            // A heavy line reaches half a stroke further.
+            let heavy = if def.heavy.is_empty() { 0.0 } else { e.stroke_width.max(0.0) / 2.0 };
+            // A shape with no outline, or one that isn't drawn, is its box.
+            if def.outline.is_empty() || def.unseen_outline {
+                return in_box(reach);
+            }
+            if !in_box(reach + heavy) {
                 return false;
             }
             let geometry = self.geometry.get_or_init(|| shape_geometry(def, e, tolerance));
-            return geometry.as_ref().is_some_and(|g| hit_shape(g, l, reach, filled));
+            return geometry.as_ref().is_some_and(|g| hit_shape(g, l, reach, filled) || near(&g.heavy, l, reach + heavy));
         }
         match e.kind {
             ElementKind::Rectangle | ElementKind::Shape => {
@@ -180,7 +218,7 @@ fn near(paths: &[Path], p: Point, reach: f32) -> bool {
 /// world units or a quarter of the tolerance.
 fn shape_geometry(def: &ShapeDef, e: &Element, tolerance: f32) -> Option<Geometry> {
     let flat = if tolerance > 0.0 { (tolerance / 4.0).min(0.25) } else { 0.25 };
-    def.geometry(Rect { x: 0.0, y: 0.0, w: e.transform.w, h: e.transform.h }, flat)
+    def.geometry_with(Rect { x: 0.0, y: 0.0, w: e.transform.w, h: e.transform.h }, flat, &e.text)
 }
 
 /// Is the local point `l` on the library shape with paths `g`? Several contours are hit as their union,
@@ -188,8 +226,9 @@ fn shape_geometry(def: &ShapeDef, e: &Element, tolerance: f32) -> Option<Geometr
 /// they are hit like a filled shape whether or not the shape is filled.
 fn hit_shape(g: &Geometry, l: Point, reach: f32, filled: bool) -> bool {
     let inside = |paths: &[Path]| paths.iter().any(|c| point_in_polygon(l, &c.points));
-    (filled && inside(&g.outline))
+    (filled && (inside(&g.outline) || inside(&g.boxes)))
         || inside(&g.details)
+        || near(&g.boxes, l, reach)
         || near(&g.outline, l, reach)
         || near(&g.lines, l, reach)
         || near(&g.details, l, reach)

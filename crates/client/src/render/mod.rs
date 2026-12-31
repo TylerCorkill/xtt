@@ -15,8 +15,20 @@
 pub mod frame;
 pub mod gpu;
 #[cfg(test)]
+mod catalogue_tests;
+#[cfg(test)]
 mod library_tests;
 pub mod paths;
+mod cells;
+mod lines;
+mod sections;
+mod turned;
+#[cfg(test)]
+mod turned_tests;
+#[cfg(test)]
+mod process_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod turned_gpu;
 pub mod style;
 pub mod text;
 pub mod tokens;
@@ -84,6 +96,8 @@ pub struct SelectionBox {
     pub rect: Rect,
     pub rotation: f32,
     pub show_handles: bool,
+    /// With the handles, the one that turns (a shape with sections has none).
+    pub rotate_handle: bool,
 }
 
 #[derive(Clone, Debug)]

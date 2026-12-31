@@ -1,5 +1,6 @@
 //! Pure geometry helpers used by the tools (no web-sys).
 
+use xtt_doc::geom::{LABEL_PADDING, SECTION_LINE_HEIGHT};
 use super::{outline, pins};
 use xtt_doc::geom::round_rect_radius;
 use xtt_doc::shapes::{self, ShapeDef, Side};
@@ -21,6 +22,10 @@ impl Form {
         e.transform = t;
         if let Some(def) = self.def {
             e.shape = def.id.to_string();
+            // Text that makes the same head.
+            if let Some(head) = def.lifeline.then(|| def.fixed_y[0].1) {
+                (e.font_size, e.stroke_width) = ((head - LABEL_PADDING) / SECTION_LINE_HEIGHT, 0.0);
+            }
         }
         e
     }
@@ -178,7 +183,13 @@ pub fn hit_element(e: &Element, p: Point, tol: f32) -> bool {
     let c = center(t);
     // Into the element's unrotated frame.
     let q = rotate_about(p, c, -t.rotation);
-    if let Some(solid) = shapes::of(e).and_then(|def| outline::Solid::new(def, t)) {
+    // Arrows attach anywhere in the box of an entry that says so, such as a stick figure.
+    if shapes::of(e).is_some_and(|d| d.attach_box) {
+        return rect_contains_point(Rect { x: t.x, y: t.y, w: t.w, h: t.h }, q, tol);
+    }
+    // A shape with no outline is its box.
+    let outlined = shapes::of(e).filter(|def| !def.outline.is_empty());
+    if let Some(solid) = outlined.and_then(|def| outline::Solid::new(def, t)) {
         return solid.contains(q, tol);
     }
     match e.kind {
@@ -224,7 +235,7 @@ pub fn attachment_points(e: &Element) -> Vec<(Point, Side)> {
     if !pins::pinnable(e.kind) {
         return Vec::new();
     }
-    pins::dot_anchors(e)
+    pins::dot_anchors(e, &e.transform)
         .into_iter()
         .map(|a| {
             let way = pins::direction(e, &e.transform, a);
@@ -318,9 +329,18 @@ pub fn boundary_point(e: &Element, toward: Point, gap: f32) -> Point {
 }
 
 /// [`boundary_point`] from a form and transform alone. A library outline can cross the line
-/// from the centre more than once: it is the farthest crossing.
+/// from the centre more than once: it is the farthest crossing. Where arrows attach only at
+/// points, it is the point nearest `toward`, pushed out the way it faces.
 pub fn outline_point(form: impl Into<Form>, t: &Transform, toward: Point, gap: f32) -> Point {
-    let Form { kind, def } = form.into();
+    let form = form.into();
+    let Form { kind, def } = form;
+    if def.is_some_and(|d| d.pins_only) {
+        let away = |a: &Point| dist(pins::point(t, *a), toward);
+        if let Some(a) = pins::dot_anchors(form, t).into_iter().min_by(|a, b| away(a).total_cmp(&away(b))) {
+            let out = pins::normal(form, t, a);
+            return add(pins::point(t, a), pt(out.x * gap, out.y * gap));
+        }
+    }
     let c = center(t);
     let dir_world = sub(toward, c);
     if dir_world.x == 0.0 && dir_world.y == 0.0 {

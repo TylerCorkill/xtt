@@ -77,10 +77,14 @@ pub struct Palette {
     pub grid_dot: Color,
     /// Handle centers: `--surface` on light, `--canvas-bg` on dark.
     pub handle_fill: Color,
+    /// `--text-muted`: an array's indexes.
+    pub muted: Color,
 }
 
-const LIGHT: Palette = Palette { accent: ACCENT.get(600), grid_dot: NEUTRAL.get(100), handle_fill: NEUTRAL.get(25) };
-const DARK: Palette = Palette { accent: ACCENT.get(400), grid_dot: NEUTRAL.get(900), handle_fill: NEUTRAL.get(975) };
+const LIGHT: Palette =
+    Palette { accent: ACCENT.get(600), grid_dot: NEUTRAL.get(100), handle_fill: NEUTRAL.get(25), muted: NEUTRAL.get(700) };
+const DARK: Palette =
+    Palette { accent: ACCENT.get(400), grid_dot: NEUTRAL.get(900), handle_fill: NEUTRAL.get(975), muted: NEUTRAL.get(400) };
 
 impl Theme {
     pub fn palette(self) -> Palette {

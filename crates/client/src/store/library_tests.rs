@@ -2,6 +2,7 @@
 
 use super::hit_element;
 use xtt_doc::geom::{dist_to_polyline, dist_to_segment, point_in_polygon, rotate};
+use xtt_doc::geom::{on_title_band, outside_label_area};
 use xtt_doc::shapes::{self, Path, Rect, ShapeDef, testing};
 use xtt_doc::{Color, Element, ElementId, ElementKind, Point, Transform};
 
@@ -42,7 +43,7 @@ fn dist(paths: &[Path], q: Point) -> f32 {
 #[test]
 fn every_outline_is_hit_within_reach_and_missed_beyond() {
     let reach = TOL + 1.0;
-    for def in shapes::all().chain(testing::SHAPES).filter(|d| !d.outline.is_empty()) {
+    for def in shapes::all().chain(testing::SHAPES).filter(|d| !d.outline.is_empty() && !d.unseen_outline) {
         for rotation in [0.0, std::f32::consts::FRAC_PI_6] {
             let e = shape(def, rotation);
             let full = filled(e.clone());
@@ -60,22 +61,36 @@ fn every_outline_is_hit_within_reach_and_missed_beyond() {
                     let mid = p((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
                     let n = p((a.y - b.y) / len, (b.x - a.x) / len);
                     for side in [1.0, -1.0] {
-                        for (d, hit) in [(reach - 0.6, true), (reach + 1.0, false)] {
+                        // A heavy line reaches half a stroke further.
+                        let extra = if def.heavy.is_empty() { 0.0 } else { e.stroke_width / 2.0 };
+                        for (d, hit) in [(reach - 0.6, true), (reach + extra + 1.0, false)] {
                             let q = p(mid.x + n.x * d * side, mid.y + n.y * d * side);
                             let inside = g.outline.iter().chain(&g.details).any(|c| point_in_polygon(q, &c.points));
                             // Another outline or extra line may be nearer.
-                            let other = dist(&g.outline, q).min(dist(&g.lines, q)).min(dist(&g.details, q));
+                            let other = dist(&g.outline, q).min(dist(&g.lines, q)).min(dist(&g.details, q))
+                                // A gateway's marker is inside, clear of the outline.
+                                .min(dist(&g.heavy, q) - e.stroke_width / 2.0);
                             if !hit && other <= reach + 0.3 {
                                 continue;
                             }
                             let w = world(q);
+                            // Title bands, a frame's title area (upright, so it may stick out of a turned
+                            // shape) and label areas outside the outline are hit filled or not.
+                            let titled = xtt_doc::title::title_area(&e).is_some_and(|(o, s)| {
+                                (o.x..=o.x + s.x).contains(&w.x) && (o.y..=o.y + s.y).contains(&w.y)
+                            });
+                            let area = outside_label_area(&e)
+                                .is_some_and(|(o, s)| (o.x..=o.x + s.x).contains(&w.x) && (o.y..=o.y + s.y).contains(&w.y));
+                            if !hit && (area || titled || on_title_band(&e, w)) {
+                                continue;
+                            }
                             if hit || !inside {
                                 assert_eq!(hit_element(&full, w, TOL), hit, "{} filled {q:?}", def.id);
                             } else {
                                 assert!(hit_element(&full, w, TOL), "{} filled inside {q:?}", def.id);
                             }
                             // A detail is filled whether or not the shape is.
-                            if !g.details.iter().any(|c| point_in_polygon(q, &c.points)) {
+                            if !titled && !g.details.iter().any(|c| point_in_polygon(q, &c.points)) {
                                 assert_eq!(hit_element(&e, w, TOL), hit, "{} unfilled {q:?}", def.id);
                             }
                         }
@@ -101,10 +116,12 @@ fn extra_lines_and_shared_edges_are_hit_when_unfilled() {
     for dx in [-2.0, 2.0] {
         assert!(hit_element(&m, p(40.0 + 122.0 + dx, 30.0 + 40.0), TOL));
     }
-    // Lines only: nothing to be inside of.
-    let l = filled(shape(def("test.lines"), 0.0));
-    assert!(hit_element(&l, p(60.0, 40.0), TOL));
-    assert!(!hit_element(&l, p(48.0, 38.0), TOL));
+    // Lines only: the whole box, away from the lines too, filled or not.
+    let l = shape(def("test.lines"), 0.0);
+    for q in [p(60.0, 40.0), p(48.0, 38.0)] {
+        assert!(hit_element(&l, q, TOL) && hit_element(&filled(l.clone()), q, TOL));
+    }
+    assert!(!hit_element(&l, p(20.0, 38.0), TOL));
 }
 
 #[test]

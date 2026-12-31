@@ -80,6 +80,34 @@ export async function ownCopy(page: Page): Promise<El[]> {
   return text ? (JSON.parse(text).elements as El[]) : [];
 }
 
+const FIELDS = [
+  'id', 'kind', 'shape', 'text', 'transform', 'points', 'bindings', 'arrowheads', 'routing', 'waypoints', 'anchors',
+] as const;
+
+/** Each element's stored fields, numbers at the precision they are stored in, in id order. */
+function stored(els: El[]) {
+  const round = (v: unknown): unknown =>
+    typeof v === 'number' ? Math.fround(v)
+    : Array.isArray(v) ? v.map(round)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, round(x)]))
+    : v;
+  return els.map((e) => Object.fromEntries(FIELDS.map((f) => [f, round((e as Record<string, unknown>)[f] ?? '')])))
+    .sort((a, b) => (JSON.stringify(a.id) < JSON.stringify(b.id) ? -1 : 1));
+}
+
+/** The server's board once it has everything this person's own copy has. An edit reaches the
+ * server a frame or more after the gesture, and a drag is sent as it goes, so an element being
+ * there doesn't say its last state is. Leaves the select tool on and nothing selected. */
+export async function saved(page: Page, request: APIRequestContext, board: string): Promise<El[]> {
+  let server: El[] = [];
+  await expect(async () => {
+    const own = await ownCopy(page);
+    server = await elements(request, board);
+    expect(stored(server)).toEqual(stored(own));
+  }).toPass({ timeout: 10_000 });
+  return server;
+}
+
 /** The downloaded "Export as PNG" of the whole board (nothing must be selected). */
 export async function exportPng(page: Page, info: TestInfo, name: string): Promise<PNG> {
   const download = page.waitForEvent('download');
@@ -139,3 +167,52 @@ export const pathStarts = (svg: string) =>
 export const svgTexts = (svg: string) =>
   [...svg.matchAll(/<text [^>]*>(.*?)<\/text>/g)].map((m) =>
     [...m[1].matchAll(/<tspan [^>]*>(.*?)<\/tspan>/g)].map((t) => t[1]).join(' '));
+
+/** Drag the panel's search result `id` onto the board, its centre at (x, y). The panel opens
+ * beside a pointer well away from there, so it doesn't cover the drop. */
+export async function dragShape(page: Page, query: string, id: string, x: number, y: number) {
+  // A style panel about to go after a deselect would otherwise be under the parked pointer, and
+  // the shapes panel would open over the board's middle instead of beside it.
+  await settle(page);
+  await page.mouse.move(x < 420 ? 1260 : 20, 100);
+  await page.keyboard.press('/');
+  await page.locator('#shapes-search').fill(query);
+  const tile = page.locator(`#shapes-results [data-shape="${id}"]`);
+  await tile.scrollIntoViewIfNeeded();
+  const box = (await tile.boundingBox())!;
+  await page.mouse.move(box.x + 24, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 10 });
+  await page.mouse.up();
+  await expect(panel(page)).toBeHidden();
+}
+
+/** A text of its own, its top left near (x, y). */
+export async function typeAt(page: Page, x: number, y: number, text: string) {
+  await selectTool(page, 'text');
+  await page.mouse.click(x, y);
+  const editor = page.locator('textarea#text-editor');
+  await expect(editor).toBeVisible();
+  await page.keyboard.type(text);
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeHidden();
+  await page.keyboard.press('Escape');
+}
+
+/** Light and dark screenshots, the PNG exports of both and the thumbnail, as attachments. */
+export async function pictures(page: Page, request: APIRequestContext, board: string, info: TestInfo, name: string) {
+  await selectTool(page, 'select');
+  await page.keyboard.press('Escape');
+  const out: { light?: PNG; svg?: string } = {};
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
+    await settle(page);
+    await page.screenshot({ path: info.outputPath(`${name}-${scheme}.png`) });
+    const png = await exportPng(page, info, `${name}-export-${scheme}`);
+    if (scheme === 'light') out.light = png;
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  out.svg = await thumbnail(request, board, info, `${name}-thumbnail`);
+  return out as { light: PNG; svg: string };
+}

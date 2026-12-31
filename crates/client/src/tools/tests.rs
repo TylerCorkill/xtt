@@ -1900,15 +1900,19 @@ fn pasted_pins_and_shape_ids_the_server_would_refuse_are_dropped() {
 
 mod avoid;
 mod carry;
+mod catalogue;
 mod dots;
 mod drop;
 mod ends;
 mod finish;
 mod pins;
 mod follow;
+mod hardware;
+mod theory;
 mod segment_drag;
 mod segments;
 mod shift;
+mod systems_network;
 mod budget;
 mod reset;
 mod keys;
@@ -1917,3 +1921,8 @@ mod key_ends;
 mod labels;
 mod library;
 mod outline;
+mod sections;
+mod software;
+mod frames;
+mod process;
+mod turned;

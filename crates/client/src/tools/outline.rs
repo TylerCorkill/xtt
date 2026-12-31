@@ -43,18 +43,20 @@ fn nearest_on(p: Point, a: Point, b: Point) -> Point {
     pt(a.x + d.x * u, a.y + d.y * u)
 }
 
-/// Which of the entry's extra lines hold one of its attachment points. Asked at the default
-/// size, so the answer doesn't change with the box.
+/// Which of the entry's extra lines hold one of its attachment points: none of them where
+/// they are decoration ([`ShapeDef::lines_decorate`]). Asked at the default size, so the
+/// answer doesn't change with the box.
 fn held(def: &ShapeDef) -> Vec<bool> {
     let bx = Rect { x: 0.0, y: 0.0, w: def.width, h: def.height };
     let lines = def.geometry(bx, TOLERANCE).map(|g| g.lines).unwrap_or_default();
     lines
         .iter()
         .map(|l| {
-            def.pins.iter().any(|p| {
-                let p = pt(p.x, p.y);
-                pieces(l).any(|(a, b)| dist(nearest_on(p, a, b), p) <= HELD)
-            })
+            !def.lines_decorate
+                && def.pins.iter().any(|p| {
+                    let p = pt(p.x, p.y);
+                    pieces(l).any(|(a, b)| dist(nearest_on(p, a, b), p) <= HELD)
+                })
         })
         .collect()
 }

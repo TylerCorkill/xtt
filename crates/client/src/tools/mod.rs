@@ -24,6 +24,7 @@ mod outline;
 pub mod pins;
 pub mod router;
 pub mod library;
+pub(crate) mod lifelines;
 pub mod segments;
 pub mod select;
 #[cfg(test)]
@@ -34,8 +35,9 @@ use crate::render::{AttachHint, Overlay, SelectionBox};
 use crate::store::Store;
 use edit::Editor;
 use geom::*;
-use xtt_doc::geom::{LabelAlign, arrow_label, height_for_label, label_box};
-use xtt_doc::shapes::Label;
+use crate::render::text::TextLayout;
+use xtt_doc::geom::{LabelAlign, arrow_label, height_for_label, keeps_blank_lines, label_box};
+use xtt_doc::shapes::{self, Band, Label};
 use xtt_doc::{Arrowhead, Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
@@ -300,6 +302,14 @@ pub struct TextEdit {
     /// can start at the top left, or at the top), an arrow's is aligned towards its line.
     /// Text and stickies ignore it.
     pub align: (LabelAlign, LabelAlign),
+    /// The label of a shape with sections: raw text from the top left of its box, never
+    /// wrapped.
+    pub sections: bool,
+    /// A fixed band's label: one line, which the editor doesn't wrap.
+    pub one_line: bool,
+    /// Text that fills cells, a line each: centred, never wrapped, at least as wide as the
+    /// box.
+    pub cells: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -562,6 +572,8 @@ pub struct Tools {
     pick: Option<keys::Pick>,
     /// Where the shapes panel places (world), saved as it opens.
     insert_at: Option<Point>,
+    /// The board's font, to measure the lines of shapes with sections (made when first used).
+    fonts: Option<Box<TextLayout>>,
     pub show_grid: bool,
     pub(crate) state: State,
     pan: Option<Pan>,
@@ -589,6 +601,7 @@ impl Tools {
             rect_variant: Tool::Rectangle,
             arrow_variant: Tool::Arrow,
             insert_at: None,
+            fonts: None,
             tool_lock: false,
             style: Style::default(),
             selection: Vec::new(),
@@ -738,7 +751,9 @@ impl Tools {
             .collect();
         if !ids.is_empty() {
             self.editor.begin();
+            let mut grown = Vec::new();
             for id in ids {
+                let resized = matches!((&field, ctx.store.doc.get(id)), (Field::FontSize(new), Some(e)) if *new != e.font_size);
                 if let (Field::FontSize(new), Some(e)) = (&field, ctx.store.doc.get(id))
                     && e.kind == ElementKind::Text
                     && e.font_size > 0.0
@@ -749,9 +764,19 @@ impl Tools {
                     t.h *= s;
                     self.editor.set(ctx.store, id, Field::Transform(t));
                 }
+                let head = ctx.store.doc.get(id).map(shapes::head_height);
                 self.editor.set(ctx.store, id, field.clone());
+                if resized
+                    && (self.grow_to_sections(ctx, id) || head.is_some_and(|old| self.fit_head(ctx, id, old)))
+                {
+                    grown.push(id);
+                }
             }
-            self.reroute_moved(ctx);
+            if grown.is_empty() {
+                self.reroute_moved(ctx);
+            } else {
+                self.release(ctx, &grown);
+            }
             self.editor.commit();
         }
         self.sync_chosen(ctx.store);
@@ -1329,7 +1354,9 @@ impl Tools {
         if !small {
             handles.extend(Handle::RESIZE.iter().copied().filter(|h| !h.is_corner()));
         }
-        if !single_line {
+        // Nor do shapes with sections turn: their text can't.
+        let upright = matches!(self.selected_elements(store).as_slice(), [e] if shapes::has_sections(e));
+        if !single_line && !upright {
             handles.push(Handle::Rotate);
         }
         handles.into_iter().find(|h| dist(f.handle_pos(*h, camera.zoom), p) <= tol).map(|h| (h, f))
@@ -1380,6 +1407,7 @@ impl Tools {
                 rect: Rect { x: t.x, y: t.y, w: t.w, h: t.h },
                 rotation: t.rotation,
                 show_handles: handles,
+                rotate_handle: !shapes::has_sections(els[0]),
             });
         } else if els.len() > 1 {
             for e in &els {
@@ -1389,10 +1417,11 @@ impl Tools {
                     rect: Rect { x: t.x, y: t.y, w: t.w, h: t.h },
                     rotation: t.rotation,
                     show_handles: false,
+                    rotate_handle: false,
                 });
             }
             if let Some(f) = self.selection_frame(store) {
-                overlay.selection.push(SelectionBox { id: None, rect: f.rect(), rotation: 0.0, show_handles: handles });
+                overlay.selection.push(SelectionBox { id: None, rect: f.rect(), rotation: 0.0, show_handles: handles, rotate_handle: true });
             }
         }
         overlay.focused_end = match self.chosen() {
@@ -1464,6 +1493,10 @@ impl Tools {
             color: e.stroke_color,
             text: e.text.clone(),
             align: CENTRED,
+            // Lines with areas of their own are typed like sections: raw, one under another.
+            sections: shapes::has_sections(e) || shapes::of(e).is_some_and(|d| d.line_areas.is_some()),
+            one_line: false,
+            cells: shapes::of(e).is_some_and(|d| d.cells.is_some()),
         };
         // The renderer draws labels upright, so the editor isn't rotated either.
         if let Some(l) = arrow_label(e) {
@@ -1471,9 +1504,15 @@ impl Tools {
             edit.align = (l.align_x, l.align_y);
         } else if let Some((origin, size)) = label_box(e) {
             (edit.origin, edit.size, edit.rotation) = (origin, size, 0.0);
-            edit.align = match xtt_doc::shapes::of(e).map(|d| d.label) {
-                Some(Label::TopLeft(_)) => (LabelAlign::Start, LabelAlign::Start),
-                Some(Label::Below) => (LabelAlign::Middle, LabelAlign::Start),
+            let def = shapes::of(e);
+            edit.one_line = def.is_some_and(|d| d.band != Band::None);
+            edit.align = match def.map(|d| (d.label, d.label_left)) {
+                _ if edit.sections => (LabelAlign::Start, LabelAlign::Start),
+                _ if edit.cells => CENTRED,
+                Some((Label::TopLeft(_), _)) => (LabelAlign::Start, LabelAlign::Start),
+                Some((Label::Below, _)) => (LabelAlign::Middle, LabelAlign::Start),
+                _ if def.is_some_and(|d| d.label_top) => (LabelAlign::Middle, LabelAlign::Start),
+                Some((_, true)) => (LabelAlign::Start, LabelAlign::Middle),
                 _ => CENTRED,
             };
         }
@@ -1513,6 +1552,11 @@ impl Tools {
         self.flush_routes(ctx);
         let Some(edit) = self.editing.take() else { return };
         self.request(UiRequest::EndTextEdit);
+        if edit.cells {
+            self.commit_cells(ctx, &edit, text);
+            return;
+        }
+        let typed = text;
         let text = text.trim_end_matches('\n');
         let blank = text.trim().is_empty();
         // DOM font metrics differ from the renderer's; pad the width so the renderer's
@@ -1559,14 +1603,43 @@ impl Tools {
                     self.editor.commit();
                 }
             }
+            (ElementKind::Shape, _) if ctx.store.doc.get(edit.id).is_some_and(shapes::has_sections) => {
+                // Lines don't wrap, so nothing the DOM measured counts: the box grows by the
+                // board's own font. Unchanged text never grows a box made smaller than it.
+                // Blank lines at the end of a table are its empty rows.
+                let keep = ctx.store.doc.get(edit.id).is_some_and(keeps_blank_lines);
+                let (text, was) = if keep {
+                    (typed, edit.text.as_str())
+                } else {
+                    (text, edit.text.trim_end_matches('\n'))
+                };
+                let text = if blank { "" } else { text };
+                if text != was {
+                    self.editor.begin();
+                    self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
+                    if self.grow_to_sections(ctx, edit.id) {
+                        self.release(ctx, &[edit.id]);
+                    }
+                    self.editor.commit();
+                }
+            }
             (k, _) if k.has_label() => {
                 // Shape label: an empty one is removed. Grow the shape (about its centre, so
                 // the label stays put) when the label is taller than its box.
                 self.editor.begin();
                 let text = if blank { "" } else { text };
+                let head = ctx.store.doc.get(edit.id).map(shapes::head_height);
                 self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
+                // Closing a library shape's editor on unchanged text leaves its size: a
+                // starting text may fill its area to the last unit.
+                let changed = text != edit.text.trim_end_matches('\n');
+                // A lifeline's head follows its lines, and its width its longest.
+                if head.is_some_and(|old| self.fit_head(ctx, edit.id, old)) {
+                    self.release(ctx, &[edit.id]);
+                }
                 if let (Some(m), Some(e)) = (measured, ctx.store.doc.get(edit.id))
                     && !blank
+                    && (changed || shapes::of(e).is_none())
                     && m.y > edit.size.y + 0.5
                     // A label below a library shape never resizes it.
                     && height_for_label(e, m.y) > e.transform.h.abs()
@@ -1594,6 +1667,18 @@ impl Tools {
                 }
                 self.editor.commit();
             }
+        }
+        self.after_event(ctx);
+        self.touch();
+    }
+
+    /// [`Tools::commit_text`] for a shape with cells: every line counts, blank ones at the end
+    /// too, and the shape keeps its size. Only a change is written.
+    fn commit_cells(&mut self, ctx: &mut Ctx, edit: &TextEdit, text: &str) {
+        if ctx.store.doc.get_live(edit.id).is_some_and(|e| !e.locked) && text != edit.text {
+            self.editor.begin();
+            self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
+            self.editor.commit();
         }
         self.after_event(ctx);
         self.touch();

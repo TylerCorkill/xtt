@@ -1,6 +1,6 @@
 //! Element geometry shared by client (hit-testing, culling, tools) and server (export).
 
-use crate::shapes::{self, Label, Rect, ShapeDef};
+use crate::shapes::{self, SectionLook, Band, Label, Rect, ShapeDef};
 use crate::{Arrowhead, Arrowheads, Element, ElementKind, Point, Routing};
 use std::borrow::Cow;
 
@@ -556,6 +556,12 @@ pub fn label_box(el: &Element) -> Option<(Point, Point)> {
         return None;
     }
     if let Some(def) = shapes::of(el) {
+        if def.sections.is_some() {
+            return Some(sections_box(el));
+        }
+        if let Some(cells) = def.cells {
+            return cells_box(def, cells, el);
+        }
         return shape_label_box(def, el);
     }
     let t = &el.transform;
@@ -565,6 +571,262 @@ pub fn label_box(el: &Element) -> Option<(Point, Point)> {
     let size = Point { x: (w * fw - inset).max(1.0), y: (h * fh - inset).max(1.0) };
     let c = el.center();
     Some((Point { x: c.x - size.x / 2.0, y: c.y - size.y / 2.0 }, size))
+}
+
+/// Line height of text with sections, in font sizes (the renderer's and thumbnails').
+pub const SECTION_LINE_HEIGHT: f32 = 1.25;
+/// Space above and below each section's lines (world units).
+pub const SECTION_PAD: f32 = 6.0;
+/// How far below the top of its line an underline's middle is, and how thick it is, in font
+/// sizes.
+pub const UNDERLINE_OFFSET: f32 = 1.1;
+pub const UNDERLINE_WIDTH: f32 = 1.0 / 16.0;
+
+/// Whether `line` splits a text into sections: `---`, with or without trailing spaces.
+pub fn is_divider(line: &str) -> bool {
+    line.trim_end_matches(' ') == "---"
+}
+
+/// The lines of each section of `text`: at least one section, and each may have no lines.
+pub fn split_sections(text: &str) -> Vec<Vec<&str>> {
+    let mut sections = vec![Vec::new()];
+    for line in text.split('\n') {
+        if is_divider(line) {
+            sections.push(Vec::new());
+        } else if let Some(last) = sections.last_mut() {
+            last.push(line);
+        }
+    }
+    sections
+}
+
+/// One section of a [`SectionLayout`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextSection<'a> {
+    /// Never empty: an empty section is one blank line.
+    pub lines: Vec<&'a str>,
+    /// World y of the first line's top.
+    pub top: f32,
+    pub align: LabelAlign,
+    /// Added to the anchor of a left-aligned section: past a table's key column.
+    pub indent: f32,
+    /// A table's key for each of `lines` (empty where a row has none); empty elsewhere.
+    pub keys: Vec<&'a str>,
+}
+
+/// Where a shape with sections draws its text and dividers. Everything is upright, and what
+/// falls outside `bx` is cut off.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectionLayout<'a> {
+    /// The element's box.
+    pub bx: Rect,
+    /// Gap between the box's sides and the text.
+    pub pad_x: f32,
+    pub line_height: f32,
+    /// Those that start inside the box.
+    pub sections: Vec<TextSection<'a>>,
+    /// World y of each divider inside the box: they span its full width.
+    pub dividers: Vec<f32>,
+    /// World x of a table's line between keys and names, which runs from the first divider
+    /// to the bottom of the box.
+    pub column: Option<f32>,
+    /// The right and bottom edges of a fragment's operator tab, from the box's left edge to
+    /// its top.
+    pub tab: Option<[Point; 4]>,
+}
+
+impl SectionLayout<'_> {
+    /// World x a line aligned `align` is anchored at: its left end, middle or right end.
+    pub fn anchor_x(&self, align: LabelAlign) -> f32 {
+        match align {
+            LabelAlign::Start => self.bx.x + self.pad_x,
+            LabelAlign::Middle => self.bx.x + self.bx.w / 2.0,
+            LabelAlign::End => self.bx.x + self.bx.w - self.pad_x,
+        }
+    }
+
+    /// Every straight line it draws besides the outline: the dividers, a table's column and
+    /// a fragment's tab, each a polyline.
+    pub fn rules(&self) -> Vec<Vec<Point>> {
+        let (x0, x1) = (self.bx.x, self.bx.x + self.bx.w);
+        let mut rules: Vec<Vec<Point>> =
+            self.dividers.iter().map(|&y| vec![Point { x: x0, y }, Point { x: x1, y }]).collect();
+        if let (Some(x), Some(&y)) = (self.column.filter(|x| *x < x1), self.dividers.first()) {
+            rules.push(vec![Point { x, y }, Point { x, y: self.bx.y + self.bx.h }]);
+        }
+        rules
+    }
+
+    /// The fragment's tab, cut to the box: stroked solid, unlike its dividers.
+    pub fn tab_rule(&self) -> Option<Vec<Point>> {
+        let (x1, y1) = (self.bx.x + self.bx.w, self.bx.y + self.bx.h);
+        self.tab.map(|t| t.iter().map(|p| Point { x: p.x.min(x1), y: p.y.min(y1) }).collect())
+    }
+}
+
+/// A table's key column is this many font sizes wide.
+pub const KEY_COLUMN: f32 = 3.2;
+/// A composite state's title band is at least this tall.
+pub const TITLE_BAND: f32 = 28.0;
+/// A fragment's tab is at least this wide, and its slanted corner this big.
+const TAB_WIDTH: f32 = 44.0;
+const TAB_SLANT: f32 = 10.0;
+
+/// A table row's key and name: `PK`, `FK` or `PK,FK` and a space puts that in the key column.
+pub fn table_row(line: &str) -> (&str, &str) {
+    ["PK,FK", "PK", "FK"]
+        .iter()
+        .find_map(|key| line.strip_prefix(key)?.strip_prefix(' ').map(|name| (&line[..key.len()], name)))
+        .unwrap_or(("", line))
+}
+
+/// Whether blank lines at the end of `el`'s text are part of it (rows of a table, space in a
+/// fragment), so that saving must not trim them.
+pub fn keeps_blank_lines(el: &Element) -> bool {
+    shapes::of(el).is_some_and(|d| matches!(d.section_look, SectionLook::Table | SectionLook::Fragment))
+}
+
+fn section_pad_x(el: &Element) -> f32 {
+    LABEL_PADDING + el.stroke_width.max(0.0) / 2.0
+}
+
+/// The sections of a library shape that has them; `None` for any other element. Positions
+/// come from line counts alone. A text without `---` is a title, centred in the box.
+pub fn section_layout(el: &Element) -> Option<SectionLayout<'_>> {
+    let def = shapes::of(el)?;
+    let style = def.sections?;
+    let t = &el.transform;
+    let bx = Rect { x: t.x.min(t.x + t.w), y: t.y.min(t.y + t.h), w: t.w.abs(), h: t.h.abs() };
+    let lh = el.font_size.max(0.1) * SECTION_LINE_HEIGHT;
+    if ![bx.x, bx.y, bx.w, bx.h, lh].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let split = split_sections(&el.text);
+    let title_only = split.len() == 1;
+    let bottom = bx.y + bx.h;
+    let fs = el.font_size.max(0.1);
+    let look = def.section_look;
+    let mut layout = SectionLayout {
+        bx,
+        pad_x: section_pad_x(el),
+        line_height: lh,
+        sections: Vec::new(),
+        dividers: Vec::new(),
+        column: (look == SectionLook::Table && !title_only).then_some(bx.x + KEY_COLUMN * fs),
+        tab: None,
+    };
+    let mut y = bx.y;
+    for (i, mut lines) in split.into_iter().enumerate() {
+        if i > 0 {
+            if y >= bottom {
+                break;
+            }
+            layout.dividers.push(y);
+        }
+        if lines.is_empty() {
+            lines.push("");
+        }
+        let block = lines.len() as f32 * lh;
+        let banded = look == SectionLook::Banded && i == 0;
+        let height = if banded { (block + 2.0 * SECTION_PAD).max(TITLE_BAND) } else { block + 2.0 * SECTION_PAD };
+        let top = match look {
+            _ if banded => y + (height - block) / 2.0,
+            SectionLook::Fragment => y + SECTION_PAD,
+            _ if title_only => bx.y + ((bx.h - block) / 2.0).max(0.0),
+            _ => y + SECTION_PAD,
+        };
+        if look == SectionLook::Fragment && i == 0 {
+            let right = bx.x + fragment_tab_width(el, lines[0]);
+            let foot = bx.y + SECTION_PAD + lh;
+            layout.tab = Some([
+                Point { x: right, y: bx.y },
+                Point { x: right, y: foot - TAB_SLANT },
+                Point { x: right - TAB_SLANT, y: foot },
+                Point { x: bx.x, y: foot },
+            ]);
+        }
+        y += height;
+        // A composite state has its band's divider whatever follows.
+        if banded && title_only && y < bottom {
+            layout.dividers.push(y);
+        }
+        if top < bottom {
+            let align = if i == 0 { style.first } else { style.rest };
+            let mut section = TextSection { lines, top, align, indent: 0.0, keys: Vec::new() };
+            if i > 0 && layout.column.is_some() {
+                section.indent = KEY_COLUMN * fs;
+                (section.keys, section.lines) = section.lines.iter().map(|l| table_row(l)).unzip();
+            }
+            layout.sections.push(section);
+        }
+    }
+    Some(layout)
+}
+
+/// The box that shows all of `el`'s sections whole, when its longest line is `widest` wide in
+/// the board's font: `(width, height)`.
+pub fn sections_size(el: &Element, widest: f32) -> Point {
+    let lh = el.font_size.max(0.1) * SECTION_LINE_HEIGHT;
+    let banded = shapes::of(el).is_some_and(|d| d.section_look == SectionLook::Banded);
+    let height = split_sections(&el.text)
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let h = s.len().max(1) as f32 * lh + 2.0 * SECTION_PAD;
+            if banded && i == 0 { h.max(TITLE_BAND) } else { h }
+        })
+        .sum();
+    // The slack is for rounding when the line is drawn.
+    Point { x: widest.max(0.0) + 2.0 * section_pad_x(el) + 1.0, y: height }
+}
+
+/// The width of a fragment's tab around its operator, by estimate.
+fn fragment_tab_width(el: &Element, operator: &str) -> f32 {
+    let op = text_width(operator) * el.font_size.max(0.1);
+    (op + 2.0 * section_pad_x(el) + TAB_SLANT).max(TAB_WIDTH)
+}
+
+/// The strings `el`'s sections draw and how far from the left padding each starts, for
+/// measuring how wide the box must be. `column` entries are a table's names.
+pub fn section_lines(el: &Element) -> Vec<(&str, f32)> {
+    let Some(def) = shapes::of(el) else { return Vec::new() };
+    let split = split_sections(&el.text);
+    let table = def.section_look == SectionLook::Table && split.len() > 1;
+    let column = KEY_COLUMN * el.font_size.max(0.1);
+    split
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, lines)| {
+            lines.into_iter().enumerate().map(move |(j, line)| match def.section_look {
+                _ if table && i > 0 => (table_row(line).1, column),
+                // The tab's slant follows the operator.
+                SectionLook::Fragment if i == 0 && j == 0 => (line, TAB_SLANT),
+                _ => (line, 0.0),
+            })
+        })
+        .collect()
+}
+
+/// [`label_box`] of a shape with sections: the box less its padding, where the text is edited.
+fn sections_box(el: &Element) -> (Point, Point) {
+    let t = &el.transform;
+    let pad = section_pad_x(el);
+    let size = Point { x: (t.w.abs() - 2.0 * pad).max(1.0), y: (t.h.abs() - 2.0 * SECTION_PAD).max(1.0) };
+    let origin = Point { x: t.x.min(t.x + t.w) + pad, y: t.y.min(t.y + t.h) + SECTION_PAD };
+    (origin, size)
+}
+
+/// [`label_box`] of a shape with cells, where its text is edited: upright, centred on the
+/// cells and as wide as the shape.
+fn cells_box(def: &ShapeDef, cells: shapes::Cells, el: &Element) -> Option<(Point, Point)> {
+    let t = Rect::from(&el.transform);
+    let a = Rect { y: cells.area.y, h: cells.area.h, x: 0.0, w: def.width };
+    let k = t.h.abs() / def.height;
+    let area = Rect { x: t.x.min(t.x + t.w), y: t.y.min(t.y + t.h) + a.y * k, w: t.w.abs(), h: a.h * k };
+    [area.x, area.y, area.w, area.h]
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| upright(el, area, Point { x: area.w.max(1.0), y: area.h.max(1.0) }))
 }
 
 /// Width at which an arrow's label wraps (world units, whatever the font size).
@@ -602,7 +864,7 @@ fn advance(c: char) -> f32 {
     em * 1.03
 }
 
-fn text_width(line: &str) -> f32 {
+pub(crate) fn text_width(line: &str) -> f32 {
     line.chars().map(advance).sum()
 }
 
@@ -867,12 +1129,55 @@ fn shape_label_box(def: &ShapeDef, el: &Element) -> Option<(Point, Point)> {
         }
         Label::Centred(_) | Label::TopLeft(_) => {
             let area = def.label_area(Rect::from(t))?;
-            let inset = 2.0 * LABEL_PADDING + sw;
-            let size = Point { x: (area.w - inset).max(1.0), y: (area.h - inset).max(1.0) };
-            let mid = rotate(Point { x: area.x + area.w / 2.0, y: area.y + area.h / 2.0 }, c, t.rotation);
-            Some((Point { x: mid.x - size.x / 2.0, y: mid.y - size.y / 2.0 }, size))
+            // A tight area takes no padding at all.
+            let inset = if def.band == Band::Tight { 0.0 } else { 2.0 * LABEL_PADDING + sw };
+            // A turned title is edited in an upright box as long as its band.
+            if def.label_turned {
+                return Some(upright(el, area, Point { x: (area.h - inset).max(1.0), y: area.w.max(1.0) }));
+            }
+            // A band has no padding above or below its one line.
+            let inset_y = if def.band == Band::None { inset } else { 0.0 };
+            let size = Point { x: (area.w - inset).max(1.0), y: (area.h - inset_y).max(1.0) };
+            Some(upright(el, area, size))
         }
     }
+}
+
+/// An upright box of `size` centred where the centre of `area` turns to.
+pub(crate) fn upright(el: &Element, area: Rect, size: Point) -> (Point, Point) {
+    let mid = Point { x: area.x + area.w / 2.0, y: area.y + area.h / 2.0 };
+    let mid = rotate(mid, el.center(), el.transform.rotation);
+    (Point { x: mid.x - size.x / 2.0, y: mid.y - size.y / 2.0 }, size)
+}
+
+/// The whole label area of a library shape that can be clicked even when empty, because it is
+/// outside the outline: upright like the text in it, `(top_left, size)`.
+pub fn outside_label_area(el: &Element) -> Option<(Point, Point)> {
+    let def = shapes::of(el).filter(|d| d.label_outside_outline)?;
+    let area = def.label_area(Rect::from(&el.transform))?;
+    Some(upright(el, area, Point { x: area.w, y: area.h }))
+}
+
+/// Whether world point `p` is on the title band of `el`, turned with it: false for a shape
+/// without one.
+pub fn on_title_band(el: &Element, p: Point) -> bool {
+    let t = &el.transform;
+    let Some(def) = shapes::of(el) else { return false };
+    let Some(a) = def.title_band(Rect { x: 0.0, y: 0.0, w: t.w, h: t.h }) else { return false };
+    let l = el.world_to_local(p);
+    // The local point is from (x, y); the area from the normalised box's corner.
+    let l = Point { x: l.x - t.w.min(0.0), y: l.y - t.h.min(0.0) };
+    (a.x..=a.x + a.w).contains(&l.x) && (a.y..=a.y + a.h).contains(&l.y)
+}
+
+/// A fixed band's text as it is drawn: one line, typed line breaks as spaces.
+pub fn one_line(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\n', '\r'], " ")
+}
+
+/// The estimated width of a line of text, in font sizes.
+pub fn estimated_width(line: &str) -> f32 {
+    text_width(line)
 }
 
 /// Estimated height of a label below a shape, wrapped at [`shapes::LABEL_BELOW_WIDTH`]
@@ -888,15 +1193,19 @@ fn below_height(el: &Element) -> f32 {
 }
 
 /// Shape height whose [`label_box`] is `label_h` tall (the inverse of its height rule). A
-/// library shape whose label doesn't size it (below, none, or its own rule) keeps its height.
+/// library shape whose label doesn't size it (below, none, a band, an area that keeps its
+/// height, or its own rule) keeps its height.
 pub fn height_for_label(el: &Element, label_h: f32) -> f32 {
     if let Some(def) = shapes::of(el) {
-        return match def.label {
-            Label::Centred(a) | Label::TopLeft(a) if !def.own_label_sizing => {
-                (label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0)) * def.height / a.h
-            }
-            _ => el.transform.h.abs(),
-        };
+        if def.sections.is_some() {
+            return label_h + 2.0 * SECTION_PAD;
+        }
+        if def.cells.is_some() {
+            return el.transform.h.abs();
+        }
+        let area_h = label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0);
+        let sized = if def.own_label_sizing || def.band != Band::None { None } else { def.height_for_area(area_h) };
+        return sized.unwrap_or(el.transform.h.abs());
     }
     (label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0)) / label_fractions(el.kind).1
 }
@@ -1538,5 +1847,103 @@ mod tests {
         line.kind = ElementKind::Line;
         assert!(label_box(&line).is_none() && arrow_label(&line).is_none());
         assert!(!ElementKind::Arrow.has_label());
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+    use crate::{ElementId, Transform};
+
+    fn class(text: &str, w: f32, h: f32) -> Element {
+        let mut e = Element::new(ElementId::new(), ElementKind::Shape);
+        e.shape = "uml.class".into();
+        e.transform = Transform { x: 10.0, y: 20.0, w, h, rotation: 0.0 };
+        e.text = text.into();
+        e.font_size = 20.0;
+        e.stroke_width = 2.0;
+        e
+    }
+
+    /// `(lines, top)` of each section, and the dividers.
+    fn laid(e: &Element) -> (Vec<(Vec<String>, f32)>, Vec<f32>) {
+        let l = section_layout(e).unwrap();
+        let s = l.sections.iter().map(|s| (s.lines.iter().map(|l| l.to_string()).collect(), s.top)).collect();
+        (s, l.dividers)
+    }
+
+    fn lines(e: &Element) -> Vec<Vec<String>> {
+        laid(e).0.into_iter().map(|s| s.0).collect()
+    }
+
+    #[test]
+    fn only_three_dashes_and_trailing_spaces_split() {
+        for yes in ["---", "---  "] {
+            assert!(is_divider(yes), "{yes:?}");
+        }
+        for no in ["----", " ---", "--- x", "--", "", "---x", "---\t"] {
+            assert!(!is_divider(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn one_two_three_and_more_sections() {
+        // A title only: centred, no divider.
+        let (s, d) = laid(&class("Order", 160.0, 112.0));
+        assert_eq!((s.len(), s[0].1, d), (1, 20.0 + (112.0 - 25.0) / 2.0, vec![]));
+        let (s, d) = laid(&class("Order\n---\nid", 160.0, 112.0));
+        assert_eq!((s.len(), s[0].1, s[1].1, d), (2, 26.0, 63.0, vec![57.0]));
+        let (s, d) = laid(&class("Order\n--- \nid\n---\nplace()", 160.0, 112.0));
+        assert_eq!((s.len(), s[2].1, d), (3, 100.0, vec![57.0, 94.0]));
+        let (s, d) = laid(&class("a\n---\nb\n---\nc\n---\nd\n---\ne", 160.0, 200.0));
+        assert_eq!((s.len(), d.len()), (5, 4));
+    }
+
+    #[test]
+    fn empty_leading_and_trailing_sections_are_a_blank_line() {
+        let blank = vec![String::new()];
+        let a = vec!["a".to_string()];
+        assert_eq!(lines(&class("---\na", 100.0, 200.0)), [blank.clone(), a.clone()]);
+        assert_eq!(lines(&class("a\n---", 100.0, 200.0)), [a.clone(), blank.clone()]);
+        assert_eq!(lines(&class("a\n---\n---\na", 100.0, 200.0)), [a.clone(), blank.clone(), a.clone()]);
+        // Each is as tall as one line.
+        assert_eq!(laid(&class("---\n---", 100.0, 200.0)).1, [57.0, 94.0]);
+        assert_eq!(lines(&class("----\n ---\n--- x", 100.0, 200.0)).len(), 1);
+    }
+
+    #[test]
+    fn a_box_too_small_keeps_only_what_starts_inside_it() {
+        let (s, d) = laid(&class("Order\n---\nid\ntotal\n---\nplace()", 160.0, 60.0));
+        assert_eq!((s.len(), d), (2, vec![57.0]));
+        // Its lines are all kept: they are cut off where they're drawn.
+        assert_eq!(s[1].0.len(), 2);
+    }
+
+    #[test]
+    fn order_has_a_centred_title_two_left_sections_and_two_dividers() {
+        let e = class("Order\n---\n+ id\n+ total\n---\n+ place()\n+ cancel()", 160.0, 180.0);
+        let l = section_layout(&e).unwrap();
+        let aligns: Vec<_> = l.sections.iter().map(|s| s.align).collect();
+        assert_eq!(aligns, [LabelAlign::Middle, LabelAlign::Start, LabelAlign::Start]);
+        assert_eq!(l.dividers.len(), 2);
+        assert_eq!((l.anchor_x(aligns[0]), l.anchor_x(aligns[1])), (90.0, 10.0 + 9.0));
+        assert_eq!(label_box(&e).unwrap().0, Point { x: 19.0, y: 26.0 });
+    }
+
+    #[test]
+    fn the_fitted_size_grows_with_lines_length_and_font() {
+        let mut e = class("A\n---\nb", 160.0, 112.0);
+        assert_eq!(sections_size(&e, 100.0), Point { x: 119.0, y: 74.0 });
+        e.text.push_str("\nc");
+        assert_eq!(sections_size(&e, 100.0).y, 99.0);
+        e.font_size = 40.0;
+        assert_eq!(sections_size(&e, 100.0).y, 174.0);
+    }
+
+    #[test]
+    fn other_shapes_have_no_sections() {
+        let mut e = class("a\n---\nb", 160.0, 112.0);
+        e.shape = "flow.process".into();
+        assert!(section_layout(&e).is_none());
     }
 }

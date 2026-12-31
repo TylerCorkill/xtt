@@ -16,7 +16,7 @@ impl H {
         self.tools.selection[0]
     }
     /// A shape with its top left at (100, 100).
-    fn added(&mut self, id: &str) -> ElementId {
+    pub(super) fn added(&mut self, id: &str) -> ElementId {
         let d = def(id);
         self.place(
             d,
@@ -72,7 +72,11 @@ fn hovering_and_erasing_an_empty_corner_leave_the_shape_alone() {
 #[test]
 fn a_tall_label_grows_every_entry_about_its_centre() {
     for d in shapes::all().chain(testing::SHAPES) {
-        if d.own_label_sizing || matches!(d.label, shapes::Label::Below | shapes::Label::None) {
+        // Shapes with sections grow by their own rule (tests/sections.rs).
+        let fixed = d.own_label_sizing || d.band != shapes::Band::None || d.sections.is_some();
+        // Shapes with cells keep their size (tests/theory.rs).
+        let fixed = fixed || d.cells.is_some();
+        if fixed || matches!(d.label, shapes::Label::Below | shapes::Label::None) {
             continue;
         }
         let mut h = H::new();
@@ -131,7 +135,8 @@ fn every_entry_is_placed_at_its_size_in_the_current_style_as_one_undo_step() {
         assert!(h.tools.editing.is_none());
         assert_eq!((e.transform.w, e.transform.h), (d.width, d.height));
         assert_eq!(h.centre_of(id), pt(300.0, 200.0), "{}", d.id);
-        assert_eq!(e.fill_color, Style::default().fill_color);
+        let fill = if d.no_fill { Color::TRANSPARENT } else { Style::default().fill_color };
+        assert_eq!(e.fill_color, fill, "{}", d.id);
         assert_eq!((e.stroke_color, e.stroke_width), (Style::default().stroke_color, 2.0));
         h.cmd(Command::Undo);
         assert!(h.store.doc.get_live(id).is_none() && h.live().is_empty(), "{}", d.id);

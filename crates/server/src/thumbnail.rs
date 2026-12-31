@@ -28,8 +28,10 @@
 //! thumbnail scale are skipped.
 
 use std::fmt::Write;
-use xtt_doc::geom::{Head, LabelAlign, arrow_heads, arrow_label, arrow_line, drawn_points};
-use xtt_doc::shapes::{self, Label, Path, Rect, ShapeDef};
+use xtt_doc::geom::{
+    Head, LabelAlign, arrow_heads, arrow_label, arrow_line, drawn_points, estimated_width, one_line, section_layout,
+};
+use xtt_doc::shapes::{self, Band, Label, Lettering, Path, Rect, SectionLook, ShapeDef};
 use xtt_doc::{Color, Element, ElementKind, Point, Routing, StrokeStyle};
 
 /// The SVG's coordinate box (16:10).
@@ -63,8 +65,8 @@ const STICKY_RADIUS: f32 = 6.0;
 
 const HEAD: &str = concat!(
     r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400">"#,
-    "<style>.i{stroke:#1e1e1e}.t{fill:#1e1e1e}",
-    "@media (prefers-color-scheme:dark){.i{stroke:#e9ecef}.t{fill:#e9ecef}}</style>",
+    "<style>.i{stroke:#1e1e1e}.t{fill:#1e1e1e}.m{stroke:#61666f}",
+    "@media (prefers-color-scheme:dark){.i{stroke:#e9ecef}.t{fill:#e9ecef}.m{stroke:#afb4bd}}</style>",
 );
 const FOOT: &str = "</svg>";
 
@@ -183,14 +185,31 @@ fn stroke_width(e: &Element, fit: &Fit) -> f32 {
 
 /// Stroke color, width and dash; `stroke="none"` for a transparent stroke.
 fn stroke_attr(out: &mut String, e: &Element, fit: &Fit) {
-    paint_attr(out, e, fit);
+    stroke_attr_wide(out, e, stroke_width(e, fit));
+}
+
+/// [`stroke_attr`] at `width`.
+fn stroke_attr_wide(out: &mut String, e: &Element, width: f32) {
+    paint_attr_wide(out, e, width);
     if e.stroke_color.0[3] > 0 {
-        dash_attr(out, e.stroke_style, stroke_width(e, fit));
+        dash_attr(out, e.stroke_style, width);
+    }
+}
+
+/// [`stroke_attr`] at `width` in another line style.
+fn rule_attr(out: &mut String, e: &Element, style: StrokeStyle, width: f32) {
+    paint_attr_wide(out, e, width);
+    if e.stroke_color.0[3] > 0 {
+        dash_attr(out, style, width);
     }
 }
 
 /// [`stroke_attr`] without the dash.
 fn paint_attr(out: &mut String, e: &Element, fit: &Fit) {
+    paint_attr_wide(out, e, stroke_width(e, fit));
+}
+
+fn paint_attr_wide(out: &mut String, e: &Element, width: f32) {
     let c = e.stroke_color;
     if c.0[3] == 0 {
         out.push_str(r#" stroke="none""#);
@@ -204,7 +223,7 @@ fn paint_attr(out: &mut String, e: &Element, fit: &Fit) {
             write!(out, r#" stroke-opacity="{}""#, n(c.0[3] as f32 / 255.0)).unwrap();
         }
     }
-    write!(out, r#" stroke-width="{}""#, n(stroke_width(e, fit))).unwrap();
+    write!(out, r#" stroke-width="{}""#, n(width)).unwrap();
 }
 
 fn dash_attr(out: &mut String, style: StrokeStyle, w: f32) {
@@ -245,14 +264,14 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
     }
     let (x, y, w, h) = rect(e);
     let library = shapes::of(e).and_then(|def| {
-        let geometry = def.geometry(Rect::from(&e.transform), fit.world(0.5))?;
+        let geometry = def.geometry_with(Rect::from(&e.transform), fit.world(0.5), &e.text)?;
         Some((def, geometry))
     });
     match e.kind {
         ElementKind::Shape if let Some((_, g)) = &library => {
             write!(out, "<g{}>", group_attrs(e)).unwrap();
             // An outline that is filled but not fully stroked is two paths.
-            if !g.outline.is_empty() {
+            if !g.outline.is_empty() && !library.as_ref().is_some_and(|l| l.0.unseen_outline) {
                 path_start(out, &g.outline);
                 fill_attr(out, e.fill_color);
                 if g.edges.is_none() {
@@ -260,19 +279,37 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
                 }
                 out.push_str("/>");
             }
-            for paths in [g.edges.as_deref().unwrap_or_default(), &g.lines] {
+            if !g.boxes.is_empty() {
+                path_start(out, &g.boxes);
+                fill_attr(out, e.fill_color);
+                stroke_attr(out, e, fit);
+                out.push_str("/>");
+            }
+            let dashed = shapes::of(e).is_some_and(|d| d.dashed_lines);
+            for (paths, dashed) in [(g.edges.as_deref().unwrap_or_default(), false), (&g.lines, dashed)] {
                 if !paths.is_empty() {
                     path_start(out, paths);
                     out.push_str(r#" fill="none""#);
-                    stroke_attr(out, e, fit);
+                    let style = if dashed { StrokeStyle::Dashed } else { e.stroke_style };
+                    rule_attr(out, e, style, stroke_width(e, fit));
                     out.push_str("/>");
                 }
+            }
+            if !g.heavy.is_empty() {
+                path_start(out, &g.heavy);
+                out.push_str(r#" fill="none""#);
+                // Twice the width it is drawn at here, the minimum included.
+                stroke_attr_wide(out, e, 2.0 * stroke_width(e, fit));
+                out.push_str("/>");
             }
             if !g.details.is_empty() && e.stroke_color.0[3] > 0 {
                 path_start(out, &g.details);
                 ink_fill_attr(out, e.stroke_color);
                 out.push_str("/>");
             }
+            letters(out, e, &g.letters);
+            section_dividers(out, e, fit);
+            lines::dividers(out, e, fit);
             out.push_str("</g>");
         }
         ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Shape => {
@@ -364,6 +401,22 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             out.push_str("</g>");
         }
     }
+    if shapes::has_sections(e) {
+        section_text(out, e, fit);
+        return true;
+    }
+    if library.as_ref().is_some_and(|l| l.0.cells.is_some()) {
+        cell_text(out, e, fit);
+        return true;
+    }
+    if shapes::of(e).is_some_and(|d| d.line_areas.is_some()) {
+        lines::texts(out, e, fit);
+        return true;
+    }
+    if shapes::of(e).is_some_and(|d| d.label_turned) {
+        turned::title(out, e, fit);
+        return true;
+    }
     // A shape's label: upright (not rotated with the shape), in its label box, or below it.
     let area = match library.as_ref().map(|l| l.0) {
         None if e.kind == ElementKind::Arrow => {
@@ -372,7 +425,12 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
         Some(ShapeDef { label: Label::Below, .. }) => label_below(e).map(|(r, _)| ((r.x, r.y, r.w, r.h), Ink::Below)),
         def => {
             // A top-left label reads like a Text element's.
-            let ink = if matches!(def, Some(ShapeDef { label: Label::TopLeft(_), .. })) { Ink::Text } else { Ink::Label };
+            let ink = match def {
+                Some(ShapeDef { label: Label::TopLeft(_), .. }) => Ink::Text,
+                Some(ShapeDef { label_left: true, .. }) => Ink::Left,
+                Some(ShapeDef { label_top: true, .. }) => Ink::Top,
+                _ => Ink::Label,
+            };
             xtt_doc::geom::label_box(e).map(|(o, sz)| ((o.x, o.y, sz.x, sz.y), ink))
         }
     };
@@ -392,6 +450,128 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
         }
     }
     true
+}
+
+/// A shape's fixed letters: solid lines in the stroke colour, or the theme's muted colour.
+fn letters(out: &mut String, e: &Element, letters: &[Lettering]) {
+    for l in letters {
+        path_start(out, &l.paths);
+        out.push_str(r#" fill="none""#);
+        if l.muted {
+            write!(out, r#" class="m" stroke-width="{}""#, n(l.width)).unwrap();
+        } else {
+            paint_attr_wide(out, e, l.width);
+        }
+        out.push_str("/>");
+    }
+}
+
+/// The values of a shape with cells, where the board puts them, each cut off at its cell (a
+/// nested `<svg>` clips without needing an id). Every cell is drawn, whatever [`MAX_LINES`].
+fn cell_text(out: &mut String, e: &Element, fit: &Fit) {
+    let values = shapes::cell_values(e);
+    let mut drawn = values.iter().filter(|v| v.font_size * fit.s >= 0.5).peekable();
+    if drawn.peek().is_none() {
+        return;
+    }
+    out.push_str("<g");
+    if e.opacity < 1.0 {
+        write!(out, r#" opacity="{}""#, n(e.opacity.max(0.0))).unwrap();
+    }
+    out.push('>');
+    for v in drawn {
+        let c = v.clip;
+        let (x, y, w, h) = (n(c.x), n(c.y), n(c.w), n(c.h));
+        write!(out, r#"<svg x="{x}" y="{y}" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}" overflow="hidden">"#).unwrap();
+        // The baseline puts the middle of a line 1.25 high on the cell's.
+        let (tx, ty) = (n(c.x + c.w / 2.0), n(c.y + c.h / 2.0 + v.font_size * 0.325));
+        write!(out, r#"<text x="{tx}" y="{ty}" font-size="{}" text-anchor="middle" xml:space="preserve""#, n(v.font_size))
+            .unwrap();
+        ink_fill_attr(out, e.stroke_color);
+        out.push('>');
+        escape(out, &clean(&v.text));
+        out.push_str("</text></svg>");
+    }
+    out.push_str("</g>");
+}
+
+/// The dividers of a shape with sections, stroked like its outline.
+fn section_dividers(out: &mut String, e: &Element, fit: &Fit) {
+    let Some(layout) = section_layout(e) else { return };
+    let fragment = shapes::of(e).is_some_and(|d| d.section_look == SectionLook::Fragment);
+    let dividers = if fragment { StrokeStyle::Dashed } else { e.stroke_style };
+    let tab: Vec<_> = layout.tab_rule().into_iter().collect();
+    for (rules, style) in [(layout.rules(), dividers), (tab, e.stroke_style)] {
+        if rules.is_empty() {
+            continue;
+        }
+        out.push_str("<path d=\"");
+        for points in &rules {
+            points_d(out, points);
+        }
+        out.push_str(r#"" fill="none""#);
+        rule_attr(out, e, style, stroke_width(e, fit));
+        out.push_str("/>");
+    }
+}
+
+/// The text of a shape with sections: each line where the board puts it, unwrapped, and cut
+/// off at the shape's box (a nested `<svg>` clips without needing an id).
+fn section_text(out: &mut String, e: &Element, fit: &Fit) {
+    let fs = e.font_size;
+    if e.text.is_empty() || !(fs.is_finite() && fs > 0.0) || fs * fit.s < 0.5 {
+        return;
+    }
+    let Some(layout) = section_layout(e) else { return };
+    let underline = shapes::of(e).is_some_and(|d| d.underline);
+    let bx = layout.bx;
+    let (x, y, w, h) = (n(bx.x), n(bx.y), n(bx.w), n(bx.h));
+    write!(out, r#"<svg x="{x}" y="{y}" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}""#).unwrap();
+    if e.opacity < 1.0 {
+        write!(out, r#" opacity="{}""#, n(e.opacity.max(0.0))).unwrap();
+    }
+    out.push('>');
+    let mut left = MAX_LINES * 4;
+    for (i, section) in layout.sections.iter().enumerate() {
+        let anchor = match section.align {
+            LabelAlign::Start => "",
+            LabelAlign::Middle => r#" text-anchor="middle""#,
+            LabelAlign::End => r#" text-anchor="end""#,
+        };
+        // A table's keys, centred in their column.
+        if let Some(column) = layout.column.filter(|_| section.keys.iter().any(|k| !k.is_empty())) {
+            write!(out, r#"<text font-size="{}" text-anchor="middle""#, n(fs)).unwrap();
+            ink_fill_attr(out, e.stroke_color);
+            out.push('>');
+            for (j, key) in section.keys.iter().enumerate().take(left) {
+                let top = section.top + layout.line_height * j as f32;
+                if !key.is_empty() && top < bx.y + bx.h {
+                    write!(out, r#"<tspan x="{}" y="{}">{key}</tspan>"#, n((bx.x + column) / 2.0), n(top + fs * 0.95)).unwrap();
+                }
+            }
+            out.push_str("</text>");
+        }
+        write!(out, r#"<text font-size="{}" xml:space="preserve"{anchor}"#, n(fs)).unwrap();
+        ink_fill_attr(out, e.stroke_color);
+        out.push('>');
+        let tx = n(layout.anchor_x(section.align) + section.indent);
+        for (j, line) in section.lines.iter().take(left).enumerate() {
+            let top = section.top + layout.line_height * j as f32;
+            if top >= bx.y + bx.h {
+                break;
+            }
+            write!(out, r#"<tspan x="{tx}" y="{}""#, n(top + fs * 0.95)).unwrap();
+            if underline && i == 0 && j + 1 == section.lines.len() {
+                out.push_str(r#" text-decoration="underline""#);
+            }
+            out.push('>');
+            escape(out, &clean(line));
+            out.push_str("</tspan>");
+        }
+        left = left.saturating_sub(section.lines.len());
+        out.push_str("</text>");
+    }
+    out.push_str("</svg>");
 }
 
 /// An arrow's line along `path` (its drawn path), stopped and gapped for its heads, then the
@@ -451,6 +631,10 @@ enum Ink {
     Sticky,
     /// Shape label: centred (overflowing evenly), in the shape's stroke colour.
     Label,
+    /// Shape label centred across its area, from the top.
+    Top,
+    /// Left-aligned shape label, centred from top to bottom.
+    Left,
     /// Label below a library shape: centred, wrapped, growing down.
     Below,
     /// Arrow label: the shared wrapped lines, aligned towards the arrow, in its stroke colour.
@@ -542,11 +726,16 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
     if !(fs.is_finite() && fs > 0.0) || fs * fit.s < 0.5 {
         return false;
     }
+    // A band's label is one line; a fixed one is cut at the band's end.
+    let style = shapes::of(e).map_or(Band::None, |d| d.band);
+    let (band, cut) = (style != Band::None, !matches!(style, Band::None | Band::Tight));
     let lines: Vec<String> = match ink {
         Ink::Below => label_below(e).map(|l| l.1).unwrap_or_default(),
         Ink::Arrow(_) => arrow_label(e).map(|l| l.lines.iter().take(MAX_LINES).map(|s| clean(s)).collect()).unwrap_or_default(),
         // A library shape's label wraps between words to its area, as on the board.
-        Ink::Label | Ink::Text if shapes::of(e).is_some() => {
+        _ if band => vec![clean(&one_line(&e.text))],
+        _ if shapes::of(e).is_some_and(|d| d.lifeline) => e.text.split('\n').take(MAX_LINES).map(clean).collect(),
+        Ink::Label | Ink::Left | Ink::Text | Ink::Top if shapes::of(e).is_some() => {
             let source: String = e.text.chars().take(MAX_LINES * MAX_LINE_CHARS).collect();
             xtt_doc::geom::wrap_words(&source, area.2 / fs).iter().take(MAX_LINES).map(|l| clean(l)).collect()
         }
@@ -561,8 +750,11 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
     let (tx, anchor, top) = match ink {
         Ink::Text => (x, "", y),
         Ink::Sticky => (x + w / 2.0, r#" text-anchor="middle""#, y + ((h - block) / 2.0).max(0.0)),
+        // A line too long for its band starts at the band's beginning.
+        Ink::Label if cut && estimated_width(&lines[0]) * fs > w => (x, "", y + (h - block) / 2.0),
         Ink::Label => (x + w / 2.0, r#" text-anchor="middle""#, y + (h - block) / 2.0),
-        Ink::Below => (x + w / 2.0, r#" text-anchor="middle""#, y),
+        Ink::Left => (x, "", y + (h - block) / 2.0),
+        Ink::Below | Ink::Top => (x + w / 2.0, r#" text-anchor="middle""#, y),
         Ink::Arrow(align) => {
             let anchor = match align {
                 LabelAlign::Start => "",
@@ -572,7 +764,15 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
             (x + w * align.fraction(), anchor, y)
         }
     };
+    // A viewport of its own cuts a band's line at the sides; a font size above and below is room.
+    if cut {
+        let (cy, ch) = (n(y - fs), n(h + 2.0 * fs));
+        write!(out, r#"<svg x="{0}" y="{cy}" width="{1}" height="{ch}" viewBox="{0} {cy} {1} {ch}" overflow="hidden">"#, n(x), n(w)).unwrap();
+    }
     write!(out, r#"<text font-size="{}"{anchor}"#, n(fs)).unwrap();
+    if shapes::of(e).is_some_and(|d| d.underline) {
+        out.push_str(r#" text-decoration="underline""#);
+    }
     if ink == Ink::Sticky {
         out.push_str(r##" fill="#1e1e1e""##);
     } else {
@@ -587,6 +787,9 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
         out.push_str("</tspan>");
     }
     out.push_str("</text>");
+    if cut {
+        out.push_str("</svg>");
+    }
     true
 }
 
@@ -644,6 +847,14 @@ fn points_d(out: &mut String, pts: &[Point]) {
     }
 }
 
+mod lines;
+mod turned;
+#[cfg(test)]
+mod turned_tests;
+#[cfg(test)]
+mod process_tests;
+#[cfg(test)]
+mod option_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,10 +1043,13 @@ mod tests {
                 e.transform.rotation = turn;
                 e.fill_color = Color([255, 0, 0, 255]);
                 let fit = Fit::new(std::iter::once(&e)).unwrap();
-                let g = def.geometry(Rect::from(&e.transform), fit.world(0.5)).unwrap();
+                let g = def.geometry_with(Rect::from(&e.transform), fit.world(0.5), &e.text).unwrap();
                 let svg = render(std::slice::from_ref(&e)).unwrap();
-                let outline = format!(r##"<path d="{}" fill="#ff0000" class="i""##, d_of(&g.outline));
-                assert!(svg.contains(&outline), "{} {w} {h}: {svg}", def.id);
+                // With its own edges, such as Data store, the outline is filled without a stroke.
+                let stroke = if g.edges.is_none() { r#" class="i""# } else { "/>" };
+                let outline = format!(r##"<path d="{}" fill="#ff0000"{stroke}"##, d_of(&g.outline));
+                // A shape made only of lines, such as Ground, has nothing to fill.
+                assert_eq!(svg.contains(&outline), !g.outline.is_empty() && !def.unseen_outline, "{} {w} {h}: {svg}", def.id);
                 if !g.lines.is_empty() {
                     let lines = format!(r#"<path d="{}" fill="none" class="i""#, d_of(&g.lines));
                     assert!(svg.contains(&lines), "{}: {svg}", def.id);
@@ -888,6 +1102,45 @@ mod tests {
         // Filled whole and unstroked, then the two edges alone.
         assert!(svg.contains(r##"Z" fill="#ff0000"/><path d="M"##), "{svg}");
         assert_eq!(svg.matches(r#"class="i""#).count(), 1, "{svg}");
+    }
+
+    #[test]
+    fn a_shape_with_only_lines_has_no_fill_and_a_gate_takes_no_label() {
+        let mut e = library("hw.ground", 48.0, 48.0);
+        e.fill_color = Color([255, 0, 0, 255]);
+        let svg = render(&[e]).unwrap();
+        assert!(!svg.contains("#ff0000") && svg.contains(r#"fill="none""#), "{svg}");
+        let mut e = library("hw.and", 96.0, 64.0);
+        e.fill_color = Color([255, 0, 0, 255]);
+        e.text = "typed".into();
+        let svg = render(&[e]).unwrap();
+        // The body filled, the leads not, and no text.
+        assert_eq!(svg.matches("#ff0000").count(), 1, "{svg}");
+        assert!(svg.contains(r#"fill="none""#) && !svg.contains("typed"), "{svg}");
+    }
+
+    #[test]
+    fn a_thumbnail_draws_every_systems_and_networks_shape() {
+        let defs: Vec<_> = shapes::all().filter(|d| d.id.starts_with("sys.") || d.id.starts_with("net.")).collect();
+        assert_eq!(defs.len(), 38);
+        let els: Vec<Element> = defs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let mut e = library(d.id, d.width, d.height);
+                e.transform.x = (i % 8) as f32 * 400.0;
+                e.transform.y = (i / 8) as f32 * 300.0;
+                e.text = format!("n{i}");
+                e
+            })
+            .collect();
+        let svg = render(&els).unwrap();
+        let fit = Fit::new(els.iter()).unwrap();
+        for (i, (def, e)) in defs.iter().zip(&els).enumerate() {
+            let g = def.geometry(Rect::from(&e.transform), fit.world(0.5)).unwrap();
+            assert!(svg.contains(&format!(r#"<path d="{}""#, d_of(&g.outline))), "{}: {svg}", def.id);
+            assert!(svg.contains(&format!(">n{i}<")), "{} label", def.id);
+        }
     }
 
     #[test]
@@ -951,7 +1204,7 @@ mod tests {
     #[test]
     fn straight_arrow_svg_is_unchanged() {
         // As drawn before elbow bends were rounded.
-        let want = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400"><style>.i{stroke:#1e1e1e}.t{fill:#1e1e1e}@media (prefers-color-scheme:dark){.i{stroke:#e9ecef}.t{fill:#e9ecef}}</style><g transform="matrix(1.17 0 0 1.17 144 129.6)" stroke-linecap="round" stroke-linejoin="round" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif"><g fill="none" class="i" stroke-width="2.13"><path d="M0 0L150 0L150 120L300 120"/><path d="M14.88 7.19L0 0L14.88 -7.19"/><path d="M285.12 112.81L300 120L285.12 127.19"/></g></g></svg>"##;
+        let want = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400"><style>.i{stroke:#1e1e1e}.t{fill:#1e1e1e}.m{stroke:#61666f}@media (prefers-color-scheme:dark){.i{stroke:#e9ecef}.t{fill:#e9ecef}.m{stroke:#afb4bd}}</style><g transform="matrix(1.17 0 0 1.17 144 129.6)" stroke-linecap="round" stroke-linejoin="round" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif"><g fill="none" class="i" stroke-width="2.13"><path d="M0 0L150 0L150 120L300 120"/><path d="M14.88 7.19L0 0L14.88 -7.19"/><path d="M285.12 112.81L300 120L285.12 127.19"/></g></g></svg>"##;
         assert_eq!(render(&[stepped()]).unwrap(), want);
     }
 
@@ -1263,5 +1516,164 @@ mod tests {
         let mut wide = arrow(&[(0.0, 0.0), (6000.0, 900.0)], Arrowheads::START);
         wide.stroke_width = 1.0;
         vec![vec![faded], vec![elbow], vec![wide], vec![arrow(&[(0.0, 0.0), (300.0, 0.0)], Arrowheads::NONE)]]
+    }
+
+    fn sectioned(id: &str, text: &str, w: f32, h: f32) -> Element {
+        let mut e = Element::new(ElementId::new(), ElementKind::Shape);
+        e.shape = id.into();
+        e.transform = Transform { x: 100.0, y: 100.0, w, h, rotation: 0.0 };
+        e.text = text.into();
+        e.stroke_width = 2.0;
+        e.font_size = 20.0;
+        e
+    }
+
+    #[test]
+    fn sections_and_dividers_are_where_the_layout_puts_them() {
+        let e = sectioned("uml.class", "Order\n---\n+ id\n+ total\n---\n+ place()", 160.0, 180.0);
+        let svg = render([&e]).unwrap();
+        // Dividers across the box, at 37 and 99 below its top.
+        assert!(svg.contains("M100 137L260 137M100 199L260 199"), "{svg}");
+        for line in [
+            r#"<tspan x="180" y="125">Order</tspan>"#,
+            r#"<tspan x="109" y="162">+ id</tspan>"#,
+            r#"<tspan x="109" y="187">+ total</tspan>"#,
+            r#"<tspan x="109" y="224">+ place()</tspan>"#,
+        ] {
+            assert!(svg.contains(line), "{line} {svg}");
+        }
+        assert!(svg.contains(r#"<svg x="100" y="100" width="160" height="180" viewBox="100 100 160 180">"#), "{svg}");
+        assert!(!svg.contains("underline") && !svg.contains("---"));
+    }
+
+    #[test]
+    fn a_box_too_small_cuts_sections_off() {
+        let e = sectioned("uml.class", "Order\n---\n+ a long line of a method\n---\nhidden", 60.0, 60.0);
+        let svg = render([&e]).unwrap();
+        assert!(svg.contains(r#"<svg x="100" y="100" width="60" height="60" viewBox="100 100 60 60">"#), "{svg}");
+        assert!(svg.contains("M100 137L160 137") && !svg.contains("M100 174"), "{svg}");
+        assert!(svg.contains("+ a long line of a method") && !svg.contains("hidden"), "{svg}");
+    }
+
+    #[test]
+    fn a_table_has_keys_in_a_column_beside_its_names() {
+        let e = sectioned("db.table", "orders\n---\nPK id\nFK customer\n\ntotal", 176.0, 160.0);
+        let svg = render([&e]).unwrap();
+        // The divider, and the column from it to the bottom.
+        assert!(svg.contains("M100 137L276 137M164 137L164 260"), "{svg}");
+        for part in [
+            r#"<tspan x="188" y="125">orders</tspan>"#,
+            r#"<tspan x="132" y="162">PK</tspan>"#,
+            r#"<tspan x="132" y="187">FK</tspan>"#,
+            r#"<tspan x="173" y="162">id</tspan>"#,
+            r#"<tspan x="173" y="187">customer</tspan>"#,
+            r#"<tspan x="173" y="237">total</tspan>"#,
+        ] {
+            assert!(svg.contains(part), "{part} {svg}");
+        }
+    }
+
+    #[test]
+    fn fragments_and_lifelines_are_dashed_where_uml_is() {
+        let fragment = sectioned("uml.fragment", "alt\n[a]\n---\n[else]", 320.0, 240.0);
+        let svg = render([&fragment]).unwrap();
+        // The divider is dashed; the tab is not.
+        assert!(svg.contains(r#"M100 162L420 162" fill="none" class="i" stroke-width="2.13" stroke-dasharray"#), "{svg}");
+        assert!(svg.contains(r#"M151.69 100L151.69 121L141.69 131L100 131" fill="none" class="i" stroke-width="2.13"/>"#), "{svg}");
+        assert!(svg.contains(r#"<tspan x="109" y="125">alt</tspan>"#) && svg.contains(">[else]</tspan>"), "{svg}");
+        let lifeline = sectioned("uml.lifeline", "a_very_long_name_that_would_wrap_in_the_head", 160.0, 320.0);
+        let svg = render([&lifeline]).unwrap();
+        assert!(svg.contains(r#"M180 144L180 420" fill="none" class="i" stroke-width="2.29" stroke-dasharray"#), "{svg}");
+        // The head's text never wraps.
+        assert!(svg.contains(">a_very_long_name_that_would_wrap_in_the_head</tspan>"), "{svg}");
+    }
+
+    #[test]
+    fn every_uml_and_database_shape_is_drawn_with_its_label_or_text() {
+        for def in xtt_doc::shapes::all().filter(|d| d.id.starts_with("uml.") || d.id.starts_with("db.")) {
+            let mut e = sectioned(def.id, def.starting_text, def.width, def.height);
+            if def.starting_text.is_empty() && def.label != Label::None {
+                e.text = "label".into();
+            }
+            let svg = render([&e]).unwrap();
+            assert!(svg.contains("<path d=\""), "{}", def.id);
+            assert_eq!(svg.contains("<tspan"), !e.text.is_empty(), "{}: {svg}", def.id);
+            // The object's name and the key attribute's label are underlined.
+            assert_eq!(svg.contains("underline"), def.underline, "{}: {svg}", def.id);
+            // A label below the figure is below its box.
+            if def.label == Label::Below {
+                let y: f32 = svg.split("<tspan").nth(1).unwrap().split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+                assert!(y > 100.0 + def.height, "{}: {y}", def.id);
+            }
+        }
+    }
+
+    #[test]
+    fn underlining_entries_are_underlined() {
+        let label = sectioned("test.underline", "key", 120.0, 60.0);
+        let svg = render([&label]).unwrap();
+        assert!(svg.contains(r#"text-decoration="underline""#), "{svg}");
+        let titled = sectioned("test.underlined-title", "one\ntwo\n---\nthree", 120.0, 120.0);
+        let svg = render([&titled]).unwrap();
+        assert_eq!(svg.matches("underline").count(), 1, "{svg}");
+        assert!(svg.contains(r#"text-decoration="underline">two</tspan>"#), "{svg}");
+    }
+}
+#[cfg(test)]
+mod theory_tests {
+    use super::*;
+    use xtt_doc::{ElementId, Transform};
+
+    fn library(id: &str, w: f32, h: f32, text: &str) -> Element {
+        let mut e = Element::new(ElementId::new(), ElementKind::Shape);
+        e.transform = Transform { x: 10.0, y: 20.0, w, h, rotation: 0.0 };
+        e.shape = id.into();
+        e.text = text.into();
+        e
+    }
+
+    #[test]
+    fn a_neurons_letters_are_drawn_as_lines_whatever_the_stroke() {
+        let mut e = library("th.neuron", 112.0, 72.0, "");
+        e.stroke_style = StrokeStyle::Dashed;
+        let svg = render(std::slice::from_ref(&e)).unwrap();
+        assert!(!svg.contains("<text"), "{svg}");
+        let def = shapes::get("th.neuron").unwrap();
+        let fit_free = def.geometry(Rect::from(&e.transform), 0.5).unwrap();
+        assert_eq!(fit_free.letters.len(), 2);
+        // Σ and f: two undashed paths with the pen's own width and no class of the theme's ink.
+        let pens = svg.split("<path").filter(|p| p.contains(&format!(r#"stroke-width="{}""#, n(fit_free.letters[0].width))));
+        assert_eq!(pens.filter(|p| !p.contains("dasharray")).count(), 2, "{svg}");
+    }
+
+    #[test]
+    fn cell_values_are_centred_and_cut_where_the_board_puts_them() {
+        let text: Vec<String> = (0..33).map(|i| format!("v{i}")).collect();
+        let e = library("th.array", 640.0, 60.0, &text.join("\n"));
+        let svg = render(std::slice::from_ref(&e)).unwrap();
+        let values = shapes::cell_values(&e);
+        assert_eq!(values.len(), 32);
+        for v in &values {
+            let c = v.clip;
+            let clip = format!(r#"<svg x="{}" y="{}" width="{}" height="{}""#, n(c.x), n(c.y), n(c.w), n(c.h));
+            assert!(svg.contains(&clip), "{clip}");
+            assert!(svg.contains(&format!(">{}</text>", v.text)), "{}", v.text);
+        }
+        assert!(svg.contains(">…</text>") && !svg.contains(">v31</text>"));
+        // Muted indexes.
+        assert!(svg.contains(r#"class="m""#));
+    }
+
+    #[test]
+    fn a_stacks_outline_is_not_drawn() {
+        let svg = render(&[library("th.stack", 84.0, 104.0, "a")]).unwrap();
+        assert!(!svg.contains("M10 20L94 20L94 124L10 124Z"), "{svg}");
+    }
+
+    #[test]
+    fn a_tight_label_runs_on_centred() {
+        let svg = render(&[library("hw.bus", 152.0, 40.0, "a name far too long for the shaft of a bus")]).unwrap();
+        assert!(svg.contains(">a name far too long for the shaft of a bus</tspan>") || svg.contains("shaft of a bus"), "{svg}");
+        assert!(svg.contains(r#"text-anchor="middle""#) && !svg.contains("<svg x="), "{svg}");
     }
 }
