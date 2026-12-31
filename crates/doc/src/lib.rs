@@ -12,6 +12,7 @@
 pub mod geom;
 pub mod oklab;
 pub mod ops;
+pub mod shapes;
 mod stamps;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

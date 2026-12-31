@@ -67,7 +67,7 @@ fn drawn_anchors(
 ) -> Anchors {
     let at = |id: Option<ElementId>, i: usize| {
         let s = store.doc.get_live(id?)?;
-        snapped[i].or_else(|| pins::anchor_at(s.kind, &s.transform, ends[i], zoom))
+        snapped[i].or_else(|| pins::anchor_at(s, &s.transform, ends[i], zoom))
     };
     Anchors { start: at(bindings.start, 0), end: at(bindings.end, 1) }
 }
@@ -151,8 +151,8 @@ impl Tools {
             from = under.into_iter().map(|id| (id, false)).collect();
             let hint = self.attach_at(ctx.store, start, zoom, p.is_touch, |_| true);
             if let Some((shape, i)) = hint.and_then(|h| ctx.store.doc.get_live(h.id).zip(h.snap)) {
-                pin = Some(pins::DOT_ANCHORS[i]);
-                start = pins::point(&shape.transform, pins::DOT_ANCHORS[i]);
+                pin = pins::dot_anchors(shape).get(i).copied();
+                start = pin.map_or(start, |a| pins::point(&shape.transform, a));
             }
         }
         let mut abs = vec![start];
@@ -229,7 +229,10 @@ impl Tools {
                         let hint = el.bindings.end.and_then(|b| {
                             self.attach_at(ctx.store, end, zoom, p.is_touch, |id| id == b)
                         });
-                        let dot = hint.and_then(|h| h.snap).map(|i| pins::DOT_ANCHORS[i]);
+                        let dot = hint.and_then(|h| {
+                            let shape = ctx.store.doc.get_live(h.id)?;
+                            pins::dot_anchors(shape).get(h.snap?).copied()
+                        });
                         if let Some((shape, anchor)) = el.bindings.end.and_then(|b| ctx.store.doc.get_live(b)).zip(dot) {
                             abs[1] = pins::point(&shape.transform, anchor);
                             (t, rel) = path_from_abs(&abs, 0.0);
@@ -315,7 +318,8 @@ impl Tools {
 
     pub(crate) fn text_tool_down(&mut self, p: PointerInfo, ctx: &mut Ctx) {
         let tol = HIT_TOLERANCE_PX / ctx.camera.zoom;
-        // Clicking text, a sticky or a shape (inside it, filled or not) edits its text/label.
+        // Clicking text, a sticky, an arrow or a shape (inside it, filled or not) edits its
+        // text/label.
         if let Some(id) = self.hit(ctx.store, p.world, tol).or_else(|| ctx.store.shape_at(p.world))
             && Self::is_editable_text(ctx.store, id)
         {

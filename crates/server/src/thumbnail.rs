@@ -14,11 +14,16 @@
 //! inlined into a page, and carries no script, links or external references. Text is
 //! escaped and stripped of characters XML can't hold.
 //!
+//! Library shapes are drawn from the shared catalogue (`xtt_doc::shapes`), flattened to
+//! paths. The shape id is only used to look the entry up and is never written out.
+//!
 //! Fidelity is deliberately rough: freehand strokes are polylines without pressure, text
-//! doesn't wrap, and elements too small to see at thumbnail scale are skipped.
+//! doesn't wrap (but for a label below a library shape), and elements too small to see at
+//! thumbnail scale are skipped.
 
 use std::fmt::Write;
 use xtt_doc::geom::{corners, drawn_points};
+use xtt_doc::shapes::{self, Label, Path, Rect, ShapeDef};
 use xtt_doc::{Arrowhead, Color, Element, ElementKind, Point, Routing, StrokeStyle};
 
 /// The SVG's coordinate box (16:10).
@@ -39,6 +44,9 @@ const MIN_STROKE: f32 = 2.5;
 /// Lines of text drawn per element, and characters per line.
 const MAX_LINES: usize = 24;
 const MAX_LINE_CHARS: usize = 160;
+/// How wide a character is taken to be, in font sizes, when wrapping: on the wide side, so a
+/// wrapped line isn't wider than its area.
+const CHAR_WIDTH: f32 = 0.6;
 
 /// Default ink; drawn with the theme class instead of a literal color.
 const DEFAULT_INK: [u8; 4] = [30, 30, 30, 255];
@@ -96,9 +104,17 @@ impl Fit {
     fn new<'a>(elements: impl Iterator<Item = &'a Element>) -> Option<Self> {
         let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         for e in elements {
-            let (a, b) = e.bounds();
+            let (mut a, mut b) = e.bounds();
             if ![a.x, a.y, b.x, b.y].iter().all(|v| v.is_finite()) {
                 continue;
+            }
+            // A label below its shape is outside the element's box.
+            if let Some((r, lines)) = label_below(e) {
+                let height = line_height(e.font_size) * lines.len() as f32;
+                if (r.x + r.w + r.y + height).is_finite() {
+                    (a.x, a.y) = (a.x.min(r.x), a.y.min(r.y));
+                    (b.x, b.y) = (b.x.max(r.x + r.w), b.y.max(r.y + height));
+                }
             }
             x0 = x0.min(a.x);
             y0 = y0.min(a.y);
@@ -208,7 +224,37 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
         return false;
     }
     let (x, y, w, h) = rect(e);
+    let library = shapes::of(e).and_then(|def| {
+        let geometry = def.geometry(Rect::from(&e.transform), fit.world(0.5))?;
+        Some((def, geometry))
+    });
     match e.kind {
+        ElementKind::Shape if let Some((_, g)) = &library => {
+            write!(out, "<g{}>", group_attrs(e)).unwrap();
+            // An outline that is filled but not fully stroked is two paths.
+            if !g.outline.is_empty() {
+                path_start(out, &g.outline);
+                fill_attr(out, e.fill_color);
+                if g.edges.is_none() {
+                    stroke_attr(out, e, fit);
+                }
+                out.push_str("/>");
+            }
+            for paths in [g.edges.as_deref().unwrap_or_default(), &g.lines] {
+                if !paths.is_empty() {
+                    path_start(out, paths);
+                    out.push_str(r#" fill="none""#);
+                    stroke_attr(out, e, fit);
+                    out.push_str("/>");
+                }
+            }
+            if !g.details.is_empty() && e.stroke_color.0[3] > 0 {
+                path_start(out, &g.details);
+                ink_fill_attr(out, e.stroke_color);
+                out.push_str("/>");
+            }
+            out.push_str("</g>");
+        }
         ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Shape => {
             write!(out, r#"<rect x="{}" y="{}" width="{}" height="{}""#, n(x), n(y), n(w), n(h)).unwrap();
             let rx = if e.kind == ElementKind::RoundedRectangle {
@@ -311,9 +357,13 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             out.push_str("</g>");
         }
     }
-    // A shape's label: upright (not rotated with the shape), centred on it.
+    // A shape's label: upright (not rotated with the shape), in its label box, or below it.
+    let area = match library.as_ref().map(|l| l.0) {
+        Some(ShapeDef { label: Label::Below, .. }) => label_below(e).map(|(r, _)| ((r.x, r.y, r.w, r.h), Ink::Below)),
+        _ => xtt_doc::geom::label_box(e).map(|(o, sz)| ((o.x, o.y, sz.x, sz.y), Ink::Label)),
+    };
     if !e.text.is_empty()
-        && let Some((o, sz)) = xtt_doc::geom::label_box(e)
+        && let Some((area, ink)) = area
     {
         let mark = out.len();
         out.push_str("<g");
@@ -321,7 +371,7 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             write!(out, r#" opacity="{}""#, n(e.opacity.max(0.0))).unwrap();
         }
         out.push('>');
-        if text(out, e, fit, (o.x, o.y, sz.x, sz.y), Ink::Label) {
+        if text(out, e, fit, area, ink) {
             out.push_str("</g>");
         } else {
             out.truncate(mark);
@@ -339,6 +389,79 @@ enum Ink {
     Sticky,
     /// Shape label: centred (overflowing evenly), in the shape's stroke colour.
     Label,
+    /// Label below a library shape: centred, wrapped, growing down.
+    Below,
+}
+
+/// The area of the label below a library shape and its wrapped lines: centred under the
+/// upright box around the shape, however it is turned. `None` for any other element.
+fn label_below(e: &Element) -> Option<(Rect, Vec<String>)> {
+    let def = shapes::of(e).filter(|d| d.label == Label::Below)?;
+    let fs = e.font_size;
+    if e.text.trim().is_empty() || !(fs.is_finite() && fs > 0.0) {
+        return None;
+    }
+    let (a, b) = e.bounds();
+    let area = def.label_area(Rect { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y })?;
+    let per_line = ((area.w / (fs * CHAR_WIDTH)) as usize).max(1);
+    Some((area, wrap(&e.text, per_line)))
+}
+
+/// Greedy word wrap to `per_line` characters, a longer word broken, at most [`MAX_LINES`].
+fn wrap(text: &str, per_line: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for source in text.lines().take(MAX_LINES) {
+        let source = source.chars().take(MAX_LINES * MAX_LINE_CHARS).collect::<String>();
+        let mut line = String::new();
+        let mut len = 0;
+        for word in source.split_whitespace() {
+            let mut word: Vec<char> = clean(word).chars().collect();
+            if len > 0 && len + 1 + word.len() > per_line {
+                lines.push(std::mem::take(&mut line));
+                len = 0;
+            }
+            while word.len() > per_line {
+                lines.push(word.drain(..per_line).collect());
+            }
+            if len > 0 {
+                line.push(' ');
+                len += 1;
+            }
+            len += word.len();
+            line.extend(word);
+        }
+        lines.push(line);
+        if lines.len() >= MAX_LINES {
+            break;
+        }
+    }
+    lines.truncate(MAX_LINES);
+    lines
+}
+
+fn line_height(font_size: f32) -> f32 {
+    font_size * 1.25
+}
+
+/// `<path d="…"` with each subpath as `M…L…`, closed ones ending in `Z`.
+fn path_start(out: &mut String, paths: &[Path]) {
+    out.push_str("<path d=\"");
+    for p in paths {
+        points_d(out, &p.points);
+        if p.closed {
+            out.push('Z');
+        }
+    }
+    out.push('"');
+}
+
+/// The fill for something drawn in the stroke colour: the theme's ink for the default.
+fn ink_fill_attr(out: &mut String, c: Color) {
+    if c.0 == DEFAULT_INK {
+        out.push_str(r#" class="t""#);
+    } else {
+        fill_attr(out, c);
+    }
 }
 
 /// `common_attrs` as a string (for a `<g>` wrapping several children).
@@ -355,25 +478,27 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
     if !(fs.is_finite() && fs > 0.0) || fs * fit.s < 0.5 {
         return false;
     }
-    let lines: Vec<String> = e.text.lines().take(MAX_LINES).map(clean).collect();
+    let lines: Vec<String> = match ink {
+        Ink::Below => label_below(e).map(|l| l.1).unwrap_or_default(),
+        _ => e.text.lines().take(MAX_LINES).map(clean).collect(),
+    };
     if lines.iter().all(|l| l.trim().is_empty()) {
         return false;
     }
-    let lh = fs * 1.25;
+    let lh = line_height(fs);
     let (x, y, w, h) = area;
     let block = lh * lines.len() as f32;
     let (tx, anchor, top) = match ink {
         Ink::Text => (x, "", y),
         Ink::Sticky => (x + w / 2.0, r#" text-anchor="middle""#, y + ((h - block) / 2.0).max(0.0)),
         Ink::Label => (x + w / 2.0, r#" text-anchor="middle""#, y + (h - block) / 2.0),
+        Ink::Below => (x + w / 2.0, r#" text-anchor="middle""#, y),
     };
     write!(out, r#"<text font-size="{}"{anchor}"#, n(fs)).unwrap();
     if ink == Ink::Sticky {
         out.push_str(r##" fill="#1e1e1e""##);
-    } else if e.stroke_color.0 == DEFAULT_INK {
-        out.push_str(r#" class="t""#);
     } else {
-        fill_attr(out, e.stroke_color);
+        ink_fill_attr(out, e.stroke_color);
     }
     out.push('>');
     for (i, line) in lines.iter().enumerate() {
@@ -618,6 +743,138 @@ mod tests {
                 assert_eq!(svg.matches("<text").count(), usize::from(!text.is_empty()));
             }
         }
+    }
+
+    fn library(id: &str, w: f32, h: f32) -> Element {
+        let mut e = el(ElementKind::Shape, 10.0, 20.0, w, h);
+        e.shape = id.into();
+        e
+    }
+
+    fn d_of(paths: &[Path]) -> String {
+        paths
+            .iter()
+            .map(|p| {
+                let points: Vec<String> = p.points.iter().map(|q| format!("{} {}", n(q.x), n(q.y))).collect();
+                format!("M{}{}", points.join("L"), if p.closed { "Z" } else { "" })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_library_shape_draws_its_outline_and_lines() {
+        for def in shapes::all() {
+            for (w, h, turn) in [(1.0, 1.0, 0.0), (1.0, 1.0, 0.7), (-1.0, 1.0, 0.0), (1.0, -1.0, 0.0)] {
+                let mut e = library(def.id, def.width * w, def.height * h);
+                e.transform.rotation = turn;
+                e.fill_color = Color([255, 0, 0, 255]);
+                let fit = Fit::new(std::iter::once(&e)).unwrap();
+                let g = def.geometry(Rect::from(&e.transform), fit.world(0.5)).unwrap();
+                let svg = render(std::slice::from_ref(&e)).unwrap();
+                let outline = format!(r##"<path d="{}" fill="#ff0000" class="i""##, d_of(&g.outline));
+                assert!(svg.contains(&outline), "{} {w} {h}: {svg}", def.id);
+                if !g.lines.is_empty() {
+                    let lines = format!(r#"<path d="{}" fill="none" class="i""#, d_of(&g.lines));
+                    assert!(svg.contains(&lines), "{}: {svg}", def.id);
+                }
+                assert!(!svg.contains("NaN") && !svg.contains("inf") && !svg.contains("<rect"), "{svg}");
+                assert!(!svg.contains(def.id), "{svg}");
+                assert_eq!(svg.matches("rotate(").count(), usize::from(turn != 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn one_group_fades_and_turns_a_library_shape() {
+        let mut e = library("flow.predefined", 144.0, 80.0);
+        e.opacity = 0.5;
+        e.transform.rotation = std::f32::consts::FRAC_PI_2;
+        e.stroke_style = StrokeStyle::Dashed;
+        let svg = render(&[e]).unwrap();
+        assert!(svg.contains(r#"<g opacity="0.5" transform="rotate(90 82 60)"><path "#), "{svg}");
+        assert_eq!(svg.matches("opacity=").count(), 1, "{svg}");
+        assert_eq!(svg.matches("stroke-dasharray").count(), 2, "{svg}");
+    }
+
+    #[test]
+    fn the_database_lid_has_no_fill_and_its_label_is_below_it() {
+        let mut e = library("flow.database", 104.0, 100.0);
+        e.transform = Transform { x: 0.0, y: 0.0, w: 104.0, h: 100.0, rotation: 0.0 };
+        e.fill_color = Color([255, 0, 0, 255]);
+        e.text = "users".into();
+        let fit = Fit::new(std::iter::once(&e)).unwrap();
+        let g = xtt_doc::shapes::get("flow.database").unwrap().geometry(Rect::from(&e.transform), fit.world(0.5)).unwrap();
+        let lid = g.lines.iter().flat_map(|l| &l.points).map(|p| p.y).fold(0.0, f32::max);
+        let svg = render(&[e]).unwrap();
+        assert_eq!(svg.matches("#ff0000").count(), 1, "{svg}");
+        assert!(svg.contains(&format!(r#"<path d="{}" fill="none""#, d_of(&g.lines))), "{svg}");
+        let baseline: f32 = svg.split(r#"<tspan x=""#).nth(1).unwrap().split('"').nth(2).unwrap().parse().unwrap();
+        // The top of the line of text, 20 units high.
+        assert!(baseline - 19.0 > lid, "{baseline} {lid}");
+    }
+
+    #[test]
+    fn details_and_open_edges() {
+        let mut e = library("test.details", 80.0, 40.0);
+        e.stroke_color = Color([0, 128, 0, 255]);
+        let svg = render(&[e]).unwrap();
+        assert!(svg.contains(r##"Z" fill="#008000"/></g>"##), "{svg}");
+        let mut e = library("test.open-sides", 80.0, 40.0);
+        e.fill_color = Color([255, 0, 0, 255]);
+        let svg = render(&[e]).unwrap();
+        // Filled whole and unstroked, then the two edges alone.
+        assert!(svg.contains(r##"Z" fill="#ff0000"/><path d="M"##), "{svg}");
+        assert_eq!(svg.matches(r#"class="i""#).count(), 1, "{svg}");
+    }
+
+    #[test]
+    fn a_label_below_wraps_and_is_never_cut_off() {
+        for turn in [0.0, 1.0] {
+            let mut e = library("test.below", 80.0, 60.0);
+            e.transform.rotation = turn;
+            e.text = "a fairly long label that has to wrap onto several lines ".repeat(6)
+                + "and-one-very-long-word-without-any-space-in-it";
+            let (area, lines) = label_below(&e).unwrap();
+            assert_eq!(area.w, 160.0);
+            assert!(area.y >= e.bounds().1.y && lines.len() > 3);
+            let per_line = (160.0 / (e.font_size * CHAR_WIDTH)) as usize;
+            assert!(lines.iter().all(|l| l.chars().count() <= per_line), "{lines:?}");
+            let fit = Fit::new(std::iter::once(&e)).unwrap();
+            let bottom = area.y + line_height(e.font_size) * lines.len() as f32;
+            for (x, y) in [(area.x, area.y), (area.x + area.w, bottom)] {
+                let (x, y) = (x * fit.s + fit.dx, y * fit.s + fit.dy);
+                assert!((0.0..=WIDTH).contains(&x) && (0.0..=HEIGHT).contains(&y), "{x},{y}");
+            }
+            let svg = render(&[e]).unwrap();
+            assert_eq!(svg.matches("<tspan").count(), lines.len(), "{svg}");
+        }
+    }
+
+    #[test]
+    fn unknown_ids_are_the_rectangle_and_never_written() {
+        for id in ["test.unknown", "", "\"><script>"] {
+            let svg = render(&[library(id, 100.0, 60.0)]).unwrap();
+            assert!(svg.contains(r#"<rect x="10" y="20" width="100" height="60" rx="4.8""#), "{svg}");
+            assert!(!svg.contains("script") && !svg.contains("unknown"), "{svg}");
+        }
+    }
+
+    #[test]
+    fn many_library_shapes_stay_under_budget() {
+        let defs: Vec<_> = shapes::all().collect();
+        let els: Vec<Element> = (0..20_000)
+            .map(|i| {
+                let mut e = library(defs[i % defs.len()].id, 80.0, 60.0);
+                e.transform.x = (i % 100) as f32 * 90.0;
+                e.transform.y = (i / 100) as f32 * 70.0;
+                e
+            })
+            .collect();
+        let svg = render(&els).unwrap();
+        assert!(svg.len() <= MAX_BYTES, "{}", svg.len());
+        let drawn = svg.matches("<g>").count();
+        assert!(drawn > 0 && drawn < els.len(), "{drawn}");
+        assert!(svg.starts_with("<svg") && svg.ends_with("</g></svg>"));
     }
 
     /// An arrow right, down, then right, with a head at each end.

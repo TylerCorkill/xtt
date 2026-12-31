@@ -7,6 +7,7 @@ use super::Mixed;
 use crate::camera::Camera;
 use crate::net::Denied;
 use crate::tools::{Style, TextEdit, Tool, ToolGroup};
+use xtt_doc::geom::{ARROW_LABEL_WRAP, LabelAlign};
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
@@ -105,6 +106,8 @@ pub struct View<'a> {
     /// Kinds of the selected elements (or of the active drawing tool).
     pub kinds: &'a [ElementKind],
     pub has_selection: bool,
+    /// A selected arrow has a label, so the text size applies.
+    pub labelled_arrow: bool,
     /// Show the style panel's Reset path (`Tools::can_reset_path`).
     pub can_reset_path: bool,
     pub zoom: f32,
@@ -162,6 +165,7 @@ struct EditorPos {
     rotation: f32,
     kind: ElementKind,
     color: Color,
+    align: Option<(LabelAlign, LabelAlign)>,
 }
 
 fn px(v: f32) -> String {
@@ -496,7 +500,7 @@ impl Ui {
             };
             set_attr(p, "data-context", ctx);
         }
-        let groups = style_groups(v.kinds, v.has_selection);
+        let groups = style_groups(v.kinds, v.has_selection, v.labelled_arrow);
         for (g, name) in &self.groups {
             let shown = if name == "path" { v.can_reset_path } else { groups.contains(&name.as_str()) };
             set_hidden(g, !shown);
@@ -652,6 +656,7 @@ impl Ui {
             rotation: edit.rotation,
             kind: edit.kind,
             color: edit.color,
+            align: edit.align,
         };
         let prev = self.editor_pos.replace(pos.clone());
         let camera_only = match &prev {
@@ -663,7 +668,12 @@ impl Ui {
         let p = camera.world_to_screen(edit.origin);
         let z = camera.zoom;
         let s = ta.style();
-        let _ = s.set_property("left", &px(cx + p.x));
+        // An arrow's label is edited at the width it wraps to, its aligned side on the box's.
+        let (align_x, align_y) = edit.align.unwrap_or((LabelAlign::Middle, LabelAlign::Middle));
+        // A little under the wrap width: the board's estimate of the text errs wide, so it
+        // breaks lines slightly sooner than the textarea would.
+        let width = if edit.kind == ElementKind::Arrow { ARROW_LABEL_WRAP * 0.96 } else { edit.size.x };
+        let _ = s.set_property("left", &px(cx + p.x + (edit.size.x - width) * align_x.fraction() * z));
         let _ = s.set_property("top", &px(cy + p.y));
         let old_zoom = prev.as_ref().map_or(z, |p| p.camera.zoom);
         if camera_only && old_zoom == z {
@@ -671,16 +681,23 @@ impl Ui {
         }
         let sticky = edit.kind == ElementKind::Sticky;
         let _ = s.set_property("font-size", &px(edit.font_size * z));
-        if edit.kind.has_label() {
-            // A shape's label: the label box's width, centred both ways (`autosize_label`).
+        if is_label(edit.kind) {
+            // A label: a shape's is the label box's width, centred both ways; an arrow's is
+            // aligned towards its line (`autosize_label`).
             // The renderer draws labels upright, so there's no rotation; zooming lays it out again.
             let _ = ta.set_attribute("data-box-h", &(edit.size.y * z).to_string());
-            let _ = s.set_property("width", &px(edit.size.x * z));
+            let _ = ta.set_attribute("data-anchor", &align_y.fraction().to_string());
+            let _ = s.set_property("width", &px(width * z));
             let _ = s.set_property("min-height", "");
             let _ = s.set_property("padding", "0px");
             let _ = s.set_property("box-sizing", "border-box");
             let _ = s.set_property("white-space", "pre-wrap");
-            let _ = s.set_property("text-align", "center");
+            let align = match align_x {
+                LabelAlign::Start => "left",
+                LabelAlign::Middle => "center",
+                LabelAlign::End => "right",
+            };
+            let _ = s.set_property("text-align", align);
             let _ = s.set_property("color", &self.ink_css(edit.color));
             autosize_label(&ta);
             return;
@@ -745,7 +762,7 @@ impl Ui {
         let z = camera.zoom;
         let (w, h) = if kind == ElementKind::Sticky {
             (ta.offset_width() as f32, ta.scroll_height() as f32)
-        } else if kind.has_label() {
+        } else if is_label(kind) {
             (ta.offset_width() as f32, autosize_label(ta))
         } else {
             autosize(ta, false);
@@ -789,11 +806,16 @@ impl Ui {
     }
 }
 
+/// Kinds whose text is edited as a label: shapes and arrows.
+fn is_label(kind: ElementKind) -> bool {
+    kind.has_label() || kind == ElementKind::Arrow
+}
+
 /// `data-kind` of the text editor while editing an element of `kind`.
 fn editor_kind(kind: ElementKind) -> &'static str {
     match kind {
         ElementKind::Sticky => "sticky",
-        k if k.has_label() => "label",
+        k if is_label(k) => "label",
         _ => "text",
     }
 }
@@ -808,19 +830,21 @@ pub fn autosize_editor(ta: &HtmlTextAreaElement) {
     }
 }
 
-/// Lay out a shape-label editor: content centred vertically in its box (`data-box-h`, screen
-/// px), or, when taller, the box grown evenly above and below, as the renderer centres it.
+/// Lay out a label editor in its box (`data-box-h`, screen px), keeping the `data-anchor`
+/// side of the text (0 top, ½ middle, 1 bottom) on the box's, as the renderer places it: a
+/// shape's label grows evenly above and below, an arrow's away from its line.
 /// Returns the content height in screen px.
 pub fn autosize_label(ta: &HtmlTextAreaElement) -> f32 {
     let s = ta.style();
     let box_h = ta.get_attribute("data-box-h").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+    let anchor = ta.get_attribute("data-anchor").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
     let _ = s.set_property("padding-top", "0px");
     let _ = s.set_property("height", "1px");
     let content = ta.scroll_height() as f32;
     let h = box_h.max(content);
-    let _ = s.set_property("padding-top", &px((h - content) * 0.5));
+    let _ = s.set_property("padding-top", &px((h - content) * anchor));
     let _ = s.set_property("height", &px(h));
-    let _ = s.set_property("transform", &format!("translateY({})", px((box_h - h) * 0.5)));
+    let _ = s.set_property("transform", &format!("translateY({})", px((box_h - h) * anchor)));
     content
 }
 

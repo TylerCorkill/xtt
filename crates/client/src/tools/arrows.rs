@@ -110,7 +110,7 @@ pub fn clear_route(
 pub(crate) fn pins_of(store: &Store, arrow: &Element) -> [Option<Point>; 2] {
     let at = |id: Option<ElementId>, anchor: Option<Point>| {
         let shape = live(store, id).filter(|s| pins::pinnable(s.kind))?;
-        anchor.map(|a| pins::settle(shape.kind, &shape.transform, a))
+        anchor.map(|a| pins::settle(shape, &shape.transform, a))
     };
     [at(arrow.bindings.start, arrow.anchors.start), at(arrow.bindings.end, arrow.anchors.end)]
 }
@@ -159,9 +159,9 @@ fn follow_bends(ed: &mut Editor, store: &mut Store, arrow: &Element) {
     let (base, then) = ed.follow_base(store, arrow);
     let now = [arrow.bindings.start, arrow.bindings.end].map(|id| live(store, id));
     let was = now.map(|shape| {
-        shape.map(|s| (s.kind, then.iter().find(|t| t.0 == s.id).map_or(s.transform, |t| t.1)))
+        shape.map(|s| (Form::from(s), then.iter().find(|t| t.0 == s.id).map_or(s.transform, |t| t.1)))
     });
-    let now = now.map(|shape| shape.map(|s| (s.kind, s.transform)));
+    let now = now.map(|shape| shape.map(|s| (Form::from(s), s.transform)));
     let path: Vec<Point> = base.points.iter().map(|p| base.local_to_world(*p)).collect();
     let (t, points, waypoints) = match bends::follow(&path, &base.waypoints, was, now, pins_of(store, arrow)) {
         Some((path, waypoints)) => {
@@ -319,7 +319,7 @@ pub(crate) fn place_bends(
     let mut kept = origin.clone();
     kept.bindings = bindings;
     let pins = pins_of(ctx.store, &kept);
-    let shapes = [bindings.start, bindings.end].map(|id| live(ctx.store, id).map(|s| (s.kind, s.transform)));
+    let shapes = [bindings.start, bindings.end].map(|id| live(ctx.store, id).map(|s| (Form::from(s), s.transform)));
     let (mut path, mut bends) = (path.to_vec(), bends);
     for i in 0..2 {
         let (Some(anchor), Some(shape)) = (pins[i], shapes[i]) else { continue };
@@ -433,7 +433,7 @@ pub fn routed(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform
     // A pinned end stands off its pin, straight out of the outline.
     let tip = |e: &Element, pin: Option<Point>, aim: Point| match pin {
         Some(p) => {
-            let out = pins::normal(e.kind, &e.transform, p);
+            let out = pins::normal(e, &e.transform, p);
             add(pins::point(&e.transform, p), pt(out.x * BIND_GAP, out.y * BIND_GAP))
         }
         None => boundary_point(e, aim, BIND_GAP),

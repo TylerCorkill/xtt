@@ -120,7 +120,10 @@ test('attached, routed, hand-placed and pinned arrows stay put through reloads',
     .sort(([p, q], [r, s]) => Math.hypot(s.x - r.x, s.y - r.y) - Math.hypot(q.x - p.x, q.y - p.y))[0];
   const middle = { x: (long2[0].x + long2[1].x) / 2, y: (long2[0].y + long2[1].y) / 2 };
   const to = level(long2[0], long2[1]) ? { x: middle.x, y: middle.y - 60 } : { x: middle.x + 60, y: middle.y };
-  await alice.mouse.click(middle.x, middle.y);
+  // Selected a little along the segment: a press on the same spot so soon after a click is a
+  // double-click, which edits the arrow's label.
+  const along = level(long2[0], long2[1]) ? { x: middle.x + 10, y: middle.y } : { x: middle.x, y: middle.y + 10 };
+  await alice.mouse.click(along.x, along.y);
   await drag(alice, middle.x, middle.y, to.x, to.y);
   const bent = await agreed(people, board, (arrow) => (arrow.waypoints?.length ?? 0) > 0, 'segment dragged');
   await alice.mouse.click(1100, 120);
