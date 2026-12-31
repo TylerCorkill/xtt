@@ -360,7 +360,11 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
     // A shape's label: upright (not rotated with the shape), in its label box, or below it.
     let area = match library.as_ref().map(|l| l.0) {
         Some(ShapeDef { label: Label::Below, .. }) => label_below(e).map(|(r, _)| ((r.x, r.y, r.w, r.h), Ink::Below)),
-        _ => xtt_doc::geom::label_box(e).map(|(o, sz)| ((o.x, o.y, sz.x, sz.y), Ink::Label)),
+        def => {
+            // A top-left label reads like a Text element's.
+            let ink = if matches!(def, Some(ShapeDef { label: Label::TopLeft(_), .. })) { Ink::Text } else { Ink::Label };
+            xtt_doc::geom::label_box(e).map(|(o, sz)| ((o.x, o.y, sz.x, sz.y), ink))
+        }
     };
     if !e.text.is_empty()
         && let Some((area, ink)) = area
@@ -393,16 +397,16 @@ enum Ink {
     Below,
 }
 
-/// The area of the label below a library shape and its wrapped lines: centred under the
-/// upright box around the shape, however it is turned. `None` for any other element.
+/// The area of the label below a library shape (placed as [`xtt_doc::geom::label_box`] places
+/// it on the board) and its wrapped lines. `None` for any other element.
 fn label_below(e: &Element) -> Option<(Rect, Vec<String>)> {
-    let def = shapes::of(e).filter(|d| d.label == Label::Below)?;
+    shapes::of(e).filter(|d| d.label == Label::Below)?;
     let fs = e.font_size;
     if e.text.trim().is_empty() || !(fs.is_finite() && fs > 0.0) {
         return None;
     }
-    let (a, b) = e.bounds();
-    let area = def.label_area(Rect { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y })?;
+    let (o, size) = xtt_doc::geom::label_box(e)?;
+    let area = Rect { x: o.x, y: o.y, w: size.x, h: 0.0 };
     let per_line = ((area.w / (fs * CHAR_WIDTH)) as usize).max(1);
     Some((area, wrap(&e.text, per_line)))
 }
@@ -588,6 +592,21 @@ mod tests {
         let mut e = Element::new(ElementId::new(), kind);
         e.transform = Transform { x, y, w, h, rotation: 0.0 };
         e
+    }
+
+    #[test]
+    fn a_label_below_a_library_shape_is_in_the_picture() {
+        let mut e = el(ElementKind::Shape, 0.0, 0.0, 1000.0, 700.0);
+        e.shape = "test.below".into();
+        let elements = [e.clone()];
+        let plain = Fit::new(elements.iter()).unwrap();
+        e.text = "one\ntwo\nthree\nfour".into();
+        let elements = [e.clone()];
+        let fit = Fit::new(elements.iter()).unwrap();
+        let (o, sz) = xtt_doc::geom::label_box(&e).unwrap();
+        assert!(fit.s < plain.s);
+        assert!((o.y + sz.y) * fit.s + fit.dy <= HEIGHT && o.x * fit.s + fit.dx >= 0.0);
+        assert!(render(&elements).unwrap().contains(">four<"));
     }
 
     #[test]

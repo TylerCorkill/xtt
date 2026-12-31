@@ -3,7 +3,7 @@
 
 use super::bends;
 use super::geom::*;
-use super::library::Solid;
+use super::outline::Solid;
 use super::router::End;
 use xtt_doc::geom::round_rect_radius;
 use xtt_doc::shapes::{ShapeDef, Side};

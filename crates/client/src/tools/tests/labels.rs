@@ -46,7 +46,7 @@ fn double_click_on_the_line_the_label_or_an_end_opens_the_editor() {
     let edit = h.tools.editing.clone().expect("on the line");
     let l = arrow_label(&h.el(id)).unwrap();
     assert_eq!((edit.id, edit.kind, edit.is_new, edit.text.as_str()), (id, ElementKind::Arrow, false, ""));
-    assert_eq!((edit.origin, edit.size, edit.rotation, edit.align), (l.origin, l.size, 0.0, Some((l.align_x, l.align_y))));
+    assert_eq!((edit.origin, edit.size, edit.rotation, edit.align), (l.origin, l.size, 0.0, (l.align_x, l.align_y)));
     h.commit("places", Some(pt(50.0, 25.0)));
     assert_eq!(h.el(id).text, "places");
 

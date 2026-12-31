@@ -1,7 +1,7 @@
 //! The geometry of hand-placed elbow paths: pure, on world points.
 
 use super::geom::{Form, add, center, dist, hit_element, pt, rect_contains_point, rotate, rotate_about, sub, transform_aabb};
-use super::library::Solid;
+use super::outline::Solid;
 use super::pins;
 use super::router::MARGIN;
 use super::segments::{SQUARE_EPS, orientation};

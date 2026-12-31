@@ -14,6 +14,8 @@
 
 pub mod frame;
 pub mod gpu;
+#[cfg(test)]
+mod library_tests;
 pub mod paths;
 pub mod style;
 pub mod text;

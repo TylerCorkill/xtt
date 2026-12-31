@@ -1,5 +1,6 @@
 //! Element geometry shared by client (hit-testing, culling, tools) and server (export).
 
+use crate::shapes::{self, Label, Rect, ShapeDef};
 use crate::{Arrowhead, Element, ElementKind, Point, Routing};
 use std::borrow::Cow;
 
@@ -228,15 +229,19 @@ fn label_fractions(kind: ElementKind) -> (f32, f32) {
 }
 
 /// World-space box an element's label is drawn in: `(top_left, size)`, unrotated (labels stay
-/// upright). For a shape it is centred on the shape, and ellipses and diamonds use a
-/// rectangle inscribed in them; for an arrow it is [`arrow_label`]'s box (one line high when
-/// there is no text). `None` for kinds without labels.
+/// upright). Built-in shapes centre it on themselves, ellipses and diamonds with a rectangle
+/// inscribed in them; a library shape uses its catalogue label area (see [`ShapeDef::label`]),
+/// whose centre turns with the shape; for an arrow it is [`arrow_label`]'s box (one line high
+/// when there is no text). `None` for kinds and library shapes without labels.
 pub fn label_box(el: &Element) -> Option<(Point, Point)> {
     if el.kind == ElementKind::Arrow {
         return arrow_label(el).map(|l| (l.origin, l.size));
     }
     if !el.kind.has_label() {
         return None;
+    }
+    if let Some(def) = shapes::of(el) {
+        return shape_label_box(def, el);
     }
     let t = &el.transform;
     let (w, h) = (t.w.abs(), t.h.abs());
@@ -480,8 +485,56 @@ fn segment_in_box(a: Point, b: Point, min: Point, max: Point) -> bool {
     from <= to
 }
 
-/// Shape height whose [`label_box`] is `label_h` tall (the inverse of its height rule).
+/// Gap between a shape and a label below it (world units, plus half the stroke).
+const BELOW_GAP: f32 = LABEL_PADDING / 2.0;
+
+fn shape_label_box(def: &ShapeDef, el: &Element) -> Option<(Point, Point)> {
+    let t = &el.transform;
+    let c = el.center();
+    let sw = el.stroke_width.max(0.0);
+    match def.label {
+        Label::None => None,
+        // Upright, centred under the upright box around the turned shape.
+        Label::Below => {
+            let (s, co) = t.rotation.sin_cos();
+            let half_h = (t.w.abs() * s.abs() + t.h.abs() * co.abs()) / 2.0;
+            let size = Point { x: shapes::LABEL_BELOW_WIDTH, y: below_height(el) };
+            let origin = Point { x: c.x - size.x / 2.0, y: c.y + half_h + sw / 2.0 + BELOW_GAP };
+            [origin.x, origin.y].iter().all(|v| v.is_finite()).then_some((origin, size))
+        }
+        Label::Centred(_) | Label::TopLeft(_) => {
+            let area = def.label_area(Rect::from(t))?;
+            let inset = 2.0 * LABEL_PADDING + sw;
+            let size = Point { x: (area.w - inset).max(1.0), y: (area.h - inset).max(1.0) };
+            let mid = rotate(Point { x: area.x + area.w / 2.0, y: area.y + area.h / 2.0 }, c, t.rotation);
+            Some((Point { x: mid.x - size.x / 2.0, y: mid.y - size.y / 2.0 }, size))
+        }
+    }
+}
+
+/// Estimated height of a label below a shape, wrapped at [`shapes::LABEL_BELOW_WIDTH`]
+/// (there is no font here): at least one line.
+fn below_height(el: &Element) -> f32 {
+    let fs = el.font_size.max(0.1);
+    let lines: f32 = el
+        .text
+        .split('\n')
+        .map(|l| (l.chars().count() as f32 * fs * 0.55 / shapes::LABEL_BELOW_WIDTH).ceil().max(1.0))
+        .sum();
+    lines * fs * 1.25
+}
+
+/// Shape height whose [`label_box`] is `label_h` tall (the inverse of its height rule). A
+/// library shape whose label doesn't size it (below, none, or its own rule) keeps its height.
 pub fn height_for_label(el: &Element, label_h: f32) -> f32 {
+    if let Some(def) = shapes::of(el) {
+        return match def.label {
+            Label::Centred(a) | Label::TopLeft(a) if !def.own_label_sizing => {
+                (label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0)) * def.height / a.h
+            }
+            _ => el.transform.h.abs(),
+        };
+    }
     (label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0)) / label_fractions(el.kind).1
 }
 

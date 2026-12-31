@@ -11,6 +11,7 @@ use xtt_doc::geom::{ARROW_LABEL_WRAP, LabelAlign};
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
+use xtt_doc::shapes::ShapeDef;
 use xtt_doc::{ClientId, Color, ElementKind, Point};
 
 pub fn window() -> web_sys::Window {
@@ -98,6 +99,8 @@ pub struct View<'a> {
     pub rect_variant: Tool,
     /// Arrow variant the shared toolbar button shows (`Tools::arrow_variant`).
     pub arrow_variant: Tool,
+    /// Catalogue id of the shape the Shapes menu last picked (`Tools::library_shape`).
+    pub library_shape: &'static str,
     pub tool_lock: bool,
     pub style: Style,
     pub mixed: Mixed,
@@ -165,7 +168,7 @@ struct EditorPos {
     rotation: f32,
     kind: ElementKind,
     color: Color,
-    align: Option<(LabelAlign, LabelAlign)>,
+    align: (LabelAlign, LabelAlign),
 }
 
 fn px(v: f32) -> String {
@@ -203,7 +206,9 @@ pub struct Ui {
     opacity: Option<HtmlInputElement>,
     el: HashMap<&'static str, Element>,
     // diff caches
-    last_tool: Option<(Tool, Tool, Tool)>,
+    last_tool: Option<(Tool, Tool, Tool, &'static str)>,
+    /// `#shape-menu` items, one per catalogue shape.
+    shape_items: Vec<(Element, &'static str)>,
     last_style: Option<StyleKey>,
     last_cursor: Option<Option<&'static str>>,
     reflected: Reflected,
@@ -237,6 +242,7 @@ impl Ui {
                 }
             }
         }
+        let shape_items = build_shape_menu(&doc);
         let swatches = query_all(&doc, "#style-panel button[data-style]")
             .into_iter()
             .filter_map(|e| {
@@ -273,6 +279,7 @@ impl Ui {
             tool_buttons,
             group_buttons,
             group_items,
+            shape_items,
             swatches,
             groups,
             el,
@@ -389,7 +396,7 @@ impl Ui {
 
     /// Reflect app state into the DOM (diffed).
     pub fn sync(&mut self, v: &View) {
-        let key = (v.tool, v.rect_variant, v.arrow_variant);
+        let key = (v.tool, v.rect_variant, v.arrow_variant, v.library_shape);
         if self.last_tool != Some(key) {
             for (b, t) in &self.tool_buttons {
                 set_attr(b, "aria-pressed", if *t == v.tool { "true" } else { "false" });
@@ -409,6 +416,10 @@ impl Ui {
             }
             for (b, g, t) in &self.group_items {
                 set_attr(b, "aria-checked", if *t == variant(*g) { "true" } else { "false" });
+            }
+            for (b, id) in &self.shape_items {
+                let armed = v.tool == Tool::Shape && *id == v.library_shape;
+                set_attr(b, "aria-checked", if armed { "true" } else { "false" });
             }
             set_attr(&self.body, "data-tool", v.tool.name());
             self.last_tool = Some(key);
@@ -643,7 +654,7 @@ impl Ui {
         let z = camera.zoom;
         let s = ta.style();
         // An arrow's label is edited at the width it wraps to, its aligned side on the box's.
-        let (align_x, align_y) = edit.align.unwrap_or((LabelAlign::Middle, LabelAlign::Middle));
+        let (align_x, align_y) = edit.align;
         // A little under the wrap width: the board's estimate of the text errs wide, so it
         // breaks lines slightly sooner than the textarea would.
         let width = if edit.kind == ElementKind::Arrow { ARROW_LABEL_WRAP * 0.96 } else { edit.size.x };
@@ -656,8 +667,8 @@ impl Ui {
         let sticky = edit.kind == ElementKind::Sticky;
         let _ = s.set_property("font-size", &px(edit.font_size * z));
         if is_label(edit.kind) {
-            // A label: a shape's is the label box's width, centred both ways; an arrow's is
-            // aligned towards its line (`autosize_label`).
+            // A label: a shape's is the label box's width, an arrow's its wrap width, aligned
+            // as `TextEdit::align` says (`autosize_label`).
             // The renderer draws labels upright, so there's no rotation; zooming lays it out again.
             let _ = ta.set_attribute("data-box-h", &(edit.size.y * z).to_string());
             let _ = ta.set_attribute("data-anchor", &align_y.fraction().to_string());
@@ -794,6 +805,54 @@ fn editor_kind(kind: ElementKind) -> &'static str {
     }
 }
 
+/// Fill `#shape-menu` with the catalogue's shapes, names and pictures, and enable the Shapes
+/// button.
+fn build_shape_menu(doc: &Document) -> Vec<(Element, &'static str)> {
+    const SVG: &str = "http://www.w3.org/2000/svg";
+    let Some(menu) = doc.get_element_by_id("shape-menu") else { return Vec::new() };
+    let mut items = Vec::new();
+    let add = |def: &'static ShapeDef| -> Result<Element, JsValue> {
+        let item = doc.create_element("button")?;
+        for (name, value) in [
+            ("type", "button"),
+            ("class", "tool shape-item"),
+            ("role", "menuitemradio"),
+            ("aria-checked", "false"),
+            ("tabindex", "-1"),
+            ("data-shape", def.id),
+        ] {
+            item.set_attribute(name, value)?;
+        }
+        let (view, stroked, filled) = shape_icon(def);
+        let svg = doc.create_element_ns(Some(SVG), "svg")?;
+        svg.set_attribute("viewBox", &view)?;
+        svg.set_attribute("aria-hidden", "true")?;
+        for (class, d) in [("shape-stroke", stroked), ("shape-fill", filled)] {
+            if !d.is_empty() {
+                let path = doc.create_element_ns(Some(SVG), "path")?;
+                path.set_attribute("class", class)?;
+                path.set_attribute("d", &d)?;
+                svg.append_child(&path)?;
+            }
+        }
+        item.append_child(&svg)?;
+        let label = doc.create_element("span")?;
+        label.set_text_content(Some(def.name));
+        item.append_child(&label)?;
+        menu.append_child(&item)?;
+        Ok(item)
+    };
+    for def in xtt_doc::shapes::all() {
+        if let Ok(item) = add(def) {
+            items.push((item, def.id));
+        }
+    }
+    if let Some(b) = doc.get_element_by_id("btn-shapes") {
+        set_disabled(&b, false);
+    }
+    items
+}
+
 /// Fit the text editor to its content, by its `data-kind` (the `input` listener calls this).
 pub fn autosize_editor(ta: &HtmlTextAreaElement) {
     match ta.get_attribute("data-kind").as_deref() {
@@ -806,7 +865,8 @@ pub fn autosize_editor(ta: &HtmlTextAreaElement) {
 
 /// Lay out a label editor in its box (`data-box-h`, screen px), keeping the `data-anchor`
 /// side of the text (0 top, ½ middle, 1 bottom) on the box's, as the renderer places it: a
-/// shape's label grows evenly above and below, an arrow's away from its line.
+/// centred label grows evenly above and below, a top one downwards, an arrow's away from
+/// its line.
 /// Returns the content height in screen px.
 pub fn autosize_label(ta: &HtmlTextAreaElement) -> f32 {
     let s = ta.style();

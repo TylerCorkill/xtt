@@ -292,7 +292,7 @@ impl Tools {
             font_size: fs,
             color: self.style.stroke_color,
             text: String::new(),
-            align: None,
+            align: CENTRED,
         });
     }
 }

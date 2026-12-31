@@ -481,12 +481,17 @@ impl Gpu {
                 }
             }
             // overlay last
+            let under = c_idx as u32 + o.mesh_under;
+            if o.mesh_under > 0 {
+                paths(&mut pass, c_idx as u32..under);
+                draws += 1;
+            }
             if !o.shapes.is_empty() {
                 shapes(&mut pass, ov_s0..shapes_total as u32);
                 draws += 1;
             }
-            if !o.mesh.indices.is_empty() {
-                paths(&mut pass, c_idx as u32..idx_total);
+            if under < idx_total {
+                paths(&mut pass, under..idx_total);
                 draws += 1;
             }
             if !o.texts.is_empty() {

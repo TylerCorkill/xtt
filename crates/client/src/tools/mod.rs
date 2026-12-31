@@ -14,15 +14,16 @@ pub mod arrows;
 mod bends;
 pub mod budget;
 pub mod keys;
-mod library;
 pub mod clipboard;
 pub mod commands;
 pub mod draw;
 pub mod edit;
 pub mod ends;
 pub mod geom;
+mod outline;
 pub mod pins;
 pub mod router;
+pub mod library;
 pub mod segments;
 pub mod select;
 #[cfg(test)]
@@ -34,6 +35,7 @@ use crate::store::Store;
 use edit::Editor;
 use geom::*;
 use xtt_doc::geom::{LabelAlign, arrow_label, height_for_label, label_box};
+use xtt_doc::shapes::Label;
 use xtt_doc::{Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
@@ -56,6 +58,8 @@ pub enum Tool {
     Text,
     Sticky,
     Eraser,
+    /// Draws the library shape `Tools::library_shape`, picked from the Shapes menu.
+    Shape,
 }
 
 /// Tools that share one toolbar button (`data-tool-group`), a hover menu and a cycling key.
@@ -86,9 +90,9 @@ impl ToolGroup {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 13] = [
+    pub const ALL: [Tool; 14] = [
         Tool::Select, Tool::Hand, Tool::Rectangle, Tool::RoundedRectangle, Tool::Ellipse, Tool::Diamond,
-        Tool::Line, Tool::Arrow, Tool::DoubleArrow, Tool::Pen, Tool::Text, Tool::Sticky, Tool::Eraser,
+        Tool::Line, Tool::Arrow, Tool::DoubleArrow, Tool::Pen, Tool::Text, Tool::Sticky, Tool::Eraser, Tool::Shape,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -105,6 +109,7 @@ impl Tool {
             Tool::Text => "text",
             Tool::Sticky => "sticky",
             Tool::Eraser => "eraser",
+            Tool::Shape => "shape",
         }
     }
     /// The rectangle variants that share one toolbar button and the R / 2 key, in cycle order.
@@ -145,6 +150,7 @@ impl Tool {
             Tool::Ellipse => Some(ElementKind::Ellipse),
             Tool::Diamond => Some(ElementKind::Diamond),
             Tool::Sticky => Some(ElementKind::Sticky),
+            Tool::Shape => Some(ElementKind::Shape),
             _ => None,
         }
     }
@@ -263,6 +269,7 @@ pub struct UiKey {
     tool: Tool,
     rect_variant: Tool,
     arrow_variant: Tool,
+    library_shape: &'static str,
     tool_lock: bool,
     show_grid: bool,
     style: Style,
@@ -274,6 +281,9 @@ pub struct UiKey {
     can_undo: bool,
     can_redo: bool,
 }
+
+/// A [`TextEdit::align`] centred both ways.
+pub const CENTRED: (LabelAlign, LabelAlign) = (LabelAlign::Middle, LabelAlign::Middle);
 
 /// Text editing session; the UI positions `#text-editor` from this + the camera.
 #[derive(Clone, Debug, PartialEq)]
@@ -290,9 +300,11 @@ pub struct TextEdit {
     pub font_size: f32,
     pub color: Color,
     pub text: String,
-    /// An arrow's label: the sides of the box (across, down) the text is aligned to, which
-    /// stay put as it grows. `None` otherwise.
-    pub align: Option<(LabelAlign, LabelAlign)>,
+    /// How a label sits in its box, `(across, down)`: the sides of the box the text is aligned
+    /// to, which stay put as it grows. A shape's label is centred both ways (a library shape's
+    /// can start at the top left, or at the top), an arrow's is aligned towards its line.
+    /// Text and stickies ignore it.
+    pub align: (LabelAlign, LabelAlign),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -541,6 +553,8 @@ pub struct Tools {
     pub rect_variant: Tool,
     /// Last arrow variant used: what the shared toolbar button shows and A / 6 picks.
     pub arrow_variant: Tool,
+    /// Catalogue id of the shape [`Tool::Shape`] draws (empty until one is picked).
+    pub library_shape: &'static str,
     /// Keep the drawing tool active after creating an element.
     pub tool_lock: bool,
     pub style: Style,
@@ -579,6 +593,7 @@ impl Tools {
             tool: Tool::Select,
             rect_variant: Tool::Rectangle,
             arrow_variant: Tool::Arrow,
+            library_shape: "",
             tool_lock: false,
             style: Style::default(),
             selection: Vec::new(),
@@ -798,6 +813,7 @@ impl Tools {
             tool: self.tool,
             rect_variant: self.rect_variant,
             arrow_variant: self.arrow_variant,
+            library_shape: self.library_shape,
             tool_lock: self.tool_lock,
             show_grid: self.show_grid,
             style: self.style,
@@ -996,7 +1012,7 @@ impl Tools {
         match self.tool {
             Tool::Select => self.select_down(p, ctx),
             Tool::Hand => {}
-            Tool::Rectangle | Tool::RoundedRectangle | Tool::Ellipse | Tool::Diamond | Tool::Sticky => {
+            Tool::Rectangle | Tool::RoundedRectangle | Tool::Ellipse | Tool::Diamond | Tool::Sticky | Tool::Shape => {
                 let kind = self.tool.shape_kind().expect("shape tool");
                 self.state = State::DrawShape { kind, start: self.snap(p.world), start_screen: p.screen, id: None };
             }
@@ -1411,7 +1427,7 @@ impl Tools {
     /// Whether [`Tools::edit_element`] would open an editor for `id`.
     pub fn is_editable_text(store: &Store, id: ElementId) -> bool {
         store.doc.get_live(id).is_some_and(|e| {
-            !e.locked && (matches!(e.kind, ElementKind::Text | ElementKind::Sticky | ElementKind::Arrow) || e.kind.has_label())
+            !e.locked && (matches!(e.kind, ElementKind::Text | ElementKind::Sticky | ElementKind::Arrow) || label_box(e).is_some())
         })
     }
 
@@ -1428,14 +1444,19 @@ impl Tools {
             font_size: e.font_size,
             color: e.stroke_color,
             text: e.text.clone(),
-            align: None,
+            align: CENTRED,
         };
         // The renderer draws labels upright, so the editor isn't rotated either.
         if let Some(l) = arrow_label(e) {
             (edit.origin, edit.size, edit.rotation) = (l.origin, l.size, 0.0);
-            edit.align = Some((l.align_x, l.align_y));
+            edit.align = (l.align_x, l.align_y);
         } else if let Some((origin, size)) = label_box(e) {
             (edit.origin, edit.size, edit.rotation) = (origin, size, 0.0);
+            edit.align = match xtt_doc::shapes::of(e).map(|d| d.label) {
+                Some(Label::TopLeft(_)) => (LabelAlign::Start, LabelAlign::Start),
+                Some(Label::Below) => (LabelAlign::Middle, LabelAlign::Start),
+                _ => CENTRED,
+            };
         }
         edit
     }
@@ -1528,6 +1549,8 @@ impl Tools {
                 if let (Some(m), Some(e)) = (measured, ctx.store.doc.get(edit.id))
                     && !blank
                     && m.y > edit.size.y + 0.5
+                    // A label below a library shape never resizes it.
+                    && height_for_label(e, m.y) > e.transform.h.abs()
                 {
                     let mut t = e.transform;
                     let cy = t.y + t.h / 2.0;
