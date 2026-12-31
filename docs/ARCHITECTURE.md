@@ -139,6 +139,9 @@ registration, production checklist) is `docs/AUTH.md`.
   leave no way between them. The cost of a path is its length plus 60 per bend; equal costs are
   settled by the side left, then the side entered (bottom, top, right, left), then by staying on
   the line halfway between the two ends, then by a fixed direction order.
+* New arrows have `Routing::Elbow`. `tools/arrows.rs` routes them while they are drawn and, through
+  `update_bound_arrows`, when an attached shape changes; only the client making the change
+  routes, and the finished points are what gets stored and sent.
 * `camera.rs` is the shared world↔screen contract (CSS px; renderer applies DPR).
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,

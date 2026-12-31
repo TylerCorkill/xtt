@@ -6,7 +6,7 @@
 
 use super::geom::*;
 use super::*;
-use xtt_doc::Color;
+use xtt_doc::{Bindings, Color, Routing};
 
 /// Live freehand strokes are re-simplified once they reach this many points (BUG-2).
 const LIVE_POINT_BUDGET: usize = xtt_doc::validate::MAX_POINTS / 2;
@@ -42,6 +42,21 @@ impl LiveSync {
             self.points = simplify_to_cap(&self.points, epsilon * 2.0, LIVE_POINT_BUDGET / 2);
         }
     }
+}
+
+/// Bindings of an arrow being drawn, its free end at `end`. Marks the shapes of `from` the
+/// pointer is now more than `tol` outside of; a start shape never left takes neither end.
+fn drawn_bindings(store: &Store, from: &mut [(ElementId, bool)], end: Point, tol: f32) -> Bindings {
+    for (id, left) in from.iter_mut() {
+        *left = *left || !store.doc.get_live(*id).is_some_and(|e| hit_element(e, end, tol));
+    }
+    let start = from.first().filter(|(_, left)| *left).map(|(id, _)| *id);
+    let end = arrows::bind_target(store, end, tol, None).filter(|t| !from.contains(&(*t, false)));
+    Bindings { start, end }
+}
+
+fn is_loop(store: &Store, id: ElementId) -> bool {
+    store.doc.get(id).is_some_and(|e| e.bindings.start.is_some() && e.bindings.start == e.bindings.end)
 }
 
 /// RDP-simplify with `epsilon`, or with the smallest larger epsilon (found by doubling, then
@@ -111,12 +126,13 @@ impl Tools {
             _ => ElementKind::Freehand,
         };
         let start = self.snap(p.world);
-        let mut start_binding = None;
+        let mut from = Vec::new();
         let mut abs = vec![start];
         if kind != ElementKind::Freehand {
             abs.push(start);
             if kind == ElementKind::Arrow {
-                start_binding = arrows::bind_target(ctx.store, start, BIND_DISTANCE_PX / ctx.camera.zoom, None);
+                let under = arrows::bind_targets(ctx.store, start, BIND_DISTANCE_PX / ctx.camera.zoom);
+                from = under.into_iter().map(|id| (id, false)).collect();
             }
         }
         let id = ElementId::new();
@@ -124,15 +140,15 @@ impl Tools {
         let mut fields = self.base_fields(ctx.store, kind);
         fields.push(Field::Transform(t));
         fields.push(Field::Points(rel));
-        if start_binding.is_some() {
-            fields.push(Field::Bindings(xtt_doc::Bindings { start: start_binding, end: None }));
+        if kind == ElementKind::Arrow {
+            fields.push(Field::Routing(Routing::Elbow));
         }
         if let Some(heads) = self.tool.arrowheads() {
             fields.push(Field::Arrowheads(heads));
         }
         self.editor.begin();
         self.editor.create(ctx.store, id, kind, fields);
-        self.state = State::DrawPath { kind, id, abs, start_binding, live: LiveSync::new(p.time_ms) };
+        self.state = State::DrawPath { kind, id, abs, from, live: LiveSync::new(p.time_ms) };
         self.touch();
     }
 
@@ -154,7 +170,7 @@ impl Tools {
                 }
                 State::DrawShape { kind, start, start_screen, id }
             }
-            State::DrawPath { kind, id, mut abs, start_binding, mut live } => {
+            State::DrawPath { kind, id, mut abs, mut from, mut live } => {
                 let zoom = ctx.camera.zoom;
                 if kind == ElementKind::Freehand {
                     let last = *abs.last().expect("points");
@@ -174,32 +190,24 @@ impl Tools {
                     }
                 } else {
                     let mut end = self.snap(p.world);
-                    if p.mods.shift {
+                    // Shift snaps a line's angle; an elbow arrow has none to snap.
+                    if p.mods.shift && kind == ElementKind::Line {
                         end = add(abs[0], snap_angle(sub(end, abs[0]), SNAP_STEP));
                     }
                     abs[1] = end;
-                    let el = ctx.store.doc.get(id).cloned();
+                    let (mut t, mut rel) = path_from_abs(&abs, 0.0);
                     if kind == ElementKind::Arrow
-                        && let Some(mut el) = el
+                        && let Some(mut el) = ctx.store.doc.get(id).cloned()
                     {
-                        let end_binding = arrows::bind_target(ctx.store, end, BIND_DISTANCE_PX / zoom, Some(id));
-                        let b = xtt_doc::Bindings { start: start_binding, end: end_binding };
-                        self.editor.set(ctx.store, id, Field::Bindings(b));
-                        // Snap visual endpoints to bound outlines.
-                        el.bindings = b;
-                        let (t, rel) = path_from_abs(&abs, 0.0);
-                        el.transform = t;
-                        el.points = rel;
-                        let (t, rel) = arrows::routed(ctx.store, &el).unwrap_or((t, el.points.clone()));
-                        self.editor.set(ctx.store, id, Field::Transform(t));
-                        self.editor.set(ctx.store, id, Field::Points(rel));
-                    } else {
-                        let (t, rel) = path_from_abs(&abs, 0.0);
-                        self.editor.set(ctx.store, id, Field::Transform(t));
-                        self.editor.set(ctx.store, id, Field::Points(rel));
+                        el.bindings = drawn_bindings(ctx.store, &mut from, end, BIND_DISTANCE_PX / zoom);
+                        (el.transform, el.points) = (t, rel);
+                        (t, rel) = arrows::elbow(ctx.store, &el).unwrap_or((el.transform, el.points.clone()));
+                        self.editor.set(ctx.store, id, Field::Bindings(el.bindings));
                     }
+                    self.editor.set(ctx.store, id, Field::Transform(t));
+                    self.editor.set(ctx.store, id, Field::Points(rel));
                 }
-                State::DrawPath { kind, id, abs, start_binding, live }
+                State::DrawPath { kind, id, abs, from, live }
             }
             other => other,
         };
@@ -248,7 +256,8 @@ impl Tools {
                     self.editor.set(ctx.store, id, Field::Points(rel));
                     self.editor.commit();
                     self.after_create(id);
-                } else if dist(abs[0], abs[1]) * zoom < 2.0 {
+                } else if dist(abs[0], abs[1]) * zoom < 2.0 && !is_loop(ctx.store, id) {
+                    // A slip. A loop may end where it began: getting out and back is travel.
                     self.editor.set(ctx.store, id, Field::Deleted(true));
                     self.editor.discard();
                 } else {

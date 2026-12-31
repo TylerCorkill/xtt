@@ -70,6 +70,19 @@ impl H {
     fn t_of(&self, id: ElementId) -> Transform {
         self.store.doc.get(id).unwrap().transform
     }
+    /// Give a drawn arrow straight routing and geometry, outside the undo history.
+    fn straighten(&mut self, id: ElementId) {
+        let mut e = self.store.doc.get(id).unwrap().clone();
+        e.routing = Routing::Straight;
+        (e.transform, e.points) = geom::path_from_abs(&arrows::path_ends(&e).unwrap(), 0.0);
+        let (t, pts) = arrows::routed(&self.store, &e).unwrap_or((e.transform, e.points.clone()));
+        let store = &mut self.store;
+        self.tools.editor.derived(|ed| {
+            ed.set(store, id, Field::Routing(Routing::Straight));
+            ed.set(store, id, Field::Transform(t));
+            ed.set(store, id, Field::Points(pts));
+        });
+    }
 }
 
 const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false, meta: false };
@@ -314,6 +327,7 @@ fn arrow_binds_and_follows_shape() {
     h.tool(Tool::Arrow);
     h.drag((50.0, 50.0), (350.0, 50.0), NONE);
     let arrow = h.tools.selection[0];
+    h.straighten(arrow);
     let e = h.store.doc.get(arrow).unwrap().clone();
     assert_eq!(e.bindings.start, Some(a));
     assert_eq!(e.bindings.end, Some(b));
@@ -553,12 +567,14 @@ fn arrow_binds_to_rounded_rect_outline() {
     // Straight across: leaves through the flat right edge.
     h.tool(Tool::Arrow);
     h.drag((50.0, 50.0), (350.0, 50.0), NONE);
+    h.straighten(h.tools.selection[0]);
     let e = h.store.doc.get(h.tools.selection[0]).unwrap().clone();
     assert_eq!((e.bindings.start, e.bindings.end), (Some(a), Some(b)));
     assert!(approx(geom::abs_points(&e)[0].x, 100.0 + arrows::BIND_GAP), "{:?}", e.points);
     // Diagonal into empty space: the start sits BIND_GAP off the rounded corner, not the box corner.
     h.tool(Tool::Arrow);
     h.drag((50.0, 50.0), (600.0, 600.0), NONE);
+    h.straighten(h.tools.selection[0]);
     let e = h.store.doc.get(h.tools.selection[0]).unwrap().clone();
     assert_eq!((e.bindings.start, e.bindings.end), (Some(a), None));
     let s = geom::abs_points(&e)[0];
@@ -1135,4 +1151,339 @@ fn new_box_shapes_get_the_default_fill_and_no_fill_sticks() {
     assert_eq!(h.store.doc.get(id).unwrap().fill_color, xtt_doc::Color::TRANSPARENT);
     let next = h.rect(200.0, 600.0, 50.0, 50.0);
     assert_eq!(h.store.doc.get(next).unwrap().fill_color, xtt_doc::Color::TRANSPARENT);
+}
+
+// ───────────────────────── elbow arrows ─────────────────────────
+
+impl H {
+    fn el(&self, id: ElementId) -> Element {
+        self.store.doc.get(id).unwrap().clone()
+    }
+    fn path(&self, id: ElementId) -> Vec<Point> {
+        geom::abs_points(&self.el(id))
+    }
+    fn ends(&self, id: ElementId) -> (Option<ElementId>, Option<ElementId>) {
+        let b = self.el(id).bindings;
+        (b.start, b.end)
+    }
+    /// Draw with the current tool through `via`, releasing on the last point.
+    fn arrow(&mut self, tool: Tool, via: &[(f32, f32)]) -> ElementId {
+        self.tool(tool);
+        self.down(via[0].0, via[0].1, NONE);
+        for &(x, y) in &via[1..] {
+            self.mv(x, y, NONE);
+        }
+        let &(x, y) = via.last().unwrap();
+        self.up(x, y, NONE);
+        self.tools.selection[0]
+    }
+    /// The arrow is exactly what the router gives for its bindings, upright, with
+    /// horizontal and vertical segments only.
+    #[track_caller]
+    fn assert_elbow(&self, id: ElementId) {
+        let e = self.el(id);
+        assert!(arrows::is_elbow(&e));
+        assert_eq!(e.transform.rotation, 0.0);
+        let path = self.path(id);
+        assert!(path.windows(2).all(|w| approx(w[0].x, w[1].x) || approx(w[0].y, w[1].y)), "{path:?}");
+        let (t, pts) = arrows::elbow(&self.store, &e).unwrap();
+        let want: Vec<Point> = pts.iter().map(|p| pt(t.x + p.x, t.y + p.y)).collect();
+        assert_eq!(path.len(), want.len(), "{path:?} != {want:?}");
+        assert!(path.iter().zip(&want).all(|(a, b)| dist(*a, *b) < 1e-2), "{path:?} != {want:?}");
+    }
+    fn click_select(&mut self, ids: &[ElementId]) {
+        self.tool(Tool::Select);
+        self.tools.select(ids.to_vec());
+    }
+    /// Drag a handle of the selection frame by `(dx, dy)`.
+    fn drag_handle(&mut self, handle: Handle, dx: f32, dy: f32) {
+        let p = self.tools.selection_frame(&self.store).unwrap().handle_pos(handle, self.cam.zoom);
+        self.drag((p.x, p.y), (p.x + dx, p.y + dy), NONE);
+    }
+}
+
+const ARROW_TOOLS: [Tool; 2] = [Tool::Arrow, Tool::DoubleArrow];
+
+/// Two boxes, far apart on both axes, and an elbow arrow between them.
+fn linked() -> (H, ElementId, ElementId, ElementId) {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 100.0, 100.0);
+    let b = h.rect(300.0, 200.0, 100.0, 100.0);
+    let arrow = h.arrow(Tool::Arrow, &[(50.0, 50.0), (350.0, 250.0)]);
+    h.tools.take_ops();
+    (h, a, b, arrow)
+}
+
+#[test]
+fn draw_elbow_arrows_between_shapes_and_empty_board() {
+    for tool in ARROW_TOOLS {
+        let mut h = H::new();
+        let a = h.rect(0.0, 0.0, 100.0, 100.0);
+        let b = h.rect(300.0, 200.0, 100.0, 100.0);
+        let both = h.arrow(tool, &[(50.0, 50.0), (200.0, 100.0), (350.0, 250.0)]);
+        assert_eq!(h.ends(both), (Some(a), Some(b)));
+        assert_eq!(h.path(both), vec![pt(50.0, 100.0), pt(50.0, 250.0), pt(300.0, 250.0)], "tips touch");
+        let out = h.arrow(tool, &[(50.0, 50.0), (200.0, 400.0)]);
+        assert_eq!(h.ends(out), (Some(a), None));
+        assert_eq!(*h.path(out).last().unwrap(), pt(200.0, 400.0));
+        let free = h.arrow(tool, &[(500.0, 500.0), (600.0, 560.0)]);
+        assert_eq!(h.ends(free), (None, None));
+        assert_eq!(h.path(free), vec![pt(500.0, 500.0), pt(500.0, 560.0), pt(600.0, 560.0)]);
+        for id in [both, out, free] {
+            h.assert_elbow(id);
+            assert_eq!(h.el(id).arrowheads, tool.arrowheads().unwrap());
+        }
+    }
+    // The Line tool stays straight.
+    let mut h = H::new();
+    let line = h.arrow(Tool::Line, &[(0.0, 0.0), (100.0, 60.0)]);
+    assert_eq!((h.el(line).routing, h.path(line).len()), (Routing::Straight, 2));
+}
+
+#[test]
+fn self_loop_needs_the_pointer_to_leave_and_come_back() {
+    for tool in ARROW_TOOLS {
+        let mut h = H::new();
+        let a = h.rect(0.0, 0.0, 200.0, 100.0);
+        h.tool(tool);
+        h.down(100.0, 50.0, NONE);
+        h.mv(207.0, 50.0, NONE); // within 8 px of the outline: not left yet
+        let arrow = h.live().into_iter().find(|e| e.kind == ElementKind::Arrow).unwrap().id;
+        assert_eq!(h.ends(arrow), (None, None), "a free arrow until it leaves");
+        h.mv(260.0, 50.0, NONE);
+        assert_eq!(h.ends(arrow), (Some(a), None));
+        h.mv(100.0, 50.0, NONE);
+        h.up(100.0, 50.0, NONE); // released where it began
+        assert_eq!(h.ends(arrow), (Some(a), Some(a)));
+        let want = [(100.0, 0.0), (100.0, -32.0), (232.0, -32.0), (232.0, 50.0), (200.0, 50.0)];
+        assert_eq!(h.path(arrow), want.map(|(x, y)| pt(x, y)));
+        h.assert_elbow(arrow);
+    }
+}
+
+#[test]
+fn a_drag_that_never_leaves_a_shape_attaches_nothing() {
+    let mut h = H::new();
+    h.rect(0.0, 0.0, 200.0, 100.0);
+    let arrow = h.arrow(Tool::Arrow, &[(20.0, 20.0), (207.0, 80.0), (150.0, 80.0)]);
+    assert_eq!(h.ends(arrow), (None, None));
+    assert_eq!((h.path(arrow)[0], *h.path(arrow).last().unwrap()), (pt(20.0, 20.0), pt(150.0, 80.0)));
+}
+
+#[test]
+fn inside_a_container_only_the_box_end_attaches() {
+    let mut h = H::new();
+    h.rect(0.0, 0.0, 600.0, 400.0);
+    let b = h.rect(50.0, 50.0, 100.0, 100.0);
+    let out = h.arrow(Tool::Arrow, &[(100.0, 100.0), (400.0, 300.0)]);
+    assert_eq!(h.ends(out), (Some(b), None));
+    let into = h.arrow(Tool::Arrow, &[(400.0, 200.0), (100.0, 100.0)]);
+    assert_eq!(h.ends(into), (None, Some(b)));
+}
+
+#[test]
+fn a_slip_under_2px_leaves_no_arrow() {
+    let mut h = H::new();
+    h.rect(0.0, 0.0, 100.0, 100.0);
+    for from in [(50.0, 50.0), (500.0, 500.0), (107.5, 50.0)] {
+        h.tool(Tool::Arrow);
+        h.drag(from, (from.0 + 1.0, from.1), NONE);
+    }
+    assert_eq!(h.live().len(), 1);
+}
+
+#[test]
+fn shift_does_not_change_an_elbow_path() {
+    let mut h = H::new();
+    h.tool(Tool::Arrow);
+    h.drag((10.0, 10.0), (200.0, 37.0), SHIFT);
+    assert_eq!(h.path(h.tools.selection[0]), vec![pt(10.0, 10.0), pt(10.0, 37.0), pt(200.0, 37.0)]);
+}
+
+#[test]
+fn elbow_arrows_follow_move_resize_rotate_and_growth_in_one_undo_step() {
+    let (mut h, a, b, arrow) = linked();
+    let check = |h: &mut H, what: &str, change: &dyn Fn(&mut H)| {
+        let shape = h.t_of(b);
+        let path = h.path(arrow);
+        change(h);
+        assert_ne!(h.t_of(b), shape, "{what}: shape unchanged");
+        assert_ne!(h.path(arrow), path, "{what}: arrow unchanged");
+        assert_eq!(h.ends(arrow), (Some(a), Some(b)), "{what}");
+        h.assert_elbow(arrow);
+        h.cmd(Command::Undo);
+        assert_eq!((h.t_of(b), h.path(arrow)), (shape, path), "{what}: one undo");
+    };
+    check(&mut h, "move", &|h| {
+        h.click_select(&[b]);
+        h.drag((370.0, 270.0), (370.0, 420.0), NONE);
+    });
+    check(&mut h, "nudge", &|h| {
+        h.click_select(&[b]);
+        h.cmd(Command::Nudge(0.0, 10.0));
+    });
+    check(&mut h, "resize", &|h| {
+        h.click_select(&[b]);
+        h.drag_handle(Handle::SE, 0.0, 120.0);
+    });
+    check(&mut h, "rotate", &|h| {
+        h.click_select(&[b]);
+        let f = h.tools.selection_frame(&h.store).unwrap();
+        let p = f.handle_pos(Handle::Rotate, 1.0);
+        h.drag((p.x, p.y), (f.c.x + 90.0, f.c.y - 40.0), NONE);
+    });
+    // Growing with a label, a sticky's growth and a text's font size.
+    check(&mut h, "label", &|h| {
+        h.tools.edit_element(&h.store, b);
+        h.commit("a\nb\nc\nd\ne\nf", Some(pt(60.0, 180.0)));
+    });
+    for (tool, what) in [(Tool::Sticky, "sticky"), (Tool::Text, "font size")] {
+        let mut h = H::new();
+        h.tool(tool);
+        h.down(400.0, 300.0, NONE);
+        h.up(400.0, 300.0, NONE);
+        h.commit("hi", Some(pt(80.0, 30.0)));
+        let target = h.live()[0].id;
+        let c = geom::center(&h.t_of(target));
+        let arrow = h.arrow(Tool::Arrow, &[(0.0, 0.0), (c.x, c.y)]);
+        assert_eq!(h.ends(arrow), (None, Some(target)));
+        let (shape, path) = (h.t_of(target), h.path(arrow));
+        if tool == Tool::Sticky {
+            h.tools.edit_element(&h.store, target);
+            h.commit("tall", Some(pt(100.0, 500.0)));
+        } else {
+            h.click_select(&[target]);
+            let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+            h.tools.set_style(&mut ctx, Field::FontSize(96.0));
+        }
+        assert_ne!(h.path(arrow), path, "{what}");
+        h.assert_elbow(arrow);
+        h.cmd(Command::Undo);
+        assert_eq!((h.t_of(target), h.path(arrow)), (shape, path), "{what}: one undo");
+    }
+}
+
+#[test]
+fn deleting_an_attached_shape_keeps_the_end_and_undo_reattaches() {
+    let (mut h, a, b, arrow) = linked();
+    let path = h.path(arrow);
+    h.click_select(&[b]);
+    h.cmd(Command::Delete);
+    h.assert_elbow(arrow);
+    assert_eq!(h.path(arrow).last(), path.last(), "the end stays where it was");
+    assert_eq!(h.ends(arrow), (Some(a), Some(b)), "the binding stays stored");
+    h.cmd(Command::Undo);
+    assert_eq!(h.path(arrow), path);
+    // Attached again: it follows.
+    h.click_select(&[b]);
+    h.drag((370.0, 270.0), (370.0, 420.0), NONE);
+    assert_ne!(h.path(arrow), path);
+    h.assert_elbow(arrow);
+}
+
+#[test]
+fn dragging_an_elbow_arrow_alone_detaches_it_and_keeps_its_path() {
+    let (mut h, _, _, arrow) = linked();
+    let path = h.path(arrow);
+    h.click_select(&[arrow]);
+    h.drag((50.0, 220.0), (70.0, 230.0), NONE);
+    assert_eq!(h.ends(arrow), (None, None));
+    let want: Vec<Point> = path.iter().map(|p| pt(p.x + 20.0, p.y + 10.0)).collect();
+    assert_eq!(h.path(arrow), want);
+}
+
+#[test]
+fn resizing_or_rotating_an_elbow_arrow_routes_it_again() {
+    // Alone: both ends detach and the free arrow is routed between its new ends.
+    let (mut h, a, b, arrow) = linked();
+    let before = h.el(arrow);
+    h.click_select(&[arrow]);
+    h.drag_handle(Handle::SE, 60.0, 40.0);
+    assert_eq!(h.ends(arrow), (None, None));
+    assert_eq!(h.path(arrow).last(), Some(&pt(360.0, 290.0)));
+    h.assert_elbow(arrow);
+    h.cmd(Command::Undo);
+    assert_eq!((h.path(arrow), h.ends(arrow)), (geom::abs_points(&before), (Some(a), Some(b))));
+
+    // With one of its shapes: only the other end detaches.
+    h.click_select(&[arrow, a]);
+    h.drag_handle(Handle::SE, 60.0, 40.0);
+    assert_eq!(h.ends(arrow), (Some(a), None));
+    h.assert_elbow(arrow);
+    h.cmd(Command::Undo);
+    assert_eq!((h.path(arrow), h.ends(arrow)), (geom::abs_points(&before), (Some(a), Some(b))));
+
+    // With both, resized then rotated: it stays attached and upright.
+    for handle in [Handle::SE, Handle::Rotate] {
+        h.click_select(&[a, b, arrow]);
+        let shape = h.t_of(b);
+        h.drag_handle(handle, 80.0, 60.0);
+        assert_ne!(h.t_of(b), shape);
+        assert_eq!(h.ends(arrow), (Some(a), Some(b)), "{handle:?}");
+        h.assert_elbow(arrow);
+        h.cmd(Command::Undo);
+        assert_eq!((h.t_of(b), h.path(arrow)), (shape, geom::abs_points(&before)), "{handle:?}");
+    }
+
+    // Rotated in a group without its shapes: detached, ends turned, routed with no rotation.
+    let other = h.rect(600.0, 0.0, 50.0, 50.0);
+    h.click_select(&[arrow, other]);
+    h.drag_handle(Handle::Rotate, 120.0, 90.0);
+    assert_eq!(h.ends(arrow), (None, None));
+    assert_ne!(h.path(arrow).first(), geom::abs_points(&before).first());
+    h.assert_elbow(arrow);
+
+    // Escape puts the bindings back too.
+    h.cmd(Command::Undo);
+    h.click_select(&[arrow]);
+    let p = h.tools.selection_frame(&h.store).unwrap().handle_pos(Handle::SE, 1.0);
+    h.down(p.x, p.y, NONE);
+    h.mv(p.x + 50.0, p.y + 50.0, NONE);
+    h.ev(InputEvent::KeyDown { key: "Escape".into(), code: "Escape".into(), mods: NONE, repeat: false });
+    assert_eq!((h.path(arrow), h.ends(arrow)), (geom::abs_points(&before), (Some(a), Some(b))));
+}
+
+#[test]
+fn copied_and_duplicated_elbow_arrows_follow_the_copies() {
+    for duplicate in [true, false] {
+        let (mut h, a, b, arrow) = linked();
+        h.click_select(&[a, b, arrow]);
+        if duplicate {
+            h.cmd(Command::Duplicate);
+        } else {
+            let json = h.tools.copy_selection(&h.store).unwrap();
+            let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+            h.tools.paste(&mut ctx, &json);
+        }
+        let copies = h.tools.selection.clone();
+        let copy = *copies.iter().find(|id| h.el(**id).kind == ElementKind::Arrow).unwrap();
+        assert_ne!(copy, arrow);
+        let (start, end) = h.ends(copy);
+        assert!(copies.contains(&start.unwrap()) && copies.contains(&end.unwrap()));
+        h.assert_elbow(copy);
+        let (original, path) = (h.path(arrow), h.path(copy));
+        h.click_select(&[end.unwrap()]);
+        let t = h.t_of(end.unwrap());
+        h.drag((t.x + t.w, t.y + 30.0), (t.x + t.w, t.y + 200.0), NONE);
+        assert_ne!(h.path(copy), path);
+        assert_eq!(h.path(arrow), original);
+        h.assert_elbow(copy);
+    }
+}
+
+#[test]
+fn moving_a_shape_routes_only_its_own_arrows() {
+    let (mut h, _, b, arrow) = linked();
+    h.rect(0.0, 500.0, 100.0, 100.0);
+    h.rect(300.0, 700.0, 100.0, 100.0);
+    let other = h.arrow(Tool::Arrow, &[(50.0, 550.0), (350.0, 750.0)]);
+    // A path the router would never give: it survives only if it isn't routed.
+    let op = xtt_doc::ops::set(&mut h.store.doc, OTHER, other, Field::Points(vec![pt(0.0, 0.0), pt(7.0, 9.0)]));
+    h.store.apply(&op);
+    h.tools.take_ops();
+    h.click_select(&[b]);
+    h.drag((370.0, 270.0), (370.0, 320.0), NONE);
+    let ops = h.tools.take_ops();
+    assert!(ops.iter().any(|o| matches!(o, Op::Set { id, field: Field::Points(_), .. } if *id == arrow)));
+    assert!(ops.iter().all(|o| !matches!(o, Op::Set { id, .. } if *id == other)));
 }

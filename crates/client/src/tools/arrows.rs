@@ -1,11 +1,13 @@
 //! Arrow bindings: arrows attach to shapes under their start/end point and are
-//! re-routed (locally, as normal undoable ops) whenever a bound shape moves.
+//! re-routed (locally, as normal undoable ops) whenever a bound shape moves. Straight
+//! arrows aim at the other end; elbow arrows ([`Routing::Elbow`]) take the router's path.
 
 use super::geom::*;
+use super::router::{End, route};
 use super::{Ctx, Tools};
 use crate::store::Store;
 use std::collections::HashSet;
-use xtt_doc::{Element, ElementId, Field, Point, Transform, paint_cmp};
+use xtt_doc::{Bindings, Element, ElementId, ElementKind, Field, Point, Routing, Transform, paint_cmp};
 use xtt_protocol::Rect;
 
 /// Gap between an arrow tip and the bound shape's outline (world units).
@@ -13,17 +15,48 @@ pub const BIND_GAP: f32 = 4.0;
 
 /// Topmost bindable element (not a path) under `p`.
 pub fn bind_target(store: &Store, p: Point, tol: f32, exclude: Option<ElementId>) -> Option<ElementId> {
+    bind_targets(store, p, tol).into_iter().find(|id| Some(*id) != exclude)
+}
+
+/// Every bindable element under `p`, topmost first.
+pub fn bind_targets(store: &Store, p: Point, tol: f32) -> Vec<ElementId> {
     let r = Rect { x: p.x - tol, y: p.y - tol, w: 2.0 * tol, h: 2.0 * tol };
     store
         .query(r)
         .into_iter()
         .rev()
-        .find(|e| Some(e.id) != exclude && !is_path_kind(e.kind) && hit_element(e, p, tol))
+        .filter(|e| !is_path_kind(e.kind) && hit_element(e, p, tol))
         .map(|e| e.id)
+        .collect()
 }
 
 fn live(store: &Store, id: Option<ElementId>) -> Option<&Element> {
     id.and_then(|id| store.doc.get_live(id))
+}
+
+pub fn is_elbow(e: &Element) -> bool {
+    e.kind == ElementKind::Arrow && e.routing == Routing::Elbow
+}
+
+/// First and last point of a path element in world coordinates, rotation applied.
+pub fn path_ends(e: &Element) -> Option<[Point; 2]> {
+    let pts = abs_points(e);
+    let c = center(&e.transform);
+    let at = |p: &Point| rotate_about(*p, c, e.transform.rotation);
+    (pts.len() >= 2).then(|| [at(&pts[0]), at(&pts[pts.len() - 1])])
+}
+
+/// Elbow geometry for `arrow`: each end on its live bound shape, else where it is now.
+/// Upright, whatever the arrow's rotation was.
+pub fn elbow(store: &Store, arrow: &Element) -> Option<(Transform, Vec<Point>)> {
+    let [from, to] = path_ends(arrow)?;
+    let end = |id, free| match live(store, id) {
+        Some(e) => End::Shape { kind: e.kind, transform: e.transform },
+        None => End::Free(free),
+    };
+    let (start, finish) = (end(arrow.bindings.start, from), end(arrow.bindings.end, to));
+    let same_shape = matches!(start, End::Shape { .. }) && arrow.bindings.start == arrow.bindings.end;
+    Some(path_from_abs(&route(start, finish, same_shape), 0.0))
 }
 
 /// Geometry for `arrow` with endpoints snapped to its bound shapes' outlines.
@@ -36,6 +69,9 @@ pub fn routed(store: &Store, arrow: &Element) -> Option<(Transform, Vec<Point>)>
     }
     if a.is_none() && b.is_none() {
         return None;
+    }
+    if is_elbow(arrow) {
+        return elbow(store, arrow);
     }
     let c = center(&arrow.transform);
     let mut pts: Vec<Point> =
@@ -83,4 +119,24 @@ pub fn update_bound_arrows(tools: &mut Tools, ctx: &mut Ctx, moved: &[ElementId]
             }
         }
     });
+}
+
+/// Route an elbow arrow that is being resized or rotated, `origin` being the arrow as the
+/// gesture found it and `ends` where its ends are now. An end whose shape isn't in
+/// `selected` is detached, as dragging does.
+pub(crate) fn reshape_elbow(
+    tools: &mut Tools,
+    ctx: &mut Ctx,
+    origin: &Element,
+    selected: &HashSet<ElementId>,
+    ends: [Point; 2],
+) {
+    let keep = |id: Option<ElementId>| id.filter(|id| selected.contains(id));
+    let mut arrow = origin.clone();
+    arrow.bindings = Bindings { start: keep(origin.bindings.start), end: keep(origin.bindings.end) };
+    (arrow.transform, arrow.points) = path_from_abs(&ends, 0.0);
+    let Some((t, pts)) = elbow(ctx.store, &arrow) else { return };
+    tools.editor.set(ctx.store, origin.id, Field::Bindings(arrow.bindings));
+    tools.editor.set(ctx.store, origin.id, Field::Transform(t));
+    tools.editor.set(ctx.store, origin.id, Field::Points(pts));
 }

@@ -281,7 +281,7 @@ pub(crate) fn resize_elements(
     from_center: bool,
 ) {
     let map = resize_map(frame, handle, p, keep_aspect, from_center);
-    for e in origins {
+    for e in origins.iter().filter(|e| !arrows::is_elbow(e)) {
         let (t, pts) = resized(e, frame, &map);
         tools.editor.set(ctx.store, e.id, Field::Transform(t));
         if let Some(pts) = pts {
@@ -289,6 +289,30 @@ pub(crate) fn resize_elements(
         }
         if e.kind == ElementKind::Text {
             tools.editor.set(ctx.store, e.id, Field::FontSize((e.font_size * map.sy.abs()).max(1.0)));
+        }
+    }
+    reshape_elbows(tools, ctx, origins, |e| {
+        let (transform, points) = resized(e, frame, &map);
+        let points = points.unwrap_or_default();
+        arrows::path_ends(&Element { transform, points, ..e.clone() })
+    });
+}
+
+/// Elbow arrows aren't scaled or turned: they are routed again between where `ends` puts
+/// their ends. Runs after the other elements, so the shapes they stay on are up to date.
+fn reshape_elbows(
+    tools: &mut Tools,
+    ctx: &mut Ctx,
+    origins: &[Element],
+    ends: impl Fn(&Element) -> Option<[Point; 2]>,
+) {
+    if !origins.iter().any(arrows::is_elbow) {
+        return;
+    }
+    let selected = origins.iter().map(|e| e.id).collect();
+    for e in origins.iter().filter(|e| arrows::is_elbow(e)) {
+        if let Some(ends) = ends(e) {
+            arrows::reshape_elbow(tools, ctx, e, &selected, ends);
         }
     }
 }
@@ -327,13 +351,16 @@ pub fn resized(e: &Element, frame: &Frame, map: &ScaleMap) -> (Transform, Option
 }
 
 pub(crate) fn rotate_elements(tools: &mut Tools, ctx: &mut Ctx, frame: &Frame, origins: &[Element], delta: f32) {
-    for e in origins {
+    for e in origins.iter().filter(|e| !arrows::is_elbow(e)) {
         let t = e.transform;
         let c = rotate_about(center(&t), frame.c, delta);
         let rotation = normalize_angle(t.rotation + delta);
         let nt = Transform { x: c.x - t.w / 2.0, y: c.y - t.h / 2.0, rotation, ..t };
         tools.editor.set(ctx.store, e.id, Field::Transform(nt));
     }
+    reshape_elbows(tools, ctx, origins, |e| {
+        arrows::path_ends(e).map(|ends| ends.map(|q| rotate_about(q, frame.c, delta)))
+    });
 }
 
 pub fn normalize_angle(a: f32) -> f32 {
