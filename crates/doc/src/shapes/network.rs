@@ -64,7 +64,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "net.router",
         name: "Router",
-        words: "gateway routing layer3 network",
+        words: "gateway routing layer3 network layer 3",
         width: 80.0,
         height: 80.0,
         outline: circles!((40.0, 40.0, 40.0)),
@@ -97,7 +97,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "net.switch",
         name: "Switch",
-        words: "layer2 ethernet network",
+        words: "layer2 ethernet network layer 2",
         width: 116.0,
         height: 56.0,
         outline: rounded!((0.0, 0.0, 116.0, 56.0, 6.0)),
@@ -196,7 +196,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "net.access-point",
         name: "Access point",
-        words: "ap wifi wireless wlan hotspot",
+        words: "ap wifi wireless wlan hotspot antenna",
         width: 96.0,
         height: 76.0,
         outline: rounded!((10.0, 52.0, 76.0, 24.0, 6.0)),
@@ -214,12 +214,13 @@ const SHAPES: &[ShapeDef] = &[
         details: circles!((48.0, 44.0, 3.5), (24.0, 64.0, 2.5), (33.0, 64.0, 2.5)),
         pins: &four((48.0, 0.0), (86.0, 64.0), (48.0, 76.0), (10.0, 64.0)),
         pins_only: true,
+        attach_box: true,
         ..BELOW
     },
     ShapeDef {
         id: "net.modem",
         name: "Modem",
-        words: "uplink dsl cable isp",
+        words: "uplink dsl cable isp signal",
         width: 108.0,
         height: 52.0,
         outline: rounded!((0.0, 0.0, 108.0, 52.0, 6.0)),
@@ -240,7 +241,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "net.lan",
         name: "LAN",
-        words: "local area network bus subnet ethernet",
+        words: "local area network bus subnet ethernet segment",
         width: 144.0,
         height: 72.0,
         outline: rounded!(
@@ -276,7 +277,7 @@ const SHAPES: &[ShapeDef] = &[
         outline: CLOUD,
         label: centred(22.0, 22.0, 100.0, 60.0),
         // The mock's points are off its cloud: these are its top, rightmost and leftmost.
-        pins: &four((62.846, 2.041), (138.895, 61.79), (72.0, 84.0), (7.305, 56.03)),
+        pins: &four((62.846, 2.041), (138.895, 62.0), (72.0, 84.0), (7.305, 56.0)),
         ..ShapeDef::DEFAULT
     },
     ShapeDef {
@@ -425,7 +426,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "net.data-store",
         name: "Data store",
-        words: "dfd database repository storage",
+        words: "dfd database repository storage data flow file",
         width: 144.0,
         height: 44.0,
         outline: &[Move(0.0, 0.0), Line(144.0, 0.0), Line(144.0, 44.0), Line(0.0, 44.0), Close],
@@ -438,7 +439,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "net.process",
         name: "Data process",
-        words: "dfd function transform bubble",
+        words: "dfd function transform bubble data flow",
         width: 96.0,
         height: 96.0,
         outline: circles!((48.0, 48.0, 48.0)),
@@ -450,7 +451,7 @@ const SHAPES: &[ShapeDef] = &[
     ShapeDef {
         id: "net.trust-boundary",
         name: "Trust boundary",
-        words: "threat model zone perimeter dmz private",
+        words: "threat model zone perimeter dmz private frame",
         width: 312.0,
         height: 200.0,
         outline: &[Move(0.0, 0.0), Line(312.0, 0.0), Line(312.0, 200.0), Line(0.0, 200.0), Close],
