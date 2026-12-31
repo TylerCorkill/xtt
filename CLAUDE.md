@@ -71,6 +71,11 @@ Event list (add each new event here):
 | `signin-done` | `provider` | A signed-in user is next seen in that tab, within 20 minutes of the start and after any two-factor code (`scripts/signin-stats.ts`) |
 | `signin-error` | `code`: an own key of `ERRORS` in `scripts/auth.ts` | `/login` shows an error from `#error=`, or a submitted two-factor code fails |
 | `totp-change` | `on`: `true` or `false` | The server accepts turning two-factor on or off |
+| `share-open` | `from`: `board` or `boards` | A share dialog opens, on the board page or `/boards` |
+| `link-copy` | `from`: `board` or `boards`; `kind`: `board` or `invite` | A copy button or menu item copies a link (not when the copy fails, or for Ctrl+C by hand) |
+| `invite-create` | none | The server returns a new invite link |
+| `invite-join` | `result`: `ok`, `expired`, `revoked`, `not_found` or `error` | "Join board" gets an answer (nothing for a 401, which goes to sign-in) |
+| `visibility-change` | `to`: `public` or `private` | The server accepts a visibility change, on the board page or `/boards` |
 
 ## Architecture
 

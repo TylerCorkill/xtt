@@ -53,7 +53,9 @@ export function copyText(text: string, done: () => void, input?: HTMLInputElemen
   const viaInput = () => {
     if (!input) { fallback?.(); return; }
     input.focus(); input.select();
-    try { document.execCommand('copy'); done(); } catch { toast('Press Ctrl+C to copy', 'info'); }
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch { /* reported below */ }
+    if (copied) done(); else toast('Press Ctrl+C to copy', 'info');
   };
   if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, viaInput);
   else viaInput();

@@ -6,6 +6,7 @@
  *
  * State lives in the query string (?page=&filter=&q=), so reload and back work; the
  * grid/list choice is remembered in localStorage. */
+import { track } from './analytics';
 import {
   api as call, boardTitle, errorCode, fmtAgo, fmtWhen, roleLabel, visLabel,
   type ApiResult, type BoardPage, type BoardPatch, type BoardSummary, type Invite, type Members, type Visibility,
@@ -391,7 +392,10 @@ menu.addEventListener('click', (e) => {
 });
 
 function copy(text: string, input?: HTMLInputElement) {
-  copyText(text, () => toast('Link copied', 'success'), input, () => toast('Couldn’t copy the link', 'error'));
+  copyText(text, () => {
+    toast('Link copied', 'success');
+    track('link-copy', { from: 'boards', kind: 'board' });
+  }, input, () => toast('Couldn’t copy the link', 'error'));
 }
 
 /* ---- Dialogs ---- */
@@ -451,6 +455,7 @@ function setVisibility(v: Visibility) {
   all('#share-access [data-visibility]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.visibility === v)));
 }
 function openShare(b: BoardSummary, from: HTMLElement | null) {
+  if (shareDialog.open) return;
   sharing = b;
   byId('share-title').textContent = 'Share “' + boardTitle(b) + '”';
   shareUrl.value = location.origin + boardUrl(b);
@@ -458,6 +463,7 @@ function openShare(b: BoardSummary, from: HTMLElement | null) {
   byId('share-counts').textContent = '';
   setVisibility(b.visibility);
   openDialog(shareDialog, from);
+  track('share-open', { from: 'boards' });
   shareUrl.select();
   Promise.all([call<Members>('GET', api(b) + '/members'), call<{ invites: Invite[] }>('GET', api(b) + '/invites')]).then(([mr, ir]) => {
     if (sharing !== b || !mr.ok || !ir.ok) return;
@@ -469,14 +475,16 @@ function openShare(b: BoardSummary, from: HTMLElement | null) {
 byId('share-copy').addEventListener('click', () => copy(shareUrl.value, shareUrl));
 function pickVisibility(btn: HTMLElement) {
   const b = sharing, v = btn.dataset.visibility as Visibility;
-  if (!b || v === b.visibility) return;
-  const prev = b.visibility;
+  /* The option shown as chosen, which may still be waiting for the server. */
+  if (!b || btn.getAttribute('aria-checked') === 'true') return;
   setVisibility(v);
+  const revert = () => { if (sharing === b) setVisibility(b.visibility); };
   call<BoardPatch>('PATCH', api(b), { visibility: v }).then((res) => {
-    if (!res.ok) { setVisibility(prev); return failed('change access', res); }
+    if (!res.ok) { revert(); return failed('change access', res); }
+    track('visibility-change', { to: v });
     update(b, { visibility: res.data.visibility });
     toast(v === 'private' ? 'Board is now private' : 'Anyone with the link can open this board', 'success');
-  }, () => { setVisibility(prev); failed('change access'); });
+  }, () => { revert(); failed('change access'); });
 }
 all('#share-access [data-visibility]').forEach((btn) => btn.addEventListener('click', () => pickVisibility(btn)));
 radioKeys(byId('share-access'), pickVisibility);

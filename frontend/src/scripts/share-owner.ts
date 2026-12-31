@@ -2,6 +2,7 @@
  * delete). Plain DOM over the JSON API in crates/server/src/accounts/; it never touches
  * canvas state, so it stays out of the wasm client. Non-owners see the share dialog
  * unchanged apart from the description line. */
+import { track } from './analytics';
 import { api, errorCode, type ApiResult, type BoardInfo, type BoardPatch, type Invite, type Members, type NewInvite, type Visibility } from './auth';
 import { all, byId, copyText, req, toast } from './dom';
 
@@ -150,8 +151,10 @@ if (dialog && owner) {
       const prev: Visibility = v === 'private' ? 'public' : 'private';
       setVisibility(v);
       api<BoardPatch>('PATCH', base(id), { visibility: v }).then((res) => {
-        if (res.ok) toast(v === 'private' ? 'Board is now private' : 'Anyone with the link can open this board', 'success');
-        else { setVisibility(prev); failed('change access', res); }
+        if (res.ok) {
+          track('visibility-change', { to: v });
+          toast(v === 'private' ? 'Board is now private' : 'Anyone with the link can open this board', 'success');
+        } else { setVisibility(prev); failed('change access', res); }
       }, () => { setVisibility(prev); failed('change access'); });
     });
   });
@@ -173,6 +176,7 @@ if (dialog && owner) {
     api<NewInvite>('POST', base(id) + '/invites').then((res) => {
       create.disabled = false;
       if (!res.ok) return failed('create an invite link', res);
+      track('invite-create');
       inviteUrl.value = location.origin + res.data.url;
       inviteNew.dataset.invite = res.data.id;
       inviteNew.hidden = false;
@@ -182,7 +186,10 @@ if (dialog && owner) {
   });
 
   byId('share-invite-copy').addEventListener('click', () => {
-    copyText(inviteUrl.value, () => toast('Link copied', 'success'), inviteUrl);
+    copyText(inviteUrl.value, () => {
+      toast('Link copied', 'success');
+      track('link-copy', { from: 'board', kind: 'invite' });
+    }, inviteUrl);
   });
 
   const del = byId<HTMLButtonElement>('share-delete');
