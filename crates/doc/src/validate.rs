@@ -48,6 +48,18 @@ fn coords(p: &Point, name: &'static str) -> Result<(), ValidationError> {
     num(p.y, name, -MAX_COORD, MAX_COORD)
 }
 
+/// The rule for a catalogue shape id, held by boards and by the catalogue itself: at most
+/// [`MAX_SHAPE_ID_BYTES`] of `a-z`, `0-9`, `.`, `-` and `_`. Empty passes: no shape.
+pub fn shape_id(id: &str) -> Result<(), ValidationError> {
+    if id.len() > MAX_SHAPE_ID_BYTES {
+        return Err(ValidationError::TooLarge("shape"));
+    }
+    if !id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_')) {
+        return Err(ValidationError::OutOfRange("shape"));
+    }
+    Ok(())
+}
+
 impl Field {
     pub fn validate(&self) -> Result<(), ValidationError> {
         use ValidationError as E;
@@ -75,10 +87,7 @@ impl Field {
                 num(p.x, "anchor", 0.0, 1.0)?;
                 num(p.y, "anchor", 0.0, 1.0)
             }),
-            Field::Shape(s) if s.len() > MAX_SHAPE_ID_BYTES => Err(E::TooLarge("shape")),
-            Field::Shape(s) if !s.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_')) => {
-                Err(E::OutOfRange("shape"))
-            }
+            Field::Shape(s) => shape_id(s),
             Field::Text(s) if s.len() > MAX_TEXT_BYTES => Err(E::TooLarge("text")),
             Field::StrokeWidth(v) => num(*v, "stroke_width", 0.0, MAX_STROKE_WIDTH),
             Field::Opacity(v) => num(*v, "opacity", 0.0, 1.0),

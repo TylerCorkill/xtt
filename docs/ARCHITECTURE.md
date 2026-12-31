@@ -29,6 +29,17 @@ Releasing a change to the stored format is in [`RELEASE.md`](RELEASE.md).
 | `xtt-server` | native | HTTP/WS, board actors, persistence | Eng 1 |
 | `xtt-client` | wasm32 | app, tools, net, store, render, ui | Eng 2/3/4 |
 
+## Shape catalogue
+`crates/doc/src/shapes/` describes each library shape once, for the client and the server
+([ADR 0039](arch/0039-shape-catalogue-in-the-shared-doc-crate.md)). A `Shape` element stores
+only an id (`flow.database`); `shapes::of` finds its `ShapeDef`, and an unknown or empty id
+finds nothing, so it stays a rectangle. Entries are Rust constants in the coordinates of their
+default size; `ShapeDef::geometry`, `label_area` and `attachments` stretch them to a box.
+To add a pack: write `shapes/<pack>.rs` with a `pub const PACK: Pack`, then add its `mod` line
+and its line in `shapes::PACKS`, in the order given there. The tests in `shapes/tests.rs` run
+over every entry. Ids are permanent once released. Entries that exist only for tests are in
+`shapes/testing.rs` (feature `testing`).
+
 ## Consistency model
 * Element fields are **LWW registers** stamped `(lamport, client_id)`; `Document::apply` is
   commutative/idempotent → all replicas converge regardless of order. Deletion is a tombstone field.
