@@ -252,3 +252,35 @@ fn a_queued_arrow_a_peer_has_taken_over_is_skipped() {
         h.assert_elbow(f.arrows[1]);
     }
 }
+
+#[test]
+fn a_duplicate_spreads_its_routes_over_frames() {
+    let mut f = fan(TINY);
+    let h = &mut f.h;
+    h.cmd(Command::SelectAll);
+    frame(h, |h| h.cmd(Command::Duplicate));
+    assert!(h.tools.routes.pending(), "not all in one frame");
+    finish(h);
+    h.cmd(Command::Undo);
+    assert_eq!(h.live().len(), 10, "the copies and their routes are one undo step");
+}
+
+#[test]
+fn switching_to_elbow_spreads_its_routes_over_frames() {
+    let mut f = fan(TINY);
+    let h = &mut f.h;
+    h.tools.select(f.arrows.to_vec());
+    let set = |h: &mut H, routing| {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.set_style(&mut ctx, Field::Routing(routing));
+    };
+    frame(h, |h| set(h, Routing::Straight));
+    finish(h);
+    frame(h, |h| set(h, Routing::Elbow));
+    assert!(h.tools.routes.pending(), "not all in one frame");
+    finish(h);
+    for (arrow, wall) in f.arrows.into_iter().zip(f.walls) {
+        h.assert_elbow(arrow);
+        h.assert_around(arrow, wall);
+    }
+}

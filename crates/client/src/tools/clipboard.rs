@@ -156,9 +156,8 @@ impl Tools {
             // Bends are board positions, so they move too. Ones the server would refuse are
             // dropped, and the arrow still pastes.
             let bends = e.waypoints.iter().map(|p| pt(p.x + offset.x, p.y + offset.y)).collect();
-            let bends = Some(Field::Waypoints(bends))
-                .filter(|f| f.validate().is_ok())
-                .unwrap_or_else(|| Field::Waypoints(Vec::new()));
+            let valid = |field: Field, or: Field| if field.validate().is_ok() { field } else { or };
+            let bends = valid(Field::Waypoints(bends), Field::Waypoints(Vec::new()));
             let fields = vec![
                 Field::Transform(t),
                 Field::Points(e.points),
@@ -175,8 +174,8 @@ impl Tools {
                 Field::Arrowheads(e.arrowheads),
                 Field::Routing(e.routing),
                 bends,
-                Field::Anchors(anchors),
-                Field::Shape(e.shape),
+                valid(Field::Anchors(anchors), Field::Anchors(Anchors::default())),
+                valid(Field::Shape(e.shape), Field::Shape(String::new())),
             ];
             self.editor.create(ctx.store, id, e.kind, fields);
             new_ids.push(id);
@@ -186,8 +185,9 @@ impl Tools {
         }
         self.selection = new_ids.clone();
         // `paste` comes straight from the app, so nothing after this routes.
+        self.routes.defer();
         self.release(ctx, &new_ids);
-        self.editor.commit();
+        self.commit_release(ctx);
         self.touch();
         true
     }

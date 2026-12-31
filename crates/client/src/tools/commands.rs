@@ -186,7 +186,10 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
         }
         Command::Paste => tools.request(UiRequest::ReadClipboard),
         Command::Duplicate => {
-            // First: it cancels any gesture, and the copies' undo step must not be that.
+            if tools.selected_elements(ctx.store).is_empty() {
+                return;
+            }
+            // Next: it cancels any gesture, and the copies' undo step must not be that.
             tools.set_tool(Tool::Select, ctx);
             let ids: Vec<ElementId> = tools.selected_elements(ctx.store).iter().map(|e| e.id).collect();
             if ids.is_empty() {
@@ -197,8 +200,9 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
             tools.editor.begin();
             tools.editor.apply_ops(ctx.store, ops);
             tools.select(new_ids.clone());
+            tools.routes.defer();
             tools.release(ctx, &new_ids);
-            tools.editor.commit();
+            tools.commit_release(ctx);
         }
         Command::SelectAll => {
             let ids = ctx.store.doc.visible_sorted().into_iter().filter(|e| !e.locked).map(|e| e.id).collect();

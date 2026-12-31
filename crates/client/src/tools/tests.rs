@@ -1778,6 +1778,47 @@ fn switching_to_elbow_goes_around_a_shape() {
     h.assert_elbow(id);
 }
 
+#[test]
+fn duplicate_with_nothing_selected_keeps_the_tool() {
+    let mut h = H::new();
+    h.rect(0.0, 0.0, 50.0, 50.0);
+    for tool in [Tool::Rectangle, Tool::Hand] {
+        h.tool(tool);
+        h.tools.select(Vec::new());
+        h.cmd(Command::Duplicate);
+        assert_eq!(h.tools.tool, tool);
+    }
+}
+
+#[test]
+fn a_path_with_too_many_bends_to_save_is_written_without_them() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    h.tools.editor.begin();
+    let bends: Vec<Point> = (0..65).map(|i| pt(i as f32, i as f32)).collect();
+    let t = h.t_of(a);
+    arrows::write_path(&mut h.tools.editor, &mut h.store, a, t, vec![pt(0.0, 0.0), pt(1.0, 1.0)], bends);
+    h.tools.editor.commit();
+    assert!(h.store.doc.get(a).unwrap().waypoints.is_empty());
+    assert!(h.tools.take_ops().iter().all(|op| op.validate().is_ok()));
+}
+
+#[test]
+fn pasted_pins_and_shape_ids_the_server_would_refuse_are_dropped() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    h.tools.select(vec![a]);
+    let mut json: serde_json::Value = serde_json::from_str(&h.tools.copy_selection(&h.store).unwrap()).unwrap();
+    json["elements"][0]["anchors"] = serde_json::json!({ "start": { "x": 3.0, "y": 0.0 }, "end": null });
+    json["elements"][0]["shape"] = "Not An Id".into();
+    let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+    h.tools.paste(&mut ctx, &json.to_string());
+    let copy = h.store.doc.get(h.tools.selection[0]).unwrap();
+    assert_ne!(copy.id, a);
+    assert!(copy.anchors.start.is_none() && copy.shape.is_empty());
+    assert!(h.tools.take_ops().iter().all(|op| op.validate().is_ok()));
+}
+
 mod avoid;
 mod carry;
 mod dots;

@@ -12,6 +12,7 @@ use super::router::{End, MARGIN, count_routing, route, route_around};
 use super::{Ctx, Tools};
 use crate::store::Store;
 use std::collections::{BTreeSet, HashSet};
+use xtt_doc::validate::MAX_WAYPOINTS;
 use xtt_doc::{
     Anchors, Bindings, Element, ElementId, ElementKind, Field, FieldTag, Point, Routing, Transform, paint_cmp,
 };
@@ -251,15 +252,20 @@ pub(crate) fn back_on_automatic(store: &Store, arrow: &Element, tolerance: f32) 
 }
 
 /// Write an arrow's path: Transform, Points and Waypoints, all three with consecutive stamps
-/// whenever any of them changes, so that one writer's whole path wins.
+/// whenever any of them changes, so that one writer's whole path wins. A path with more bends
+/// than can be saved is written without any (the server would refuse the whole batch): it
+/// stays as drawn, and xtt chooses the route again.
 pub(crate) fn write_path(
     ed: &mut Editor,
     store: &mut Store,
     id: ElementId,
     t: Transform,
     pts: Vec<Point>,
-    waypoints: Vec<Point>,
+    mut waypoints: Vec<Point>,
 ) {
+    if waypoints.len() > MAX_WAYPOINTS {
+        waypoints.clear();
+    }
     if store.doc.get(id).is_some_and(|a| a.transform != t || a.points != pts || a.waypoints != waypoints) {
         ed.set_forced(store, id, Field::Transform(t));
         ed.set_forced(store, id, Field::Points(pts));
@@ -342,7 +348,7 @@ pub(crate) fn merge_bends(ed: &mut Editor, store: &mut Store, id: ElementId) {
     let Some(arrow) = store.doc.get_live(id).filter(|a| is_hand_placed(a)) else { return };
     let path: Vec<Point> = arrow.points.iter().map(|p| arrow.local_to_world(*p)).collect();
     let merged = bends::tidy(&path);
-    if merged.len() < path.len() {
+    if merged.len() < path.len() && merged.len() <= MAX_WAYPOINTS + 2 {
         let (t, points) = path_from_abs(&merged, 0.0);
         write_path(ed, store, id, t, points, bends::corners(&merged));
     }
@@ -367,10 +373,18 @@ pub(crate) fn set_routing(tools: &mut Tools, ctx: &mut Ctx, routing: Routing) {
         return;
     }
     tools.editor.begin();
+    tools.routes.defer();
     for mut arrow in changing {
         arrow.routing = routing;
         arrow.waypoints.clear();
+        // An attached one that needs a search gets the plain elbow now and is queued.
+        let attached = [arrow.bindings.start, arrow.bindings.end].into_iter().any(|id| live(ctx.store, id).is_some());
+        let later = routing == Routing::Elbow && attached && needs_search(ctx.store, &arrow);
+        if later {
+            tools.routes.queue(Job::Attached(arrow.id));
+        }
         let path = match routing {
+            Routing::Elbow if later => plain_elbow(ctx.store, &arrow),
             Routing::Elbow => elbow(ctx.store, &arrow, RELEASE_OBSTACLE_LIMIT),
             // The two on-screen ends, then bound ones aimed again with the gap.
             Routing::Straight => path_ends(&arrow).map(|ends| {
@@ -383,7 +397,7 @@ pub(crate) fn set_routing(tools: &mut Tools, ctx: &mut Ctx, routing: Routing) {
         write_route(&mut tools.editor, ctx.store, arrow.id, t, pts);
     }
     tools.reroute_moved(ctx);
-    tools.editor.commit();
+    tools.commit_release(ctx);
 }
 
 /// Geometry for `arrow` with endpoints snapped to its bound shapes' outlines.
