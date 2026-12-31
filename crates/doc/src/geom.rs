@@ -650,9 +650,15 @@ fn wrap_line(line: &str, max: f32, out: &mut Vec<String>) {
     out.push(current.trim_end().to_string());
 }
 
-/// `text` as lines at most `max` font sizes wide, typed line breaks kept: how an arrow's label
-/// wraps, and close to how the board wraps a shape's.
-pub fn wrap_text(text: &str, max: f32) -> Vec<String> {
+/// `text` as lines about `max` font sizes wide, typed line breaks kept, never breaking a word:
+/// a word wider than `max` widens the lines instead.
+/// For text whose widths are only estimated, where a break inside a word may be a wrong one.
+pub fn wrap_words(text: &str, max: f32) -> Vec<String> {
+    wrap_text(text, text.split_whitespace().map(text_width).fold(max, f32::max))
+}
+
+/// `text` as lines at most `max` font sizes wide, typed line breaks kept.
+fn wrap_text(text: &str, max: f32) -> Vec<String> {
     let mut lines = Vec::new();
     for line in text.split('\n') {
         wrap_line(line.trim_end_matches('\r'), max, &mut lines);

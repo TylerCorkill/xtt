@@ -545,10 +545,10 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
     let lines: Vec<String> = match ink {
         Ink::Below => label_below(e).map(|l| l.1).unwrap_or_default(),
         Ink::Arrow(_) => arrow_label(e).map(|l| l.lines.iter().take(MAX_LINES).map(|s| clean(s)).collect()).unwrap_or_default(),
-        // A library shape's label wraps in its area, as on the board.
+        // A library shape's label wraps between words to its area, as on the board.
         Ink::Label | Ink::Text if shapes::of(e).is_some() => {
             let source: String = e.text.chars().take(MAX_LINES * MAX_LINE_CHARS).collect();
-            xtt_doc::geom::wrap_text(&source, area.2 / fs).iter().take(MAX_LINES).map(|l| clean(l)).collect()
+            xtt_doc::geom::wrap_words(&source, area.2 / fs).iter().take(MAX_LINES).map(|l| clean(l)).collect()
         }
         _ => e.text.lines().take(MAX_LINES).map(clean).collect(),
     };
@@ -1156,7 +1156,7 @@ mod tests {
         }
     }
 
-    /// XTT-69: a library shape's label breaks in the thumbnail where it breaks on the board.
+    /// XTT-69: a library shape's label wraps in the thumbnail, between words only.
     #[test]
     fn a_library_shapes_label_wraps_in_its_area() {
         let mut e = el(ElementKind::Shape, 0.0, 0.0, 144.0, 80.0);
@@ -1165,7 +1165,9 @@ mod tests {
         let svg = render(std::slice::from_ref(&e)).unwrap();
         assert!(svg.contains(">Wait for</tspan>") && svg.contains(">delivery</tspan>"), "{svg}");
         e.text = "Check stock".into();
-        assert!(render(&[e]).unwrap().contains(">Check stock</tspan>"));
+        assert!(render(std::slice::from_ref(&e)).unwrap().contains(">Check stock</tspan>"));
+        e.text = "Internationalisation".into();
+        assert!(render(&[e]).unwrap().contains(">Internationalisation</tspan>"));
     }
 
     /// XTT-68: the composition of tests/e2e/specs/labels.spec.ts, before and after its second
