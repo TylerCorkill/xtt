@@ -136,6 +136,19 @@ The difference includes library code the empty build's optimiser drops, so it er
 218 bytes a shape, 152 shapes come to about 33,000 bytes, under the 150,000 above which packs
 would load on demand.
 
+With all eight packs (measured the same way on 31 December 2026, at phase 3):
+
+| Build | Bytes | |
+|---|---|---|
+| all packs | 1,595,450 | |
+| flowchart only | 1,566,322 | the seven new packs' entries: 29,128 |
+| no packs | 1,559,356 | all entries: 36,094 |
+| phase 2 (`2923ef2`) | 1,539,038 | phase 3 adds 56,412, code included |
+| before the library (`34df9a6`) | 1,497,820 | the whole library adds 97,630 |
+
+The whole library, panel and code included, is under the 150,000 limit, so packs still ship
+with the client.
+
 ## Consistency model
 * Element fields are **LWW registers** stamped `(lamport, client_id)`; `Document::apply` is
   commutative/idempotent → all replicas converge regardless of order. Deletion is a tombstone field.
