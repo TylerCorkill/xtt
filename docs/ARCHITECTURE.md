@@ -164,6 +164,13 @@ registration, production checklist) is `docs/AUTH.md`.
   comparison then picks the same writer for each field, so two people's paths never mix: the later
   write wins whole. If someone else writes a hand-placed path during your shape drag, their path is
   the new start and that arrow leaves your undo step and your Escape restore.
+* A path is automatic again when its bends are cleared: by Reset path (`tools/arrows.rs`, routed
+  within the frame budget), or when a segment drag or keyboard move ends back on the automatic
+  route.
+* The keyboard shapes a path too (`tools/keys.rs`): Tab chooses a segment, which is view state and
+  never synced; each arrow key or Backspace is one `write_path` and one undo step. Tab on the focused
+  canvas is the one input a DOM listener hands to the tools at once instead of queuing it, because
+  `preventDefault` depends on the answer.
 * When both of an arrow's shapes move by the same amount (or the one it is attached to, if the
   arrow is moving with it), the arrow is shifted whole instead: only its position changes, and on
   release a shifted elbow arrow is routed again only if it came to rest across something.

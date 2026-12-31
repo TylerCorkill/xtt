@@ -150,10 +150,13 @@ Integration tests live in `tests/integration/tests/`. There are 33 tests; `soak`
 | cold_join.rs | seed 5k elements, time a fresh Hello → Welcome snapshot with the board loaded and after a server restart (500 ms target asserted under `--release`); prints the Welcome size on the wire and uncompressed |
 | presence.rs | N clients move cursors at 30 Hz; prints frames, bytes and presence updates per receiver per second and cursor latency; every receiver ends on each sender's last cursor |
 
-E2E specs live in `tests/e2e/specs/`. There are 16, each run under the `webgpu` and `webgl2` projects.
+E2E specs live in `tests/e2e/specs/`. Each runs under the `webgpu` and `webgl2` projects (`safari.spec.ts` under `webkit` only).
 
 | file | specs |
 |---|---|
 | collab.spec.ts | A's rectangle appears in B (export plus pixels); remote cursor and avatar; undo isolation plus redo; reload persistence; offline then online sync; peer-left avatar removal |
 | ui.spec.ts | letter and number shortcuts set aria-pressed; shortcuts are ignored in the text editor (emoji and RTL round-trip); tool returns to select unless locked; undo/redo disabled state; Delete tombstones; a11y names and roles; backend matches project and the fallback notice; zoom extremes |
+| paths.spec.ts | Hand-placed paths, each asserting the backend: a dragged segment unchanged (export and pixels in two browsers) when a shape is dropped on it, which does re-route an automatic arrow, also after a reload; one undo restores the automatic path; two people dragging one after the other (the first one's undo leaves the second's path) and at once (one whole path wins); a touch drag from 15 px off a segment |
+| keyboard.spec.ts | choose, move and reset a segment with the keyboard alone (`#sr-status`, exported points, focus leaving the canvas); Tab moves focus as usual otherwise; the help dialog rows |
+| reset.spec.ts | Reset path from the style panel and the context menu |
 | perf.spec.ts | Boards seeded by `xtt-seed`; each probe prints rAF frame p50/p95 plus `build_ms` and re-tessellation / re-shape counts from `window.__xtt_render_stats` (`localStorage['xtt:stats']`). Probes: 5k pan (soft p95 budget 20 ms WebGPU, 34 ms WebGL2), ~3k-point freehand stroke on 5k, dragging a 1k selection, dragging a shape with 200 attached arrows (soft budgets, also for the release), dragging 500 joined pairs (numbers only), marquee over 5k, zoom on 5k text elements |
