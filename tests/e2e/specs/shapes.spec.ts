@@ -236,8 +236,9 @@ test('search by name or other words, and Enter places it', async ({ page, reques
   await expect(option).toHaveAttribute('aria-selected', 'true');
   await expect(option).toContainText('Flowchart');
   await expect(search(page)).toHaveAttribute('aria-activedescendant', (await option.getAttribute('id'))!);
-  await expect(page.locator('#shapes-count')).toHaveText('1 shape');
-  await expect(status(page)).toHaveText('1 shape');
+  // Every shape of the Databases pack answers to "database" too.
+  await expect(page.locator('#shapes-count')).toHaveText(/^\d+ shapes$/);
+  await expect(status(page)).toHaveText(/^\d+ shapes$/);
   await expect(hint(page)).toHaveText('Enter places it. Esc clears the search.');
   await expect(flow(page)).toBeHidden();
   // Composition's Enter places nothing.
@@ -285,7 +286,7 @@ test('Up and Down move the highlight and keep it in view', async ({ page }) => {
 test('no results, and clearing the search', async ({ page, request }) => {
   const id = await board(page);
   await slash(page);
-  await page.keyboard.type('databases');
+  await page.keyboard.type('cylinders');
   await expect(panel(page)).toContainText('No shapes found');
   await expect(panel(page)).toContainText('Try another name, such as “database” or “decision”.');
   await expect(hint(page)).toHaveText('');
