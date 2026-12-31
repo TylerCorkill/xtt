@@ -1192,6 +1192,7 @@ mod imp {
                 kinds: &kinds,
                 has_selection,
                 labelled_arrow: sel.iter().any(|e| e.kind == xtt_doc::ElementKind::Arrow && !e.text.trim().is_empty()),
+                labelless: format::labelless(sel.iter().copied()),
                 can_reset_path: self.tools.can_reset_path(&self.store),
                 zoom: self.camera.zoom,
                 can_undo: self.tools.can_undo(),

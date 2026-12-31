@@ -237,6 +237,14 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool, labelled_arrow: 
     g
 }
 
+/// Whether every one of `els` is a library shape that takes no label, so there is no font size
+/// to set.
+pub fn labelless<'a>(els: impl IntoIterator<Item = &'a Element>) -> bool {
+    let mut els = els.into_iter().peekable();
+    els.peek().is_some()
+        && els.all(|e| xtt_doc::shapes::of(e).is_some_and(|d| d.label == xtt_doc::shapes::Label::None))
+}
+
 /// Accessible name of a tool's toolbar button.
 pub fn tool_label(t: Tool) -> &'static str {
     match t {

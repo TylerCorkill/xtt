@@ -178,7 +178,9 @@ pub fn hit_element(e: &Element, p: Point, tol: f32) -> bool {
     let c = center(t);
     // Into the element's unrotated frame.
     let q = rotate_about(p, c, -t.rotation);
-    if let Some(solid) = shapes::of(e).and_then(|def| outline::Solid::new(def, t)) {
+    // A shape with no outline is its box.
+    let outlined = shapes::of(e).filter(|def| !def.outline.is_empty());
+    if let Some(solid) = outlined.and_then(|def| outline::Solid::new(def, t)) {
         return solid.contains(q, tol);
     }
     match e.kind {
@@ -318,9 +320,18 @@ pub fn boundary_point(e: &Element, toward: Point, gap: f32) -> Point {
 }
 
 /// [`boundary_point`] from a form and transform alone. A library outline can cross the line
-/// from the centre more than once: it is the farthest crossing.
+/// from the centre more than once: it is the farthest crossing. Where arrows attach only at
+/// points, it is the point nearest `toward`, pushed out the way it faces.
 pub fn outline_point(form: impl Into<Form>, t: &Transform, toward: Point, gap: f32) -> Point {
-    let Form { kind, def } = form.into();
+    let form = form.into();
+    let Form { kind, def } = form;
+    if def.is_some_and(|d| d.pins_only) {
+        let away = |a: &Point| dist(pins::point(t, *a), toward);
+        if let Some(a) = pins::dot_anchors(form).into_iter().min_by(|a, b| away(a).total_cmp(&away(b))) {
+            let out = pins::normal(form, t, a);
+            return add(pins::point(t, a), pt(out.x * gap, out.y * gap));
+        }
+    }
     let c = center(t);
     let dir_world = sub(toward, c);
     if dir_world.x == 0.0 && dir_world.y == 0.0 {

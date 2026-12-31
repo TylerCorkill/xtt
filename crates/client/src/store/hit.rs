@@ -104,8 +104,9 @@ impl<'a> HitTest<'a> {
         let reach = tolerance.max(0.0) + e.stroke_width.max(0.0) / 2.0;
         let in_box = |pad: f32| l.x >= x0 - pad && l.x <= x1 + pad && l.y >= y0 - pad && l.y <= y1 + pad;
         if let Some(def) = shapes::of(e) {
-            if !in_box(reach) {
-                return false;
+            // A shape with no outline is its box.
+            if !in_box(reach) || def.outline.is_empty() {
+                return in_box(reach);
             }
             let geometry = self.geometry.get_or_init(|| shape_geometry(def, e, tolerance));
             return geometry.as_ref().is_some_and(|g| hit_shape(g, l, reach, filled));
