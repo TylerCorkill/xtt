@@ -1778,6 +1778,7 @@ fn switching_to_elbow_goes_around_a_shape() {
 
 mod avoid;
 mod drop;
+mod follow;
 mod segment_drag;
 mod segments;
 mod shift;

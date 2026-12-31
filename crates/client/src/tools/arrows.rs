@@ -3,6 +3,7 @@
 //! arrows aim at the other end; elbow arrows ([`Routing::Elbow`]) take the router's path,
 //! around the shapes in the way (see [`clear_route`]).
 
+use super::bends;
 use super::geom::*;
 use super::edit::Editor;
 use super::router::{End, MARGIN, count_routing, route, route_around};
@@ -114,6 +115,32 @@ fn elbow_ends(store: &Store, arrow: &Element) -> Option<([End; 2], [Option<Eleme
         }
     }
     Some((ends, own))
+}
+
+/// An elbow arrow whose path was placed by hand: its bends are saved as waypoints.
+pub fn is_hand_placed(e: &Element) -> bool {
+    is_elbow(e) && !e.waypoints.is_empty()
+}
+
+/// Keep a hand-placed arrow's ends on its shapes and its bends where they were put, working
+/// from where both were when the gesture began.
+fn follow_bends(ed: &mut Editor, store: &mut Store, arrow: &Element) {
+    let (base, then) = ed.follow_base(store, arrow);
+    let now = [arrow.bindings.start, arrow.bindings.end].map(|id| live(store, id));
+    let was = now.map(|shape| {
+        shape.map(|s| (s.kind, then.iter().find(|t| t.0 == s.id).map_or(s.transform, |t| t.1)))
+    });
+    let now = now.map(|shape| shape.map(|s| (s.kind, s.transform)));
+    let path: Vec<Point> = base.points.iter().map(|p| base.local_to_world(*p)).collect();
+    let (t, points, waypoints) = match bends::follow(&path, &base.waypoints, was, now) {
+        Some((path, waypoints)) => {
+            count_routing();
+            let (t, points) = path_from_abs(&path, 0.0);
+            (t, points, waypoints)
+        }
+        None => (base.transform, base.points, base.waypoints),
+    };
+    write_path(ed, store, arrow.id, t, points, waypoints);
 }
 
 /// Elbow geometry for `arrow`: each end on its live bound shape, else where it is now.
@@ -308,7 +335,9 @@ pub fn update_bound_arrows(tools: &mut Tools, ctx: &mut Ctx, moved: &[ElementId]
     let store = &mut *ctx.store;
     tools.editor.derived(|ed| {
         for arrow in arrows {
-            if let Some(t) = shift(ed, store, &arrow) {
+            if is_hand_placed(&arrow) {
+                follow_bends(ed, store, &arrow);
+            } else if let Some(t) = shift(ed, store, &arrow) {
                 // A selected arrow is already there.
                 if !near(pt(t.x, t.y), pt(arrow.transform.x, arrow.transform.y)) {
                     ed.set(store, arrow.id, Field::Transform(t));
@@ -317,7 +346,7 @@ pub fn update_bound_arrows(tools: &mut Tools, ctx: &mut Ctx, moved: &[ElementId]
                     settle_shifted(ed, store, arrow.id);
                 }
             } else if let Some((t, pts)) = routed(store, &arrow, limit) {
-                write_path(ed, store, arrow.id, t, pts, arrow.waypoints);
+                write_route(ed, store, arrow.id, t, pts);
             }
         }
     });

@@ -153,6 +153,17 @@ registration, production checklist) is `docs/AUTH.md`.
   arrows, arrows with waypoints and self-loops are never routed around anything. Undo, redo and
   Escape put saved paths back without routing, unless someone else has since moved an attached
   shape.
+* Dragging a segment saves the path's corners in `Waypoints` (board positions, start to end; empty
+  means automatic). Such a hand-placed arrow is never routed again: `tools/bends.rs` moves only the
+  end whose shape changed and slides the bend next to it, working from the path and shapes as the
+  gesture began, and adds in `Points` whatever corners it takes to leave the shape at a right angle.
+  Remote changes never trigger a write.
+* A path is written with one function (`arrows::write_path`): `Transform`, `Points` and `Waypoints`,
+  all three, in that order, with consecutive stamps, whenever any of them changes. Undo and redo
+  write them back in the same order, and all three or none (`edit.rs`, `write_groups`). The LWW
+  comparison then picks the same writer for each field, so two people's paths never mix: the later
+  write wins whole. If someone else writes a hand-placed path during your shape drag, their path is
+  the new start and that arrow leaves your undo step and your Escape restore.
 * When both of an arrow's shapes move by the same amount (or the one it is attached to, if the
   arrow is moving with it), the arrow is shifted whole instead: only its position changes, and on
   release a shifted elbow arrow is routed again only if it came to rest across something.

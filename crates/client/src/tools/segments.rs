@@ -45,6 +45,8 @@ pub(crate) struct SegmentDrag {
     origin: Element,
     /// Its path then, on the board.
     path: Vec<Point>,
+    /// The attached shapes then.
+    shapes: [Option<bends::Shape>; 2],
     hit: SegmentHit,
     press: PointerInfo,
     dragging: bool,
@@ -59,11 +61,18 @@ impl SegmentDrag {
     }
 }
 
+/// The live shapes `arrow`'s ends are attached to.
+fn attached(store: &Store, arrow: &Element) -> [Option<bends::Shape>; 2] {
+    [arrow.bindings.start, arrow.bindings.end]
+        .map(|id| id.and_then(|id| store.doc.get_live(id)).map(|s| (s.kind, s.transform)))
+}
+
 impl Tools {
     pub(crate) fn segment_down(&mut self, hit: SegmentHit, press: PointerInfo, store: &Store) {
         let Some(origin) = self.segment_arrow(store).cloned() else { return };
         let path = origin.points.iter().map(|p| origin.local_to_world(*p)).collect();
-        self.state = State::Segment(Box::new(SegmentDrag { origin, path, hit, press, dragging: false }));
+        let shapes = attached(store, &origin);
+        self.state = State::Segment(Box::new(SegmentDrag { origin, path, shapes, hit, press, dragging: false }));
         self.touch();
     }
 
@@ -104,16 +113,25 @@ impl Tools {
         let by = across(p.world) - across(d.press.world);
         let mut path = d.path.clone();
         if by.abs() > SQUARE_EPS {
-            let attached = [o.bindings.start, o.bindings.end].map(|id| id.is_some_and(|id| ctx.store.doc.get_live(id).is_some()));
+            let attached = attached(ctx.store, o).map(|s| s.is_some());
             path = bends::drag_segment(&d.path, i, across(d.path[i]) + by, attached, ctx.camera.zoom);
         }
         let same = path.len() == d.path.len() && path.iter().zip(&d.path).all(|(a, b)| bends::near(*a, *b));
         // Where it began, or too many bends to save: the arrow as it was.
-        let (t, points, waypoints) = if same || path.len() > MAX_WAYPOINTS + 2 {
-            (o.transform, o.points.clone(), o.waypoints.clone())
-        } else {
-            let (t, points) = path_from_abs(&path, 0.0);
-            (t, points, bends::corners(&path))
+        let kept = same || path.len() > MAX_WAYPOINTS + 2;
+        let (path, waypoints) =
+            if kept { (d.path.clone(), o.waypoints.clone()) } else { (path.clone(), bends::corners(&path)) };
+        // The ends go where the shapes are now.
+        let (t, points, waypoints) = match bends::follow(&path, &waypoints, d.shapes, attached(ctx.store, o)) {
+            Some((path, waypoints)) => {
+                let (t, points) = path_from_abs(&path, 0.0);
+                (t, points, waypoints)
+            }
+            None if kept => (o.transform, o.points.clone(), waypoints),
+            None => {
+                let (t, points) = path_from_abs(&path, 0.0);
+                (t, points, waypoints)
+            }
         };
         arrows::write_path(&mut self.editor, ctx.store, o.id, t, points, waypoints);
     }

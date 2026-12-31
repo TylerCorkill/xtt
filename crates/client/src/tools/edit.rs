@@ -46,9 +46,29 @@ struct Tx {
     created: HashSet<ElementId>,
     /// Attached shapes of each arrow written, as they were when it was first written.
     seen: HashMap<ElementId, Vec<(ElementId, Transform)>>,
+    /// Where each hand-placed arrow is followed from.
+    bases: HashMap<ElementId, Base>,
+    /// Arrows whose path someone else wrote during this transaction: it is no longer part of
+    /// its undo step.
+    released: HashSet<ElementId>,
+}
+
+#[derive(Clone)]
+struct Base {
+    arrow: Element,
+    shapes: Vec<(ElementId, Transform)>,
+    /// The newest stamp on the path when the base was taken.
+    stamp: Stamp,
 }
 
 impl Tx {
+    /// Take `arrow`'s path out of the transaction, for good.
+    fn release(&mut self, arrow: ElementId) {
+        self.released.insert(arrow);
+        self.changes.retain(|c| c.id != arrow || !is_path_tag(c.before.tag()));
+        self.index = self.changes.iter().enumerate().map(|(i, c)| ((c.id, c.before.tag()), i)).collect();
+    }
+
     fn into_entry(self) -> Entry {
         let seen = self
             .seen
@@ -81,6 +101,9 @@ pub struct Editor {
     /// Arrows whose saved path an undo, redo or rollback has just put back, since the last
     /// `take_restored`. False: an attached shape isn't where it was for that path.
     restored: Vec<(ElementId, bool)>,
+    /// For arrows that may have to follow after an undo, redo or rollback: where their
+    /// attached shapes were when the path they have now held.
+    held: HashMap<ElementId, Vec<(ElementId, Transform)>>,
     /// When set, writes are sent but not recorded (derived updates outside a transaction).
     silent: bool,
 }
@@ -137,6 +160,48 @@ impl Editor {
     pub fn tx_before(&self, id: ElementId, tag: FieldTag) -> Option<&Field> {
         let tx = self.tx.as_ref()?;
         tx.index.get(&(id, tag)).map(|&i| &tx.changes[i].before).filter(|_| !tx.created.contains(&id))
+    }
+
+    /// The path a hand-placed `arrow` is to be followed from, and where its shapes were
+    /// then: as the transaction began, or as someone else has left it since.
+    pub(crate) fn follow_base(&mut self, store: &Store, arrow: &Element) -> (Element, Vec<(ElementId, Transform)>) {
+        let now = || attached(store, arrow).collect::<Vec<_>>();
+        let Some(tx) = self.tx.as_mut() else {
+            let shapes = self.held.remove(&arrow.id).unwrap_or_else(now);
+            return (arrow.clone(), shapes);
+        };
+        let id = arrow.id;
+        let path = [FieldTag::Transform, FieldTag::Points, FieldTag::Waypoints];
+        let stamps = || path.iter().filter_map(|&tag| arrow.stamps.get(tag));
+        let newest = stamps().max().copied().unwrap_or_default();
+        let known = tx.bases.get(&id).map(|b| b.stamp).or_else(|| {
+            path[1..].iter().filter_map(|&tag| tx.index.get(&(id, tag))).map(|&i| tx.changes[i].stamp).max()
+        });
+        let theirs = known.is_some_and(|k| stamps().any(|s| s.client != self.client && *s > k));
+        if theirs {
+            tx.release(id);
+            tx.bases.insert(id, Base { arrow: arrow.clone(), shapes: now(), stamp: newest });
+        }
+        let base = tx.bases.entry(id).or_insert_with(|| {
+            let mut start = arrow.clone();
+            for tag in path {
+                match tx.index.get(&(id, tag)).map(|&i| &tx.changes[i].before) {
+                    Some(Field::Transform(t)) => start.transform = *t,
+                    Some(Field::Points(p)) => start.points.clone_from(p),
+                    Some(Field::Waypoints(w)) => start.waypoints.clone_from(w),
+                    _ => {}
+                }
+            }
+            let shapes = now()
+                .into_iter()
+                .map(|(shape, t)| match tx.index.get(&(shape, FieldTag::Transform)).map(|&i| &tx.changes[i].before) {
+                    Some(&Field::Transform(before)) => (shape, before),
+                    _ => (shape, t),
+                })
+                .collect();
+            Base { arrow: start, shapes, stamp: newest }
+        });
+        (base.arrow.clone(), base.shapes.clone())
     }
 
     /// Close the transaction without recording history (ops already sent stay sent).
@@ -218,7 +283,8 @@ impl Editor {
             return;
         }
         // Only copy values (a path's whole point array) when history actually needs them.
-        let record = !self.silent;
+        let released = is_path_tag(tag) && self.tx.as_ref().is_some_and(|tx| tx.released.contains(&id));
+        let record = !self.silent && !released;
         let auto = record && self.tx.is_none();
         if record {
             self.begin();
@@ -327,6 +393,17 @@ impl Editor {
         // Elements whose path came back, and those where part of it was someone else's.
         let mut paths = HashSet::new();
         let mut partial = HashSet::new();
+        // Arrows following a shape about to be put back start from where it is now.
+        self.held.clear();
+        for ch in &entry.changes {
+            if ch.before.tag() == FieldTag::Transform {
+                for id in store.arrows_bound_to(ch.id) {
+                    if let Some(arrow) = store.doc.get(id) {
+                        self.held.entry(id).or_insert_with(|| attached(store, arrow).collect());
+                    }
+                }
+            }
+        }
         for group in write_groups(store, entry, undo) {
             // Elements can vanish under us (snapshot resync after a Nack rolled back
             // their Create, or a placeholder never materialised): skip those changes.
@@ -364,7 +441,8 @@ impl Editor {
             }
         }
         if cancelling {
-            self.restored.extend(partial.iter().map(|&id| (id, true)));
+            let bent = |id: ElementId| store.doc.get(id).is_some_and(|e| !e.waypoints.is_empty());
+            self.restored.extend(partial.iter().map(|&id| (id, !bent(id))));
         }
         for &id in &touched {
             let Some(arrow) = store.doc.get(id).filter(|e| e.kind == ElementKind::Arrow) else { continue };
@@ -378,6 +456,7 @@ impl Editor {
                 then.is_none_or(|&(_, before, after)| now == if undo { before } else { after })
                     || store.doc.get_live(shape).is_none()
             });
+            self.held.insert(id, seen.iter().map(|&(s, before, after)| (s, if undo { before } else { after })).collect());
             self.restored.push((id, unmoved));
         }
         (applied, touched)
