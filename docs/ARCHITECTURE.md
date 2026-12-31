@@ -66,8 +66,9 @@ An entry can also say, all without any stored field:
   breaks as spaces, cut off at the area's end; the shape never grows for it. `Band::Title` is
   a fixed band that alone edits the title: a double-click elsewhere in the shape acts as on
   empty board, and the band selects the shape even unfilled (`title::on_title`;
-  `ShapeDef::title_band` is the band in a box). `Band::Tight` draws like `Band::Fixed` in an area
-  that stretches with the box (the bus, clock and power labels).
+  `ShapeDef::title_band` is the band in a box). `Band::Tight` is a line centred in an area that stretches with the box, with no padding: a
+  longer one runs on past the area to both sides (the bus, clock and power labels, a tensor's
+  and a layer's).
 
 Settings for entries that don't follow the general rules:
 * **Points only** (`pins_only`, such as the logic gates): arrows attach only at `pins`. An end
@@ -77,6 +78,40 @@ Settings for entries that don't follow the general rules:
   selected element is such a shape.
 * **No outline** (an empty `outline`, such as ground and power): the shape is only lines, so
   nothing is filled, and its whole box is what is clicked and attached to.
+* **Outline not drawn** (`unseen_outline`, such as the stack and queue): the outline is where
+  the box is clicked and arrows attach, and only the lines and cells are drawn.
+* **Starting text**: `starting_text` is what a new element says and `starting_size` its font
+  size (0 keeps the style's). Closing the editor on unchanged text never grows the shape.
+* **Fixed letters** (`letters`: a glyph, a centre line, a baseline and a size in entry
+  coordinates; the multiplexer's 0, 1 and M, the neuron's Σ and f): drawn as line glyphs from
+  one set in `shapes/letters.rs`, so the board, PNG export and thumbnails agree without a font.
+  They are solid, in the stroke colour, whatever the stroke style and width, and keep their
+  proportions: their centre moves with the box and their size follows the smaller of its two
+  scales, as do the dots of `round_details`. A bar over a letter is a glyph of its own.
+
+### Cells
+`ShapeDef::cells` fills an area of a shape with cells made from the element's text, and
+nothing else: `ShapeDef::cell_layout(box, text)` (`shapes/cells.rs`) gives their boxes,
+dividers, dots, muted index digits and values to the renderer, hit testing and thumbnails
+alike, so there is no stored count and nothing to measure. The shape never grows; a line makes
+a cell, blank ones at the end included (the editor's commit keeps them, unlike other labels),
+and there is always at least one. At most 32 are made, and the last then shows "…". A value is
+upright, centred in its (turned) cell, no larger than the font size or 70% of the cell's
+height, and cut off at the cell. Such a shape's editor is upright, centred on the cells, at
+least as wide as the box and unwrapped.
+
+* **Array, stack, queue, register, memory layout** (`CellRule::Across` / `Down`): a line a
+  cell, the area shared equally, across or down (line 1 is the stack's top). The stack and
+  queue draw each cell as a box. The array numbers its cells underneath, and hides all the
+  numbers when the widest doesn't fit its cell with 2 to spare.
+* **Memory** (`CellRule::Memory`): a line a row; the first word is the address, in the left
+  column, and the rest of the line the data. A blank line is a blank row.
+* **Matrix** (`CellRule::Matrix`): a line a row, split on spaces and tabs; as many columns as
+  the longest row (shorter rows end blank), at most 16 and 32 rows, with "…" at the limit.
+* **Hash table** (`CellRule::HashTable`): a line a bucket, split on spaces into its chain of
+  entries, at most 4 (more and the fourth shows "…"). A filled bucket has a dot with a link to
+  its chain. All entries are one width, and their height follows the bucket's. Entries are part
+  of the shape: clicking one selects the table.
 
 ### Shape catalogue size
 Brotli bytes of the board page's assets (`index.html` and the `/_astro/` files it loads) after
