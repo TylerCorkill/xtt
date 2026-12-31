@@ -135,7 +135,8 @@ fn every_entry_is_placed_at_its_size_in_the_current_style_as_one_undo_step() {
         assert!(h.tools.editing.is_none());
         assert_eq!((e.transform.w, e.transform.h), (d.width, d.height));
         assert_eq!(h.centre_of(id), pt(300.0, 200.0), "{}", d.id);
-        assert_eq!(e.fill_color, Style::default().fill_color);
+        let fill = if d.no_fill { Color::TRANSPARENT } else { Style::default().fill_color };
+        assert_eq!(e.fill_color, fill, "{}", d.id);
         assert_eq!((e.stroke_color, e.stroke_width), (Style::default().stroke_color, 2.0));
         h.cmd(Command::Undo);
         assert!(h.store.doc.get_live(id).is_none() && h.live().is_empty(), "{}", d.id);

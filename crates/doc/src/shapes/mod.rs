@@ -10,18 +10,23 @@
 //! Ids are saved in boards, so a released id is permanent.
 
 mod cells;
+mod draw;
 mod fixed;
 mod flowchart;
 mod geometry;
 mod hardware;
 mod letters;
+mod network;
 mod search;
+mod systems;
 mod theory;
 mod uml;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_systems_network;
 
 pub use cells::{Cell, CellLayout, CellRule, CellValue, Cells, MAX_CELLS, MAX_CHAIN, MAX_COLUMNS, cell_values};
 pub use geometry::{Attachment, Geometry, MIN_TOLERANCE, Path, Rect};
@@ -37,7 +42,8 @@ pub const LABEL_BELOW_WIDTH: f32 = 160.0;
 /// Every pack, in the order menus and search list them. When a pack is added, it keeps the
 /// mock's order: flowchart, UML, databases, systems and cloud, networks and security,
 /// hardware, theory, process and wireframe.
-pub const PACKS: &[Pack] = &[flowchart::PACK, uml::PACK, hardware::PACK, theory::PACK];
+pub const PACKS: &[Pack] =
+    &[flowchart::PACK, uml::PACK, systems::PACK, network::PACK, hardware::PACK, theory::PACK];
 
 /// A group of shapes.
 #[derive(Debug)]
