@@ -545,8 +545,10 @@ pub struct Tools {
     /// Routing budget per frame, and the routes a release has yet to do.
     pub routes: budget::Routes,
     pub editing: Option<TextEdit>,
-    /// The arrow segment chosen with Tab.
+    /// The arrow segment or end chosen with Tab.
     chosen: Option<keys::Chosen>,
+    /// The shapes on offer to the chosen end, after Enter.
+    pick: Option<keys::Pick>,
     pub show_grid: bool,
     pub(crate) state: State,
     pan: Option<Pan>,
@@ -580,6 +582,7 @@ impl Tools {
             routes: budget::Routes::default(),
             editing: None,
             chosen: None,
+            pick: None,
             show_grid: false,
             state: State::Idle,
             pan: None,
@@ -670,7 +673,7 @@ impl Tools {
     pub fn select(&mut self, ids: Vec<ElementId>) {
         if ids != self.selection {
             self.selection = ids;
-            self.chosen = None;
+            self.drop_chosen();
             self.touch();
         }
     }
@@ -972,6 +975,8 @@ impl Tools {
             // Clicking the canvas while editing: the textarea blur commits first.
             return;
         }
+        // Only Tab chooses: a press lets go.
+        self.drop_chosen();
         let pan_gesture = p.button == 1 || (p.button == 0 && (self.space_held || self.tool == Tool::Hand));
         if pan_gesture {
             self.pan = Some(Pan { last: p.screen });
@@ -981,8 +986,6 @@ impl Tools {
         if p.button != 0 || !matches!(self.state, State::Idle) {
             return;
         }
-        // A segment is only ever chosen with Tab.
-        self.drop_chosen();
         // Whatever starts now may edit the board (the hand tool has panned, above).
         self.flush_routes(ctx);
         match self.tool {
@@ -1113,6 +1116,9 @@ impl Tools {
             }
             return true;
         }
+        if self.pick_key(key, mods, repeat, ctx) {
+            return true;
+        }
         if key == "Escape" {
             if !matches!(self.state, State::Idle) {
                 self.cancel(ctx);
@@ -1136,7 +1142,7 @@ impl Tools {
         if key == "Tab" {
             return !mods.cmd() && !mods.alt && self.tab(mods.shift, ctx);
         }
-        if self.segment_key(key, mods, repeat, ctx) {
+        if self.path_key(key, mods, repeat, ctx) {
             return true;
         }
         if let Some(cmd) = command_for_key(key, code, mods) {
@@ -1349,7 +1355,12 @@ impl Tools {
                 overlay.selection.push(SelectionBox { id: None, rect: f.rect(), rotation: 0.0, show_handles: handles });
             }
         }
-        if handles && let Some(arrow) = self.segment_arrow(store) {
+        overlay.focused_end = match self.chosen() {
+            Some(keys::PathItem::End(end)) => overlay.ends.map(|_| end),
+            _ => None,
+        };
+        let picked = self.pick_preview(store);
+        if handles && picked.is_none() && let Some(arrow) = self.segment_arrow(store) {
             let world = |p: &Point| arrow.local_to_world(*p);
             let square = |w: &[Point]| {
                 let (a, b) = (world(&w[0]), world(&w[1]));
@@ -1366,6 +1377,12 @@ impl Tools {
         }
         if let State::Erasing { .. } = self.state {
             overlay.hover = None;
+        }
+        // Pick mode shows the arrow as it would be, to this user only.
+        if let Some((arrow, shape)) = picked {
+            overlay.attach = Some(AttachHint { id: shape, dots: false, snap: None });
+            overlay.ends = arrows::path_ends(&arrow);
+            overlay.preview = Some(arrow);
         }
     }
 

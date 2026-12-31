@@ -346,10 +346,17 @@ Mod = ⌘ on macOS, Ctrl elsewhere.
 | Mod+A | Select all | Rust |
 | Escape | Deselect / cancel draw / exit text edit | Rust (JS for dialogs/menus) |
 | Arrow keys / Shift+Arrow | Nudge 1 / 10 px | Rust |
-| Tab / Shift+Tab | Next / previous arrow segment | Rust |
+| Tab / Shift+Tab | Next / previous arrow end or segment | Rust |
 | Arrow keys / Shift+Arrow (segment chosen) | Move segment 1 / 10 board units | Rust |
 | Backspace (segment chosen) | Reset segment | Rust |
 | Escape (segment chosen) | Let go of the segment; again: deselect | Rust |
+| Arrow keys / Shift+Arrow (end chosen) | Move a free end, or slide an attached one along its shape, by 1 / 10 board units | Rust |
+| Backspace (end chosen) | Pinned end: unpin. Attached end: detach. Free end: nothing | Rust |
+| Delete (end or segment chosen) | Delete the arrow | Rust |
+| Enter (end chosen) | Pick a shape to attach the end to | Rust |
+| Tab / Shift+Tab (picking) | Next / previous shape | Rust |
+| Enter (picking) | Attach the end | Rust |
+| Escape (picking) | Stop picking, changing nothing; again: let go of the end; again: deselect | Rust |
 | [ / ] | Send backward / Bring forward | Rust |
 | Mod+[ / Mod+] | Send to back / Bring to front | Rust |
 | Mod+= / Mod+− / Mod+0 | Zoom in / out / reset to 100 % | Rust (preventDefault browser zoom) |
@@ -363,10 +370,10 @@ Mod = ⌘ on macOS, Ctrl elsewhere.
 
 Single-letter shortcuts fire only with no modifiers and not while typing.
 
-**Arrow segments.** With one unlocked, upright elbow arrow selected and the canvas focused, Tab
-chooses its segments in path order (zero-length pieces are skipped). Tab past the last, or
-Shift+Tab before the first, lets go and moves focus on as usual; with none chosen Shift+Tab
-leaves at once. Only Tab chooses; pressing on the canvas, losing focus, or changing the
+**Arrow ends and segments.** With one unlocked arrow selected and the canvas focused, Tab
+chooses its start, then each segment in path order (upright elbow arrows only; zero-length pieces
+are skipped), then its end. Tab past the end, or Shift+Tab before the start, lets go and moves
+focus on as usual; with nothing chosen Shift+Tab leaves at once. Only Tab chooses; pressing on the canvas, losing focus, or changing the
 selection or tool lets go. The chosen segment's handle is filled with `--accent`, shown however
 short the segment is, and panned into view (no zoom) when off screen. Arrow keys move it
 sideways by 1 or 10 board units, one undo step per press; keys along it do nothing. Nothing is
@@ -377,6 +384,19 @@ else's change, the choice stays only if the segment count and its direction are 
 `#sr-status` says "Segment 2 of 4, horizontal", "Segment 2 of 4 moved to y 235", "Segment 2
 reset, 3 segments", "Nothing to reset", "Segment can't move further", "Path is automatic again"
 or "Arrow selected".
+
+**A chosen end** is filled with `--accent` and ringed (so it differs by shape, not only colour),
+panned into view when off screen, and shows no attachment points. Arrow keys move a free end by 1
+or 10 board units, never attaching it. An attached end slides along its shape's outline the way
+pressed, pinned from then on; a long step stops at a corner, a key that fits two ways takes the
+closer and then clockwise, and a key that can't move it does nothing. On a shape that takes no pin
+they do nothing. Backspace unpins, then detaches, then does nothing; it never deletes the arrow.
+Enter offers the shapes in view, nearest first, without the one the end is on (and, for a straight
+arrow, the other end's): the shape is outlined, the arrow previewed for this user only, and Enter
+attaches with an automatic side. One undo step per key press; hand-placed bends stay. `#sr-status`
+says "Arrow start, attached to Rectangle" (with the shape's text), "Arrow end, free", "… 2 of 5",
+"End pinned. Right side, 25%", "Right side, 30%", "Moved right 10", "End unpinned", "Detached" or
+"No shapes in view".
 
 ## 8. Design tokens
 Colors are authored in **OKLCH** (issue #40). Nine hue ramps (neutral 262°, accent 284°, blue

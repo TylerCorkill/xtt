@@ -655,14 +655,27 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
     }
 
     // The selected arrow's end handles, above the segment handles: an end wins.
-    for p in ov.ends.iter().flatten() {
+    for (i, p) in ov.ends.iter().flatten().enumerate() {
         let r = END_HANDLE_PX * 0.5 / zoom;
+        let focused = ov.focused_end == Some(i);
+        if focused {
+            let ring = END_RING_RADIUS_PX / zoom;
+            out.shapes.push(ShapeInstance {
+                center: [p.x, p.y],
+                half: [ring, ring],
+                params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
+                kind: KIND_ELLIPSE,
+                fill: [0; 4],
+                stroke: accent.0,
+                _pad: 0,
+            });
+        }
         out.shapes.push(ShapeInstance {
             center: [p.x, p.y],
             half: [r, r],
             params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
             kind: KIND_ELLIPSE,
-            fill: pal.handle_fill.0,
+            fill: if focused { accent.0 } else { pal.handle_fill.0 },
             stroke: accent.0,
             _pad: 0,
         });
@@ -1066,6 +1079,20 @@ mod tests {
         // arrow anchored at the cursor tip; the fill takes the peer color
         assert!(f.overlay.mesh.verts.iter().any(|v| v.color == [200, 0, 0, 255]));
         assert!(f.overlay.mesh.verts.iter().all(|v| v.pos[0] >= 3.0 && v.pos[1] >= 3.0));
+    }
+
+    #[test]
+    fn a_focused_end_is_filled_and_ringed_and_the_other_is_not() {
+        let p = |x, y| Point { x, y };
+        let ov = Overlay { ends: Some([p(0.0, 0.0), p(100.0, 0.0)]), focused_end: Some(1), ..Default::default() };
+        let f = build(&[], &ov);
+        let accent = Theme::Light.palette().accent.0;
+        let at = |x: f32| f.overlay.shapes.iter().filter(move |s| s.center == [x, 0.0]).collect::<Vec<_>>();
+        assert_eq!(at(0.0).len(), 1);
+        assert_ne!(at(0.0)[0].fill, accent);
+        let [ring, end] = at(100.0)[..] else { panic!("a ring and a handle") };
+        assert!(ring.half[0] > end.half[0] && ring.fill == [0; 4] && ring.stroke == accent);
+        assert_eq!(end.fill, accent);
     }
 
     fn attach_overlay(e: &Element, snap: Option<usize>, zoom: f32, theme: Theme) -> FrameData {

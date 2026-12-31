@@ -44,6 +44,8 @@ pub struct Overlay {
     pub chosen_segment: Option<[Point; 2]>,
     /// The first and last point of the selected arrow (world space): each gets a handle.
     pub ends: Option<[Point; 2]>,
+    /// Which of `ends` the keyboard is on: filled, with an outer ring.
+    pub focused_end: Option<usize>,
     /// The shape an arrow end would attach to: outlined, with its attachment points.
     pub attach: Option<AttachHint>,
     /// Marquee drag rectangle (world space).

@@ -27,7 +27,7 @@ fn quarter(kind: ElementKind, t: &Transform) -> Point {
 }
 
 impl H {
-    fn shape(&mut self, kind: ElementKind, x: f32, y: f32, w: f32, h: f32) -> ElementId {
+    pub(super) fn shape(&mut self, kind: ElementKind, x: f32, y: f32, w: f32, h: f32) -> ElementId {
         let t = Transform { x, y, w, h, rotation: 0.0 };
         let fields = vec![Field::Transform(t), Field::FillColor(crate::tools::DEFAULT_FILL)];
         let op = xtt_doc::ops::create(&mut self.store.doc, OTHER, kind, fields);

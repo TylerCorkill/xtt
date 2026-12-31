@@ -28,7 +28,8 @@ impl H {
     /// Choose segment `n`, counted from 0, and forget what was said.
     fn tab_to(&mut self, n: usize) {
         self.tools.drop_chosen();
-        for _ in 0..=n {
+        // The start comes first.
+        for _ in 0..=n + 1 {
             assert!(self.press("Tab"));
         }
         self.said();
@@ -49,26 +50,37 @@ fn at(points: &[(f32, f32)]) -> Vec<Point> {
 }
 
 fn chosen(h: &H) -> Option<usize> {
-    h.tools.chosen().map(|PathItem::Segment(n)| n)
+    match h.tools.chosen() {
+        Some(PathItem::Segment(n)) => Some(n),
+        _ => None,
+    }
 }
 
 #[test]
-fn tab_visits_each_segment_and_leaves_past_either_end() {
+fn tab_visits_the_start_each_segment_and_the_end_and_leaves_past_either() {
     let (mut h, _) = selected(&Z);
     assert!(!h.key("Tab", SHIFT, false), "Shift+Tab leaves as usual with none chosen");
+    assert!(h.press("Tab"));
+    assert_eq!(h.tools.chosen(), Some(PathItem::End(0)));
+    assert_eq!(h.said(), ["Arrow start, free"]);
     for (n, way) in [(0, "horizontal"), (1, "vertical"), (2, "horizontal")] {
         assert!(h.press("Tab"));
         assert_eq!(chosen(&h), Some(n));
         assert_eq!(h.said(), [format!("Segment {} of 3, {way}", n + 1)]);
     }
+    assert!(h.press("Tab"));
+    assert_eq!(h.tools.chosen(), Some(PathItem::End(1)));
+    assert_eq!(h.said(), ["Arrow end, free"]);
     assert!(!h.press("Tab"));
     assert_eq!(chosen(&h), None);
     assert_eq!(h.tools.selection.len(), 1);
     h.tab_to(1);
     assert!(h.key("Tab", SHIFT, false));
     assert_eq!(chosen(&h), Some(0));
+    assert!(h.key("Tab", SHIFT, false));
+    assert_eq!(h.tools.chosen(), Some(PathItem::End(0)));
     assert!(!h.key("Tab", SHIFT, false));
-    assert_eq!(chosen(&h), None);
+    assert_eq!(h.tools.chosen(), None);
 }
 
 /// The listener's copy takes and passes on exactly the presses the tools would.
@@ -76,7 +88,7 @@ fn tab_visits_each_segment_and_leaves_past_either_end() {
 fn tab_stops_agree_with_the_tools() {
     let (mut h, _) = selected(&Z);
     let mut stops = h.tools.tab_stops(&h.store);
-    for back in [true, false, false, true, false, false, false, false] {
+    for back in [true, false, false, true, false, false, false, false, false, false] {
         let taken = stops.step(back).is_some();
         assert_eq!(h.key("Tab", if back { SHIFT } else { NONE }, false), taken);
         assert_eq!(h.tools.tab_stops(&h.store), stops);
@@ -88,13 +100,14 @@ fn tab_stops_agree_with_the_tools() {
 #[test]
 fn zero_length_pieces_are_skipped_in_the_order_and_the_count() {
     let (mut h, _) = selected(&[(0.0, 0.0), (100.0, 0.0), (100.0, 0.0), (100.0, 100.0)]);
-    assert!(h.press("Tab"));
-    assert!(h.press("Tab"));
-    assert_eq!(h.said(), ["Segment 1 of 2, horizontal", "Segment 2 of 2, vertical"]);
+    for _ in 0..3 {
+        assert!(h.press("Tab"));
+    }
+    assert_eq!(h.said()[1..], ["Segment 1 of 2, horizontal", "Segment 2 of 2, vertical"]);
 }
 
 #[test]
-fn key_down_leaves_tab_alone_when_there_are_no_segments_to_choose() {
+fn tab_leaves_without_one_unlocked_arrow_and_offers_only_ends_without_segments() {
     let (mut h, arrow) = selected(&Z);
     let other = h.add(600.0, 600.0, 50.0, 50.0);
     for ids in [vec![], vec![other], vec![arrow, other]] {
@@ -104,18 +117,23 @@ fn key_down_leaves_tab_alone_when_there_are_no_segments_to_choose() {
     let turned = Transform { rotation: 0.3, ..h.t_of(arrow) };
     let upright = h.t_of(arrow);
     let cases = [
-        (Field::Locked(true), Field::Locked(false)),
-        (Field::Routing(Routing::Straight), Field::Routing(Routing::Elbow)),
-        (Field::Transform(turned), Field::Transform(upright)),
+        (Field::Locked(true), Field::Locked(false), 0),
+        (Field::Routing(Routing::Straight), Field::Routing(Routing::Elbow), 2),
+        (Field::Transform(turned), Field::Transform(upright), 2),
     ];
-    for (on, off) in cases {
+    for (on, off, stops) in cases {
         h.click_select(&[arrow]);
         h.tab_to(0);
         h.remote(arrow, on);
         h.tools.prune(&h.store);
         assert_eq!(chosen(&h), None);
         assert!(h.said().is_empty());
+        for _ in 0..stops {
+            assert!(h.press("Tab"));
+            assert!(matches!(h.tools.chosen(), Some(PathItem::End(_))));
+        }
         assert!(!h.press("Tab"));
+        h.said();
         h.remote(arrow, off);
     }
 }
@@ -296,6 +314,7 @@ fn the_tool_the_selection_and_a_changed_shape_let_go_of_the_segment() {
 fn choosing_an_off_screen_segment_pans_its_handle_into_view() {
     let (mut h, _) = selected(&[(100.0, 100.0), (600.0, 100.0), (600.0, 2000.0), (2500.0, 2000.0)]);
     h.cam.zoom = 2.0;
+    assert!(h.press("Tab"));
     for (n, middle) in [pt(350.0, 100.0), pt(600.0, 1050.0), pt(1550.0, 2000.0)].into_iter().enumerate() {
         assert!(h.press("Tab"));
         assert_eq!(chosen(&h), Some(n));

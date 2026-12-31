@@ -2,10 +2,11 @@
 //! instead of the resize box.
 
 use super::bends;
+use super::edit::Editor;
 use super::geom::*;
 use super::pins;
 use super::*;
-use xtt_doc::Bindings;
+use xtt_doc::{Anchors, Bindings};
 
 const SNAP_STEP: f32 = std::f32::consts::PI / 12.0; // 15°
 /// A drop that leaves the arrow shorter than this on screen puts the original back.
@@ -86,13 +87,10 @@ impl Tools {
 
     pub(crate) fn end_down(&mut self, handle: Handle, press: PointerInfo, store: &Store) {
         let Some(origin) = self.end_arrow(store).cloned() else { return };
-        let c = center(&origin.transform);
-        let turned = |p: Point| rotate_about(p, c, origin.transform.rotation);
-        let path: Vec<Point> = abs_points(&origin).into_iter().map(turned).collect();
+        let (path, shapes) = path_and_shapes(store, &origin);
         if path.len() < 2 {
             return;
         }
-        let shapes = shapes_of(store, origin.bindings);
         let end = usize::from(handle == Handle::End);
         self.state = State::DragEnd(Box::new(EndDrag { origin, path, shapes, end, press, dragging: false }));
         self.touch();
@@ -164,38 +162,86 @@ impl Tools {
         self.set_hint(hint);
         let mut anchors = d.origin.anchors;
         *(if i == 0 { &mut anchors.start } else { &mut anchors.end }) = anchor;
-        let mut moved = d.origin.clone();
-        (moved.bindings, moved.anchors) = (bindings, anchors);
-        let pins = arrows::pins_of(ctx.store, &moved);
+        let end = NewEnd { end: i, to, bindings, anchors };
+        let path = EndPath::at(ctx.store, &d.origin, &d.path, d.shapes, end, limit);
+        path.write(&mut self.editor, ctx.store, d.origin.id);
+        self.touch();
+    }
+}
 
-        let now = shapes_of(ctx.store, bindings);
-        let (t, points, waypoints) = if arrows::is_hand_placed(&d.origin) {
+/// An arrow's end `end` taken to `to`, attached and pinned as said.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NewEnd {
+    pub end: usize,
+    pub to: Point,
+    pub bindings: Bindings,
+    pub anchors: Anchors,
+}
+
+/// What an arrow becomes with a [`NewEnd`].
+pub(crate) struct EndPath {
+    pub t: Transform,
+    pub points: Vec<Point>,
+    pub waypoints: Vec<Point>,
+    pub bindings: Bindings,
+    pub anchors: Anchors,
+}
+
+impl EndPath {
+    /// `origin` is the arrow, `path` it on the board and `shapes` what it was attached to,
+    /// all from before the change.
+    pub(crate) fn at(
+        store: &Store,
+        origin: &Element,
+        path: &[Point],
+        shapes: [Option<bends::Shape>; 2],
+        new: NewEnd,
+        limit: usize,
+    ) -> EndPath {
+        let NewEnd { end: i, to, bindings, anchors } = new;
+        let other = 1 - i;
+        let mut moved = origin.clone();
+        (moved.bindings, moved.anchors) = (bindings, anchors);
+        let pins = arrows::pins_of(store, &moved);
+        let now = shapes_of(store, bindings);
+        let (t, points, waypoints) = if arrows::is_hand_placed(origin) {
             // The other end goes where its shape is by now.
-            let mut was = d.shapes;
+            let mut was = shapes;
             let mut there = now;
             (was[i], there[i]) = (None, None);
-            let (path, bends) = bends::follow(&d.path, &d.origin.waypoints, was, there, pins)
-                .unwrap_or_else(|| (d.path.clone(), d.origin.waypoints.clone()));
+            let (path, bends) = bends::follow(path, &origin.waypoints, was, there, pins)
+                .unwrap_or_else(|| (path.to_vec(), origin.waypoints.clone()));
             let (path, bends) = bends::reend(&path, &bends, i, to, now[i], now[other], pins);
             let (t, points) = path_from_abs(&path, 0.0);
             (t, points, bends)
         } else {
             let mut arrow = moved;
-            let mut path = d.path.clone();
+            let mut path = path.to_vec();
             let at = if i == 0 { 0 } else { path.len() - 1 };
             path[at] = to;
             (arrow.transform, arrow.points) = path_from_abs(&path, 0.0);
-            let route = if elbow {
-                arrows::elbow(ctx.store, &arrow, limit)
+            let route = if arrows::is_elbow(origin) {
+                arrows::elbow(store, &arrow, limit)
             } else {
-                arrows::routed(ctx.store, &arrow, limit)
+                arrows::routed(store, &arrow, limit)
             };
             let (t, points) = route.unwrap_or((arrow.transform, arrow.points));
             (t, points, Vec::new())
         };
-        // Bindings first: undo notes where the old shapes were.
-        arrows::attach(&mut self.editor, ctx.store, d.origin.id, bindings, anchors);
-        arrows::write_path(&mut self.editor, ctx.store, d.origin.id, t, points, waypoints);
-        self.touch();
+        EndPath { t, points, waypoints, bindings, anchors }
     }
+
+    /// Write it, inside the open transaction.
+    pub(crate) fn write(self, ed: &mut Editor, store: &mut Store, id: ElementId) {
+        // Bindings first: undo notes where the old shapes were.
+        arrows::attach(ed, store, id, self.bindings, self.anchors);
+        arrows::write_path(ed, store, id, self.t, self.points, self.waypoints);
+    }
+}
+
+/// `arrow` on the board, any rotation folded in, and the shapes it is attached to.
+pub(crate) fn path_and_shapes(store: &Store, arrow: &Element) -> (Vec<Point>, [Option<bends::Shape>; 2]) {
+    let c = center(&arrow.transform);
+    let turned = |p: Point| rotate_about(p, c, arrow.transform.rotation);
+    (abs_points(arrow).into_iter().map(turned).collect(), shapes_of(store, arrow.bindings))
 }
