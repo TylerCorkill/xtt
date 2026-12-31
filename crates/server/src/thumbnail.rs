@@ -17,14 +17,20 @@
 //! Library shapes are drawn from the shared catalogue (`xtt_doc::shapes`), flattened to
 //! paths. The shape id is only used to look the entry up and is never written out.
 //!
+//! Arrowheads, where the line stops under them and an arrow's label come from the geometry
+//! the board uses (`xtt_doc::geom`), sized from the thickened line width. Heads are solid on
+//! dashed and dotted arrows; open ones have no fill, so what is behind shows through. The
+//! label is upright in the shared box, with its wrapped lines. Points are used as saved: no
+//! routes are worked out here.
+//!
 //! Fidelity is deliberately rough: freehand strokes are polylines without pressure, text
-//! doesn't wrap (but for a label below a library shape), and elements too small to see at
+//! doesn't wrap (but for arrow labels and labels below a library shape), and elements too small to see at
 //! thumbnail scale are skipped.
 
 use std::fmt::Write;
-use xtt_doc::geom::{corners, drawn_points};
+use xtt_doc::geom::{Head, LabelAlign, arrow_heads, arrow_label, arrow_line, drawn_points};
 use xtt_doc::shapes::{self, Label, Path, Rect, ShapeDef};
-use xtt_doc::{Arrowhead, Color, Element, ElementKind, Point, Routing, StrokeStyle};
+use xtt_doc::{Color, Element, ElementKind, Point, Routing, StrokeStyle};
 
 /// The SVG's coordinate box (16:10).
 pub const WIDTH: f32 = 640.0;
@@ -170,9 +176,21 @@ fn fill_attr(out: &mut String, c: Color) {
     }
 }
 
-/// Stroke color, width (at least [`MIN_STROKE`], so thin lines stay visible) and
-/// dash; `stroke="none"` for a transparent stroke.
+/// The drawn stroke width: at least [`MIN_STROKE`], so thin lines stay visible.
+fn stroke_width(e: &Element, fit: &Fit) -> f32 {
+    e.stroke_width.max(0.0).max(fit.world(MIN_STROKE))
+}
+
+/// Stroke color, width and dash; `stroke="none"` for a transparent stroke.
 fn stroke_attr(out: &mut String, e: &Element, fit: &Fit) {
+    paint_attr(out, e, fit);
+    if e.stroke_color.0[3] > 0 {
+        dash_attr(out, e.stroke_style, stroke_width(e, fit));
+    }
+}
+
+/// [`stroke_attr`] without the dash.
+fn paint_attr(out: &mut String, e: &Element, fit: &Fit) {
     let c = e.stroke_color;
     if c.0[3] == 0 {
         out.push_str(r#" stroke="none""#);
@@ -186,9 +204,11 @@ fn stroke_attr(out: &mut String, e: &Element, fit: &Fit) {
             write!(out, r#" stroke-opacity="{}""#, n(c.0[3] as f32 / 255.0)).unwrap();
         }
     }
-    let w = e.stroke_width.max(0.0).max(fit.world(MIN_STROKE));
-    write!(out, r#" stroke-width="{}""#, n(w)).unwrap();
-    match e.stroke_style {
+    write!(out, r#" stroke-width="{}""#, n(stroke_width(e, fit))).unwrap();
+}
+
+fn dash_attr(out: &mut String, style: StrokeStyle, w: f32) {
+    match style {
         StrokeStyle::Solid => {}
         StrokeStyle::Dashed => write!(out, r#" stroke-dasharray="{} {}""#, n(w * 4.0), n(w * 3.0)).unwrap(),
         StrokeStyle::Dotted => write!(out, r#" stroke-dasharray="0 {}""#, n(w * 2.5)).unwrap(),
@@ -301,33 +321,20 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
                 return false;
             }
             out.push_str(r#"<g fill="none""#);
-            stroke_attr(out, e, fit);
+            // An arrow dashes its line alone, so that its heads stay solid.
+            if e.kind == ElementKind::Arrow {
+                paint_attr(out, e, fit);
+            } else {
+                stroke_attr(out, e, fit);
+            }
             if e.opacity < 1.0 {
                 write!(out, r#" opacity="{}""#, n(e.opacity.max(0.0))).unwrap();
             }
-            out.push_str("><path d=\"");
-            points_d(out, &pts);
-            out.push_str("\"/>");
+            out.push('>');
             if e.kind == ElementKind::Arrow {
-                let sw = e.stroke_width.max(fit.world(MIN_STROKE));
-                // Elbow heads are aimed from the saved corners, not the curve or the thinned line.
-                let aim = if e.routing == Routing::Elbow { corners(&world_points(e)) } else { pts };
-                if aim.len() >= 2 {
-                    let ends = [
-                        (e.arrowheads.start, aim[1], aim[0]),
-                        (e.arrowheads.end, aim[aim.len() - 2], aim[aim.len() - 1]),
-                    ];
-                    for (head, from, tip) in ends {
-                        if head == Arrowhead::None {
-                            continue;
-                        }
-                        if let Some([l, t, r]) = arrowhead(from, tip, sw) {
-                            out.push_str("<path d=\"");
-                            points_d(out, &[l, t, r]);
-                            out.push_str("\"/>");
-                        }
-                    }
-                }
+                arrow(out, e, fit, &pts);
+            } else {
+                line_path(out, &pts, None, 0.0);
             }
             out.push_str("</g>");
         }
@@ -359,6 +366,9 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
     }
     // A shape's label: upright (not rotated with the shape), in its label box, or below it.
     let area = match library.as_ref().map(|l| l.0) {
+        None if e.kind == ElementKind::Arrow => {
+            arrow_label(e).map(|l| ((l.origin.x, l.origin.y, l.size.x, l.size.y), Ink::Arrow(l.align_x)))
+        }
         Some(ShapeDef { label: Label::Below, .. }) => label_below(e).map(|(r, _)| ((r.x, r.y, r.w, r.h), Ink::Below)),
         def => {
             // A top-left label reads like a Text element's.
@@ -384,6 +394,54 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
     true
 }
 
+/// An arrow's line along `path` (its drawn path), stopped and gapped for its heads, then the
+/// heads themselves. Heads are placed from the saved points.
+fn arrow(out: &mut String, e: &Element, fit: &Fit, path: &[Point]) {
+    let width = stroke_width(e, fit);
+    let heads = arrow_heads(&world_points(e), e.routing == Routing::Elbow, e.arrowheads, width);
+    let split = e.stroke_style != StrokeStyle::Solid;
+    for part in arrow_line(path, &heads, width, split) {
+        let dash = (!part.solid && e.stroke_color.0[3] > 0).then_some(e.stroke_style);
+        line_path(out, &part.pts, dash, width);
+    }
+    for head in heads.iter().flatten() {
+        draw_head(out, head, e.stroke_color);
+    }
+}
+
+fn line_path(out: &mut String, pts: &[Point], dash: Option<StrokeStyle>, width: f32) {
+    out.push_str("<path d=\"");
+    points_d(out, pts);
+    out.push('"');
+    if let Some(style) = dash {
+        dash_attr(out, style, width);
+    }
+    out.push_str("/>");
+}
+
+/// One head, in the stroke of the group around it. Only a filled head's outline is filled.
+fn draw_head(out: &mut String, head: &Head, color: Color) {
+    if !head.lines.is_empty() {
+        out.push_str("<path d=\"");
+        for l in &head.lines {
+            points_d(out, l);
+        }
+        out.push_str("\"/>");
+    }
+    if !head.outline.is_empty() {
+        out.push_str("<path d=\"");
+        points_d(out, &head.outline);
+        out.push_str("Z\"");
+        if head.filled {
+            ink_fill_attr(out, color);
+        }
+        out.push_str("/>");
+    }
+    if let Some((c, r)) = head.circle {
+        write!(out, r#"<circle cx="{}" cy="{}" r="{}"/>"#, n(c.x), n(c.y), n(r)).unwrap();
+    }
+}
+
 /// How [`text`] places and colours its lines.
 #[derive(Clone, Copy, PartialEq)]
 enum Ink {
@@ -395,6 +453,8 @@ enum Ink {
     Label,
     /// Label below a library shape: centred, wrapped, growing down.
     Below,
+    /// Arrow label: the shared wrapped lines, aligned towards the arrow, in its stroke colour.
+    Arrow(LabelAlign),
 }
 
 /// The area of the label below a library shape (placed as [`xtt_doc::geom::label_box`] places
@@ -484,6 +544,7 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
     }
     let lines: Vec<String> = match ink {
         Ink::Below => label_below(e).map(|l| l.1).unwrap_or_default(),
+        Ink::Arrow(_) => arrow_label(e).map(|l| l.lines.iter().take(MAX_LINES).map(|s| clean(s)).collect()).unwrap_or_default(),
         _ => e.text.lines().take(MAX_LINES).map(clean).collect(),
     };
     if lines.iter().all(|l| l.trim().is_empty()) {
@@ -497,6 +558,14 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
         Ink::Sticky => (x + w / 2.0, r#" text-anchor="middle""#, y + ((h - block) / 2.0).max(0.0)),
         Ink::Label => (x + w / 2.0, r#" text-anchor="middle""#, y + (h - block) / 2.0),
         Ink::Below => (x + w / 2.0, r#" text-anchor="middle""#, y),
+        Ink::Arrow(align) => {
+            let anchor = match align {
+                LabelAlign::Start => "",
+                LabelAlign::Middle => r#" text-anchor="middle""#,
+                LabelAlign::End => r#" text-anchor="end""#,
+            };
+            (x + w * align.fraction(), anchor, y)
+        }
     };
     write!(out, r#"<text font-size="{}"{anchor}"#, n(fs)).unwrap();
     if ink == Ink::Sticky {
@@ -570,23 +639,10 @@ fn points_d(out: &mut String, pts: &[Point]) {
     }
 }
 
-/// Open arrowhead lines at `tip` (the client's `render::paths::arrowhead`).
-fn arrowhead(from: Point, tip: Point, stroke_width: f32) -> Option<[Point; 3]> {
-    let d = (tip.x - from.x).hypot(tip.y - from.y);
-    if d < 1e-4 {
-        return None;
-    }
-    let (ux, uy) = ((tip.x - from.x) / d, (tip.y - from.y) / d);
-    let len = (4.0 * stroke_width + 8.0).min(d * 0.6).max(stroke_width * 2.0);
-    let (s, c) = 0.45f32.sin_cos();
-    let rot = |s: f32| Point { x: tip.x - len * (ux * c - uy * s), y: tip.y - len * (ux * s + uy * c) };
-    Some([rot(s), tip, rot(-s)])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xtt_doc::{ElementId, Transform};
+    use xtt_doc::{Arrowhead, Arrowheads, ElementId, Transform};
 
     fn el(kind: ElementKind, x: f32, y: f32, w: f32, h: f32) -> Element {
         let mut e = Element::new(ElementId::new(), kind);
@@ -656,7 +712,6 @@ mod tests {
 
     #[test]
     fn arrowheads_at_either_end() {
-        use xtt_doc::Arrowheads;
         let heads = |a: Arrowheads| {
             let mut e = el(ElementKind::Arrow, 0.0, 0.0, 300.0, 0.0);
             e.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 300.0, y: 0.0 }];
@@ -675,22 +730,6 @@ mod tests {
         e.arrowheads = Arrowheads::END;
         let end = render(&[e]).unwrap();
         assert_ne!(start, end);
-    }
-
-    /// Until thumbnails learn their shapes, the new heads draw as the open arrow.
-    #[test]
-    fn new_heads_draw_as_the_open_arrow() {
-        use xtt_doc::{Arrowhead, Arrowheads};
-        let mut e = el(ElementKind::Arrow, 0.0, 0.0, 300.0, 0.0);
-        e.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 300.0, y: 0.0 }];
-        let mut svg = |head| {
-            e.arrowheads = Arrowheads { start: head, end: head };
-            render(std::slice::from_ref(&e)).unwrap()
-        };
-        let open = svg(Arrowhead::Arrow);
-        for head in &Arrowhead::ALL[2..] {
-            assert_eq!(svg(*head), open, "{head:?}");
-        }
     }
 
     #[test]
@@ -900,7 +939,7 @@ mod tests {
     fn stepped() -> Element {
         let mut e = el(ElementKind::Arrow, 0.0, 0.0, 300.0, 120.0);
         e.points = [(0.0, 0.0), (150.0, 0.0), (150.0, 120.0), (300.0, 120.0)].map(|(x, y)| Point { x, y }).to_vec();
-        e.arrowheads = xtt_doc::Arrowheads::BOTH;
+        e.arrowheads = Arrowheads::BOTH;
         e
     }
 
@@ -922,5 +961,245 @@ mod tests {
         assert!(!svg.contains("L150 0L") && !svg.contains("L150 120L"), "{svg}");
         assert!(svg.contains(r#"<path d="M14.88 7.19L0 0L14.88 -7.19"/>"#), "{svg}");
         assert!(svg.contains(r#"<path d="M285.12 112.81L300 120L285.12 127.19"/>"#), "{svg}");
+    }
+
+    #[test]
+    fn solid_arrows_with_todays_heads_are_unchanged() {
+        // Captured before thumbnails drew the shared heads.
+        let want = [
+            r##"<g transform="matrix(1.17 0 0 1.17 144 129.6)" stroke-linecap="round" stroke-linejoin="round" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif"><g fill="none" stroke="#c80000" stroke-opacity="0.5" stroke-width="6" opacity="0.5"><path d="M0 0L200 120L300 20"/><path d="M17.55 26.76L0 0L31.87 2.89"/><path d="M269.78 30.53L300 20L289.47 50.22"/></g></g></svg>"##,
+            r##"<g transform="matrix(1.17 0 0 1.17 144 129.6)" stroke-linecap="round" stroke-linejoin="round" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif"><g fill="none" class="i" stroke-width="2.13"><path d="M0 0L136 0L140.33 0.69L144.23 2.67L147.33 5.77L149.31 9.67L150 14L150 106L150.69 110.33L152.67 114.23L155.77 117.33L159.67 119.31L164 120L300 120"/><path d="M285.12 112.81L300 120L285.12 127.19"/></g></g></svg>"##,
+            r##"<g transform="matrix(0.1 0 0 0.1 25.13 155.77)" stroke-linecap="round" stroke-linejoin="round" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif"><g fill="none" class="i" stroke-width="25.43"><path d="M0 0L6000 900"/><path d="M90.64 61.86L0 0L104.8 -32.55"/></g></g></svg>"##,
+            r##"<g transform="matrix(1.17 0 0 1.17 144 200)" stroke-linecap="round" stroke-linejoin="round" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif"><g fill="none" class="i" stroke-width="2.13"><path d="M0 0L300 0"/></g></g></svg>"##,
+        ];
+        for (els, want) in plain_arrows().iter().zip(want) {
+            assert_eq!(render(els).unwrap(), format!("{HEAD}{want}"));
+        }
+    }
+
+    /// A level arrow `len` long from the origin with `head` at both ends.
+    fn headed(len: f32, head: Arrowhead) -> Element {
+        let mut e = el(ElementKind::Arrow, 0.0, 0.0, len, 0.0);
+        e.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: len, y: 0.0 }];
+        e.arrowheads = Arrowheads { start: head, end: head };
+        e
+    }
+
+    /// The `d` of each path without a fill class or `Z`, in order.
+    fn paths_of(svg: &str) -> Vec<&str> {
+        svg.split(r#"<path d=""#).skip(1).map(|p| p.split('"').next().unwrap()).collect()
+    }
+
+    fn new_heads() -> &'static [Arrowhead] {
+        let new = &Arrowhead::ALL[2..];
+        assert_eq!(new.len(), 10);
+        new
+    }
+
+    #[test]
+    fn every_new_head_is_drawn_at_both_ends() {
+        use Arrowhead::*;
+        for &head in new_heads() {
+            let e = headed(300.0, head);
+            let svg = render(std::slice::from_ref(&e)).unwrap();
+            let fit = Fit::new(std::iter::once(&e)).unwrap();
+            let heads = arrow_heads(&e.points, false, e.arrowheads, stroke_width(&e, &fit));
+            for h in heads.iter().map(|h| h.as_ref().unwrap()) {
+                let mut want = String::new();
+                draw_head(&mut want, h, e.stroke_color);
+                assert!(svg.contains(&want), "{head:?}: {want} not in {svg}");
+            }
+            // Where the line runs, at stroke width 2.13 (MIN_STROKE at this scale) and so a
+            // head scale of 1.033.
+            let line = paths_of(&svg).into_iter().take_while(|d| d.ends_with(" 0") && d.matches('L').count() == 1);
+            let line: Vec<&str> = line.filter(|d| !d.starts_with("M-")).collect();
+            let want: &[&str] = match head {
+                FilledTriangle => &["M15.53 0L284.47 0"],
+                OpenTriangle => &["M16.56 0L283.44 0"],
+                FilledDiamond => &["M25.86 0L274.14 0"],
+                OpenDiamond => &["M26.89 0L273.11 0"],
+                Circle => &["M14.5 0L285.5 0"],
+                // Nothing to stop for.
+                Bar | ExactlyOne | OneOrMany => &["M0 0L300 0"],
+                // Stops nowhere, but has a gap where each circle sits.
+                ZeroOrOne => &["M0 0L12.37 0", "M26.89 0L273.11 0", "M287.63 0L300 0"],
+                ZeroOrMany => &["M0 0L13.4 0", "M27.93 0L272.07 0", "M286.6 0L300 0"],
+                None | Arrow => unreachable!(),
+            };
+            // Coordinates within rounding of `want`.
+            let numbers = |d: &str| d[1..].split(['L', ' ']).map(|v| v.parse().unwrap()).collect::<Vec<f32>>();
+            assert_eq!(line.len(), want.len(), "{head:?}: {svg}");
+            for (got, want) in line.iter().zip(want) {
+                let near = numbers(got).iter().zip(numbers(want)).all(|(a, b)| (a - b).abs() < 0.05);
+                assert!(near, "{head:?}: {got} is not {want}: {svg}");
+            }
+            assert!(!svg.contains("NaN"), "{svg}");
+        }
+    }
+
+    #[test]
+    fn heads_and_stops_scale_with_the_thickened_width() {
+        let mut e = headed(4000.0, Arrowhead::FilledTriangle);
+        e.stroke_width = 1.0;
+        let svg = render(&[e]).unwrap();
+        // The arrow fills the box's width, less a margin.
+        let s = (WIDTH - 2.0 * PAD) / 4001.0f32.max(4000.0);
+        let scale: f32 = svg.split("matrix(").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert!((scale - s).abs() < 0.01, "{scale}");
+        let width: f32 = svg.split(r#"stroke-width=""#).nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        assert!(width > 16.0, "{width}");
+        let k = (4.0 * width + 8.0) / 16.0;
+        let start: f32 = paths_of(&svg)[0][1..].split(' ').next().unwrap().parse().unwrap();
+        // Stopped at the outline's outer edge: the head's length and half the width.
+        assert!((start - (14.0 * k + width / 2.0)).abs() < 0.2, "{start} {width}");
+        let back = format!("M{} ", paths_of(&svg)[1][1..].split(' ').next().unwrap());
+        assert!((back[1..back.len() - 1].parse::<f32>().unwrap() - 14.0 * k).abs() < 0.2, "{back} {k}");
+    }
+
+    #[test]
+    fn only_filled_heads_are_filled() {
+        use Arrowhead::*;
+        for &head in new_heads() {
+            let mut e = headed(300.0, head);
+            let svg = render(std::slice::from_ref(&e)).unwrap();
+            let filled = matches!(head, FilledTriangle | FilledDiamond);
+            assert_eq!(svg.matches(r#"Z" class="t"/>"#).count(), if filled { 2 } else { 0 }, "{head:?}: {svg}");
+            let body = &svg[svg.find("<g ").unwrap()..];
+            assert_eq!(body.matches(r#"class="t""#).count(), if filled { 2 } else { 0 }, "{head:?}: {svg}");
+            // Everything else inherits the group's `fill="none"`.
+            assert_eq!(body.matches("fill=").count(), 1, "{head:?}: {svg}");
+            e.stroke_color = Color([200, 0, 0, 128]);
+            e.opacity = 0.5;
+            let svg = render(&[e]).unwrap();
+            assert_eq!(svg.matches(r##"Z" fill="#c80000" fill-opacity="0.5"/>"##).count(), if filled { 2 } else { 0 }, "{svg}");
+            assert!(svg.contains(r#"opacity="0.5""#), "{svg}");
+        }
+    }
+
+    #[test]
+    fn heads_are_solid_on_dashed_and_dotted_arrows() {
+        for style in [StrokeStyle::Dashed, StrokeStyle::Dotted] {
+            for &head in &Arrowhead::ALL[1..] {
+                let mut e = headed(300.0, head);
+                e.stroke_style = style;
+                let svg = render(std::slice::from_ref(&e)).unwrap();
+                let body = &svg[svg.find("<g fill").unwrap()..];
+                // Not on the group, where the heads would inherit it.
+                assert!(!body.split('>').next().unwrap().contains("dasharray"), "{svg}");
+                let fit = Fit::new(std::iter::once(&e)).unwrap();
+                let heads = arrow_heads(&e.points, false, e.arrowheads, stroke_width(&e, &fit));
+                for h in heads.iter().flatten() {
+                    let mut want = String::new();
+                    draw_head(&mut want, h, e.stroke_color);
+                    assert!(!want.contains("dasharray") && svg.contains(&want), "{head:?}: {svg}");
+                }
+                // The line between the heads is still dashed.
+                assert!(svg.contains("stroke-dasharray"), "{head:?}: {svg}");
+            }
+        }
+    }
+
+    /// The labelled arrow's SVG and its shared label, checked to be drawn as its lines, inside
+    /// the picture.
+    fn labelled(points: &[(f32, f32)], text: &str) -> (String, xtt_doc::geom::ArrowLabel) {
+        let mut e = headed(1.0, Arrowhead::None);
+        e.points = points.iter().map(|&(x, y)| Point { x, y }).collect();
+        e.transform.w = points.iter().map(|p| p.0).fold(0.0, f32::max);
+        e.transform.h = points.iter().map(|p| p.1).fold(0.0, f32::max);
+        e.text = text.into();
+        e.stroke_color = Color([200, 0, 0, 255]);
+        let l = arrow_label(&e).unwrap();
+        let fit = Fit::new(std::iter::once(&e)).unwrap();
+        for (x, y) in [(l.origin.x, l.origin.y), (l.origin.x + l.size.x, l.origin.y + l.size.y)] {
+            let (x, y) = (x * fit.s + fit.dx, y * fit.s + fit.dy);
+            assert!((0.0..=WIDTH).contains(&x) && (0.0..=HEIGHT).contains(&y), "{x},{y}");
+        }
+        let svg = render(&[e]).unwrap();
+        assert_eq!(svg.matches("<tspan").count(), l.lines.len(), "{svg}");
+        assert!(svg.contains(r##" fill="#c80000"><tspan "##), "{svg}");
+        assert!(!svg.contains("rotate("), "{svg}");
+        let x = n(l.origin.x + l.size.x * l.align_x.fraction());
+        let y = n(l.origin.y + 20.0 * 0.95);
+        assert!(svg.contains(&format!(r#"<tspan x="{x}" y="{y}">"#)), "{x} {y}: {svg}");
+        (svg, l)
+    }
+
+    #[test]
+    fn labels_on_horizontal_vertical_and_bent_arrows() {
+        let (svg, l) = labelled(&[(0.0, 0.0), (300.0, 0.0)], "level");
+        assert!(svg.contains(r#"text-anchor="middle""#) && svg.contains(">level<"), "{svg}");
+        assert!(l.origin.y + l.size.y < 0.0, "above the line");
+        let (svg, l) = labelled(&[(0.0, 0.0), (0.0, 300.0)], "upright");
+        assert!(!svg.contains("text-anchor") && svg.contains(">upright<"), "{svg}");
+        assert!(l.origin.x > 0.0, "right of the line");
+        let (svg, l) = labelled(&[(0.0, 0.0), (100.0, 0.0), (100.0, 300.0), (160.0, 300.0)], "bent");
+        assert!(svg.contains(">bent<"), "{svg}");
+        assert!(l.origin.x > 100.0 && l.origin.y > 0.0, "beside the longest segment: {l:?}");
+    }
+
+    #[test]
+    fn labels_past_the_arrow_wrap_into_the_shared_lines() {
+        // A short arrow, far narrower than its label.
+        let (svg, l) = labelled(&[(0.0, 0.0), (20.0, 0.0)], "wider than its arrow");
+        assert!(l.origin.x < 0.0 && l.origin.x + l.size.x > 20.0);
+        assert!(svg.contains(">wider than its arrow<") || l.lines.len() > 1, "{svg}");
+        let text = "a long label that has to wrap over several lines of the shared box ".repeat(3);
+        let (svg, l) = labelled(&[(0.0, 0.0), (300.0, 0.0)], &text);
+        assert!(l.lines.len() > 3, "{l:?}");
+        for line in &l.lines {
+            assert!(svg.contains(&format!(">{line}</tspan>")), "{line}: {svg}");
+        }
+    }
+
+    #[test]
+    fn labels_are_escaped() {
+        let (svg, _) = labelled(&[(0.0, 0.0), (300.0, 0.0)], "a<b & \"c\"\u{1}");
+        assert!(svg.contains(">a&lt;b &amp; &quot;c&quot;</tspan>"), "{svg}");
+    }
+
+    #[test]
+    fn a_cardinality_label_is_readable_on_a_card() {
+        let mut e = headed(560.0, Arrowhead::ZeroOrMany);
+        e.text = "1..*".into();
+        // A frame that makes the content 600 × 355.
+        let (a, _) = e.bounds();
+        let frame = el(ElementKind::Rectangle, a.x + 1.0, a.y + 1.0, 598.0, 353.0);
+        let els = [e.clone(), frame];
+        let (lo, hi) = els.iter().map(Element::bounds).reduce(|p, q| {
+            (Point { x: p.0.x.min(q.0.x), y: p.0.y.min(q.0.y) }, Point { x: p.1.x.max(q.1.x), y: p.1.y.max(q.1.y) })
+        }).unwrap();
+        assert!((hi.x - lo.x - 600.0).abs() < 0.1 && (hi.y - lo.y - 355.0).abs() < 0.1, "{lo:?} {hi:?}");
+        let svg = render(&els).unwrap();
+        assert!(svg.contains(">1..*</tspan>"), "{svg}");
+        let fit = Fit::new(els.iter()).unwrap();
+        assert!(e.font_size == 20.0 && e.font_size * fit.s * 280.0 / WIDTH >= 8.0, "{}", fit.s);
+        // Its box is clear of the line and of both heads, at the widths the thumbnail draws.
+        let l = arrow_label(&e).unwrap();
+        let width = stroke_width(&e, &fit);
+        assert!(l.origin.y + l.size.y < -width / 2.0, "{l:?}");
+        for h in arrow_heads(&e.points, false, e.arrowheads, width).iter().flatten() {
+            let (a, b) = (h.tip.x.min(h.tip.x - h.length), h.tip.x.max(h.tip.x + h.length));
+            assert!(l.origin.x > b || l.origin.x + l.size.x < a, "{l:?} {h:?}");
+        }
+    }
+
+    /// Solid arrows with no label, long last segments and the heads there were before the UML
+    /// and database ones.
+    fn plain_arrows() -> Vec<Vec<Element>> {
+        let arrow = |pts: &[(f32, f32)], heads| {
+            let mut e = el(ElementKind::Arrow, 0.0, 0.0, 300.0, 120.0);
+            e.points = pts.iter().map(|&(x, y)| Point { x, y }).collect();
+            e.arrowheads = heads;
+            e
+        };
+        let mut faded = arrow(&[(0.0, 0.0), (200.0, 120.0), (300.0, 20.0)], Arrowheads::BOTH);
+        faded.stroke_color = Color([200, 0, 0, 128]);
+        faded.stroke_width = 6.0;
+        faded.opacity = 0.5;
+        let mut elbow = arrow(&[(0.0, 0.0), (150.0, 0.0), (150.0, 120.0), (300.0, 120.0)], Arrowheads::END);
+        elbow.routing = Routing::Elbow;
+        let mut wide = arrow(&[(0.0, 0.0), (6000.0, 900.0)], Arrowheads::START);
+        wide.stroke_width = 1.0;
+        vec![vec![faded], vec![elbow], vec![wide], vec![arrow(&[(0.0, 0.0), (300.0, 0.0)], Arrowheads::NONE)]]
     }
 }
