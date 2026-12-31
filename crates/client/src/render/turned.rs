@@ -130,7 +130,7 @@ fn build(el: &Element, frame: &TurnedTitle, theme: Theme, text: &mut dyn TextSin
     paths::fill_path(&mut flat, &placed, color, tol);
     // A unit before the start is kept for a letter that overhangs it, as for upright bands.
     let (lo, hi) = ([-1.0, 0.0], [frame.length, frame.thickness]);
-    for t in flat.indices.chunks_exact(3) {
+    for t in flat.indices.as_chunks::<3>().0 {
         let corners = [0, 1, 2].map(|i| flat.verts[t[i] as usize].pos);
         let inside = corners.iter().all(|p| (lo[0]..=hi[0]).contains(&p[0]) && (lo[1]..=hi[1]).contains(&p[1]));
         let polygon = if inside { corners.to_vec() } else { clip(&corners, lo, hi) };

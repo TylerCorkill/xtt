@@ -33,7 +33,7 @@ fn export(h: &mut Headless, e: &Element, zoom: f32) -> (usize, usize, Vec<f32>) 
     // The last pixel is background, clear of every title here.
     let paper = light(&data[(w * height - 1) * 4..]);
     let ink = light(&Theme::Light.color(INK).0);
-    let dark = data.chunks_exact(4).take(w * height).map(|p| ((paper - light(p)) / (paper - ink)).clamp(0.0, 1.0));
+    let dark = data.as_chunks::<4>().0.iter().take(w * height).map(|p| ((paper - light(p)) / (paper - ink)).clamp(0.0, 1.0));
     (w, height, dark.collect())
 }
 
