@@ -1,6 +1,6 @@
 //! Fixed letters: text that is part of a shape's drawing, such as a multiplexer's 0 and 1.
 //! The board's font can't draw them all (it has no Σ) and they turn with the shape, so they
-//! are lines: one shared set of 0–9, A, B, D, M, Q, Σ, f and a bar over a Q.
+//! are lines: one shared set of 0–9, A, B, D, H, M, Q, Σ, f and a bar over a Q.
 
 use super::Seg::{self, Arc, Close, Cubic, Line, Move};
 use super::fixed::Axis;
@@ -145,6 +145,7 @@ fn glyph(c: char) -> Option<(f32, &'static [Seg])> {
                 Close,
             ],
         ),
+        'H' => (6.6, &[Move(0.0, 0.0), Line(0.0, 10.0), Move(6.6, 0.0), Line(6.6, 10.0), Move(0.0, 5.0), Line(6.6, 5.0)]),
         'M' => (8.0, &[Move(0.0, 10.0), Line(0.0, 0.0), Line(4.0, 7.0), Line(8.0, 0.0), Line(8.0, 10.0)]),
         'Q' => (
             7.6,
@@ -221,7 +222,7 @@ mod tests {
 
     #[test]
     fn the_shared_set_is_all_there() {
-        for c in "0123456789ABDMQΣf‾".chars() {
+        for c in "0123456789ABDHMQΣf‾".chars() {
             let l = draw(&c.to_string(), (100.0, 100.0), 10.0, 1.0, false, 0.05);
             assert!(!l.paths.is_empty(), "{c}");
             for p in l.paths.iter().flat_map(|p| &p.points) {

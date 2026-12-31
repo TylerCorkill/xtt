@@ -10,12 +10,14 @@
 //! Ids are saved in boards, so a released id is permanent.
 
 mod cells;
+mod database;
 mod draw;
 mod fixed;
 mod flowchart;
 mod geometry;
 mod hardware;
 mod letters;
+mod lifeline;
 mod network;
 mod search;
 mod systems;
@@ -24,6 +26,8 @@ mod uml;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
+mod software_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_systems_network;
@@ -31,6 +35,7 @@ mod tests_systems_network;
 pub use cells::{Cell, CellLayout, CellRule, CellValue, Cells, MAX_CELLS, MAX_CHAIN, MAX_COLUMNS, cell_values};
 pub use geometry::{Attachment, Geometry, MIN_TOLERANCE, Path, Rect};
 pub use letters::{BAR, Letter, Lettering};
+pub use lifeline::{LIFELINE_HEAD, head_height};
 pub use search::search;
 
 use crate::geom::LabelAlign;
@@ -42,8 +47,15 @@ pub const LABEL_BELOW_WIDTH: f32 = 160.0;
 /// Every pack, in the order menus and search list them. When a pack is added, it keeps the
 /// mock's order: flowchart, UML, databases, systems and cloud, networks and security,
 /// hardware, theory, process and wireframe.
-pub const PACKS: &[Pack] =
-    &[flowchart::PACK, uml::PACK, systems::PACK, network::PACK, hardware::PACK, theory::PACK];
+pub const PACKS: &[Pack] = &[
+    flowchart::PACK,
+    uml::PACK,
+    database::PACK,
+    systems::PACK,
+    network::PACK,
+    hardware::PACK,
+    theory::PACK,
+];
 
 /// A group of shapes.
 #[derive(Debug)]
@@ -118,6 +130,22 @@ impl Sections {
     pub const TITLED: Sections = Sections { first: LabelAlign::Middle, rest: LabelAlign::Start };
     /// Every section left-aligned.
     pub const LEFT: Sections = Sections { first: LabelAlign::Start, rest: LabelAlign::Start };
+}
+
+/// What a shape with [`Sections`] draws besides its dividers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SectionLook {
+    #[default]
+    Plain,
+    /// A database table: after the first divider a key column, 3.2 font sizes wide, holds the
+    /// `PK`, `FK` or `PK,FK` a row starts with. Blank lines at the end are kept as rows.
+    Table,
+    /// A UML combined fragment: the first line is the operator, in a tab at the top left, and
+    /// every part starts at its top left.
+    Fragment,
+    /// A composite state: the first section is the title, in a band at least 28 tall with a
+    /// divider under it even without `---`.
+    Banded,
 }
 
 /// What kind of band a shape's label area is (see [`ShapeDef::band`]).
@@ -211,6 +239,21 @@ pub struct ShapeDef {
     /// their ends attach to it only near its outline, and only its title area edits its
     /// label ([`crate::title::title_area`]).
     pub frame: bool,
+    /// The label is centred across its area and starts at its top, growing down.
+    pub label_top: bool,
+    /// [`ShapeDef::lines`] are dashed whatever the element's line style.
+    pub dashed_lines: bool,
+    /// Arrows attach anywhere in the box, not only on the outline and lines.
+    pub attach_box: bool,
+    /// Elbow arrows run across it: it is never an obstacle.
+    pub crossable: bool,
+    /// Arrow ends always pin to it, and keep their height on the board when it is resized
+    /// vertically (a lifeline's line, an activation bar's sides).
+    pub level_pins: bool,
+    /// A UML lifeline: a head whose height follows its text ([`of`] gives the entry for it),
+    /// whose text never wraps, over a line that arrows leave sideways.
+    pub lifeline: bool,
+    pub section_look: SectionLook,
 }
 
 impl ShapeDef {
@@ -245,6 +288,13 @@ impl ShapeDef {
         unseen_outline: false,
         cells: None,
         frame: false,
+        label_top: false,
+        dashed_lines: false,
+        attach_box: false,
+        crossable: false,
+        level_pins: false,
+        lifeline: false,
+        section_look: SectionLook::Plain,
     };
 }
 
@@ -275,5 +325,9 @@ pub fn is_frame(el: &Element) -> bool {
 
 /// The entry `el` is drawn as: `None` unless it is a `Shape` with a known id.
 pub fn of(el: &Element) -> Option<&'static ShapeDef> {
-    if el.kind == ElementKind::Shape { get(&el.shape) } else { None }
+    if el.kind != ElementKind::Shape {
+        return None;
+    }
+    let def = get(&el.shape)?;
+    Some(if def.lifeline { lifeline::sized(def, el) } else { def })
 }

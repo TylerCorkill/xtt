@@ -589,7 +589,10 @@ impl Tools {
                 joined.extend_from_slice(&path[to + 1..]);
                 bends::tidy(&joined)
             };
-            match (end(from, arrow.bindings.start), end(to, arrow.bindings.end)) {
+            let mut ends = [end(from, arrow.bindings.start), end(to, arrow.bindings.end)];
+            super::lifelines::orient(&mut ends);
+            let [first, second] = ends;
+            match (first, second) {
                 // Two points: the router's two ways cost it the same, so the one that makes
                 // the better path with what is left (never the old one, on a tie) wins.
                 (End::Free(p), End::Free(q)) => {

@@ -96,8 +96,8 @@ fn assert_outside_farthest_crossing(e: &Element, u: Point) {
 #[test]
 fn a_straight_arrow_stops_4_units_outside_every_shape() {
     // The hash table's outline, its bucket column, is off its middle: rays that miss it stop
-    // at the box.
-    let centred = |d: &&shapes::ShapeDef| !d.pins_only && !d.outline.is_empty() && d.id != "th.hash-table";
+    // at the box. A lifeline's centre is on its line, which rays near it graze.
+    let centred = |d: &&shapes::ShapeDef| !d.pins_only && !d.outline.is_empty() && !d.lifeline && d.id != "th.hash-table";
     for d in shapes::all().filter(centred) {
         for rotation in TURNS {
             let e = shape_el(d.id, t(20.0, 40.0, d.width, d.height, rotation));

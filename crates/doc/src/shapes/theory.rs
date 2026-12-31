@@ -750,8 +750,6 @@ mod tests {
     fn search_finds_the_shapes_by_their_other_names() {
         for (query, id) in [
             ("accepting", "th.accepting"),
-            ("final", "th.accepting"),
-            ("initial", "th.start-state"),
             ("stack", "th.stack"),
             ("lifo", "th.stack"),
             ("nil", "th.null"),
@@ -761,6 +759,10 @@ mod tests {
             ("dense", "th.layer"),
         ] {
             assert_eq!(crate::shapes::search(query)[0].id, id, "{query}");
+        }
+        // UML's start and end states answer to these too, and its pack comes first.
+        for (query, id) in [("initial", "th.start-state"), ("final", "th.accepting")] {
+            assert!(crate::shapes::search(query).iter().any(|s| s.id == id), "{query}");
         }
         // "ram" is also inside "parallelogram".
         assert!(crate::shapes::search("ram").iter().any(|s| s.id == "hw.memory"));

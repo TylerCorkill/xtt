@@ -31,7 +31,7 @@ use std::fmt::Write;
 use xtt_doc::geom::{
     Head, LabelAlign, arrow_heads, arrow_label, arrow_line, drawn_points, estimated_width, one_line, section_layout,
 };
-use xtt_doc::shapes::{self, Band, Label, Path, Rect, ShapeDef, Lettering};
+use xtt_doc::shapes::{self, Band, Label, Lettering, Path, Rect, SectionLook, ShapeDef};
 use xtt_doc::{Color, Element, ElementKind, Point, Routing, StrokeStyle};
 
 /// The SVG's coordinate box (16:10).
@@ -196,6 +196,14 @@ fn stroke_attr_wide(out: &mut String, e: &Element, width: f32) {
     }
 }
 
+/// [`stroke_attr`] at `width` in another line style.
+fn rule_attr(out: &mut String, e: &Element, style: StrokeStyle, width: f32) {
+    paint_attr_wide(out, e, width);
+    if e.stroke_color.0[3] > 0 {
+        dash_attr(out, style, width);
+    }
+}
+
 /// [`stroke_attr`] without the dash.
 fn paint_attr(out: &mut String, e: &Element, fit: &Fit) {
     paint_attr_wide(out, e, stroke_width(e, fit));
@@ -277,11 +285,13 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
                 stroke_attr(out, e, fit);
                 out.push_str("/>");
             }
-            for paths in [g.edges.as_deref().unwrap_or_default(), &g.lines] {
+            let dashed = shapes::of(e).is_some_and(|d| d.dashed_lines);
+            for (paths, dashed) in [(g.edges.as_deref().unwrap_or_default(), false), (&g.lines, dashed)] {
                 if !paths.is_empty() {
                     path_start(out, paths);
                     out.push_str(r#" fill="none""#);
-                    stroke_attr(out, e, fit);
+                    let style = if dashed { StrokeStyle::Dashed } else { e.stroke_style };
+                    rule_attr(out, e, style, stroke_width(e, fit));
                     out.push_str("/>");
                 }
             }
@@ -409,6 +419,7 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             let ink = match def {
                 Some(ShapeDef { label: Label::TopLeft(_), .. }) => Ink::Text,
                 Some(ShapeDef { label_left: true, .. }) => Ink::Left,
+                Some(ShapeDef { label_top: true, .. }) => Ink::Top,
                 _ => Ink::Label,
             };
             xtt_doc::geom::label_box(e).map(|(o, sz)| ((o.x, o.y, sz.x, sz.y), ink))
@@ -477,15 +488,22 @@ fn cell_text(out: &mut String, e: &Element, fit: &Fit) {
 
 /// The dividers of a shape with sections, stroked like its outline.
 fn section_dividers(out: &mut String, e: &Element, fit: &Fit) {
-    let Some(layout) = section_layout(e).filter(|l| !l.dividers.is_empty()) else { return };
-    out.push_str("<path d=\"");
-    let (x0, x1) = (layout.bx.x, layout.bx.x + layout.bx.w);
-    for &y in &layout.dividers {
-        points_d(out, &[Point { x: x0, y }, Point { x: x1, y }]);
+    let Some(layout) = section_layout(e) else { return };
+    let fragment = shapes::of(e).is_some_and(|d| d.section_look == SectionLook::Fragment);
+    let dividers = if fragment { StrokeStyle::Dashed } else { e.stroke_style };
+    let tab: Vec<_> = layout.tab_rule().into_iter().collect();
+    for (rules, style) in [(layout.rules(), dividers), (tab, e.stroke_style)] {
+        if rules.is_empty() {
+            continue;
+        }
+        out.push_str("<path d=\"");
+        for points in &rules {
+            points_d(out, points);
+        }
+        out.push_str(r#"" fill="none""#);
+        rule_attr(out, e, style, stroke_width(e, fit));
+        out.push_str("/>");
     }
-    out.push('"');
-    stroke_attr(out, e, fit);
-    out.push_str("/>");
 }
 
 /// The text of a shape with sections: each line where the board puts it, unwrapped, and cut
@@ -511,10 +529,23 @@ fn section_text(out: &mut String, e: &Element, fit: &Fit) {
             LabelAlign::Middle => r#" text-anchor="middle""#,
             LabelAlign::End => r#" text-anchor="end""#,
         };
+        // A table's keys, centred in their column.
+        if let Some(column) = layout.column.filter(|_| section.keys.iter().any(|k| !k.is_empty())) {
+            write!(out, r#"<text font-size="{}" text-anchor="middle""#, n(fs)).unwrap();
+            ink_fill_attr(out, e.stroke_color);
+            out.push('>');
+            for (j, key) in section.keys.iter().enumerate().take(left) {
+                let top = section.top + layout.line_height * j as f32;
+                if !key.is_empty() && top < bx.y + bx.h {
+                    write!(out, r#"<tspan x="{}" y="{}">{key}</tspan>"#, n((bx.x + column) / 2.0), n(top + fs * 0.95)).unwrap();
+                }
+            }
+            out.push_str("</text>");
+        }
         write!(out, r#"<text font-size="{}" xml:space="preserve"{anchor}"#, n(fs)).unwrap();
         ink_fill_attr(out, e.stroke_color);
         out.push('>');
-        let tx = n(layout.anchor_x(section.align));
+        let tx = n(layout.anchor_x(section.align) + section.indent);
         for (j, line) in section.lines.iter().take(left).enumerate() {
             let top = section.top + layout.line_height * j as f32;
             if top >= bx.y + bx.h {
@@ -591,6 +622,8 @@ enum Ink {
     Sticky,
     /// Shape label: centred (overflowing evenly), in the shape's stroke colour.
     Label,
+    /// Shape label centred across its area, from the top.
+    Top,
     /// Left-aligned shape label, centred from top to bottom.
     Left,
     /// Label below a library shape: centred, wrapped, growing down.
@@ -692,7 +725,8 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
         Ink::Arrow(_) => arrow_label(e).map(|l| l.lines.iter().take(MAX_LINES).map(|s| clean(s)).collect()).unwrap_or_default(),
         // A library shape's label wraps between words to its area, as on the board.
         _ if band => vec![clean(&one_line(&e.text))],
-        Ink::Label | Ink::Left | Ink::Text if shapes::of(e).is_some() => {
+        _ if shapes::of(e).is_some_and(|d| d.lifeline) => e.text.split('\n').take(MAX_LINES).map(clean).collect(),
+        Ink::Label | Ink::Left | Ink::Text | Ink::Top if shapes::of(e).is_some() => {
             let source: String = e.text.chars().take(MAX_LINES * MAX_LINE_CHARS).collect();
             xtt_doc::geom::wrap_words(&source, area.2 / fs).iter().take(MAX_LINES).map(|l| clean(l)).collect()
         }
@@ -711,7 +745,7 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
         Ink::Label if cut && estimated_width(&lines[0]) * fs > w => (x, "", y + (h - block) / 2.0),
         Ink::Label => (x + w / 2.0, r#" text-anchor="middle""#, y + (h - block) / 2.0),
         Ink::Left => (x, "", y + (h - block) / 2.0),
-        Ink::Below => (x + w / 2.0, r#" text-anchor="middle""#, y),
+        Ink::Below | Ink::Top => (x + w / 2.0, r#" text-anchor="middle""#, y),
         Ink::Arrow(align) => {
             let anchor = match align {
                 LabelAlign::Start => "",
@@ -1504,6 +1538,59 @@ mod tests {
         assert!(svg.contains(r#"<svg x="100" y="100" width="60" height="60" viewBox="100 100 60 60">"#), "{svg}");
         assert!(svg.contains("M100 137L160 137") && !svg.contains("M100 174"), "{svg}");
         assert!(svg.contains("+ a long line of a method") && !svg.contains("hidden"), "{svg}");
+    }
+
+    #[test]
+    fn a_table_has_keys_in_a_column_beside_its_names() {
+        let e = sectioned("db.table", "orders\n---\nPK id\nFK customer\n\ntotal", 176.0, 160.0);
+        let svg = render([&e]).unwrap();
+        // The divider, and the column from it to the bottom.
+        assert!(svg.contains("M100 137L276 137M164 137L164 260"), "{svg}");
+        for part in [
+            r#"<tspan x="188" y="125">orders</tspan>"#,
+            r#"<tspan x="132" y="162">PK</tspan>"#,
+            r#"<tspan x="132" y="187">FK</tspan>"#,
+            r#"<tspan x="173" y="162">id</tspan>"#,
+            r#"<tspan x="173" y="187">customer</tspan>"#,
+            r#"<tspan x="173" y="237">total</tspan>"#,
+        ] {
+            assert!(svg.contains(part), "{part} {svg}");
+        }
+    }
+
+    #[test]
+    fn fragments_and_lifelines_are_dashed_where_uml_is() {
+        let fragment = sectioned("uml.fragment", "alt\n[a]\n---\n[else]", 320.0, 240.0);
+        let svg = render([&fragment]).unwrap();
+        // The divider is dashed; the tab is not.
+        assert!(svg.contains(r#"M100 162L420 162" fill="none" class="i" stroke-width="2.13" stroke-dasharray"#), "{svg}");
+        assert!(svg.contains(r#"M151.69 100L151.69 121L141.69 131L100 131" fill="none" class="i" stroke-width="2.13"/>"#), "{svg}");
+        assert!(svg.contains(r#"<tspan x="109" y="125">alt</tspan>"#) && svg.contains(">[else]</tspan>"), "{svg}");
+        let lifeline = sectioned("uml.lifeline", "a_very_long_name_that_would_wrap_in_the_head", 160.0, 320.0);
+        let svg = render([&lifeline]).unwrap();
+        assert!(svg.contains(r#"M180 144L180 420" fill="none" class="i" stroke-width="2.29" stroke-dasharray"#), "{svg}");
+        // The head's text never wraps.
+        assert!(svg.contains(">a_very_long_name_that_would_wrap_in_the_head</tspan>"), "{svg}");
+    }
+
+    #[test]
+    fn every_uml_and_database_shape_is_drawn_with_its_label_or_text() {
+        for def in xtt_doc::shapes::all().filter(|d| d.id.starts_with("uml.") || d.id.starts_with("db.")) {
+            let mut e = sectioned(def.id, def.starting_text, def.width, def.height);
+            if def.starting_text.is_empty() && def.label != Label::None {
+                e.text = "label".into();
+            }
+            let svg = render([&e]).unwrap();
+            assert!(svg.contains("<path d=\""), "{}", def.id);
+            assert_eq!(svg.contains("<tspan"), !e.text.is_empty(), "{}: {svg}", def.id);
+            // The object's name and the key attribute's label are underlined.
+            assert_eq!(svg.contains("underline"), def.underline, "{}: {svg}", def.id);
+            // A label below the figure is below its box.
+            if def.label == Label::Below {
+                let y: f32 = svg.split("<tspan").nth(1).unwrap().split("y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+                assert!(y > 100.0 + def.height, "{}: {y}", def.id);
+            }
+        }
     }
 
     #[test]

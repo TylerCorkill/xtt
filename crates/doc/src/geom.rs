@@ -1,6 +1,6 @@
 //! Element geometry shared by client (hit-testing, culling, tools) and server (export).
 
-use crate::shapes::{self, Band, Label, Rect, ShapeDef};
+use crate::shapes::{self, SectionLook, Band, Label, Rect, ShapeDef};
 use crate::{Arrowhead, Arrowheads, Element, ElementKind, Point, Routing};
 use std::borrow::Cow;
 
@@ -608,6 +608,10 @@ pub struct TextSection<'a> {
     /// World y of the first line's top.
     pub top: f32,
     pub align: LabelAlign,
+    /// Added to the anchor of a left-aligned section: past a table's key column.
+    pub indent: f32,
+    /// A table's key for each of `lines` (empty where a row has none); empty elsewhere.
+    pub keys: Vec<&'a str>,
 }
 
 /// Where a shape with sections draws its text and dividers. Everything is upright, and what
@@ -623,6 +627,12 @@ pub struct SectionLayout<'a> {
     pub sections: Vec<TextSection<'a>>,
     /// World y of each divider inside the box: they span its full width.
     pub dividers: Vec<f32>,
+    /// World x of a table's line between keys and names, which runs from the first divider
+    /// to the bottom of the box.
+    pub column: Option<f32>,
+    /// The right and bottom edges of a fragment's operator tab, from the box's left edge to
+    /// its top.
+    pub tab: Option<[Point; 4]>,
 }
 
 impl SectionLayout<'_> {
@@ -634,6 +644,46 @@ impl SectionLayout<'_> {
             LabelAlign::End => self.bx.x + self.bx.w - self.pad_x,
         }
     }
+
+    /// Every straight line it draws besides the outline: the dividers, a table's column and
+    /// a fragment's tab, each a polyline.
+    pub fn rules(&self) -> Vec<Vec<Point>> {
+        let (x0, x1) = (self.bx.x, self.bx.x + self.bx.w);
+        let mut rules: Vec<Vec<Point>> =
+            self.dividers.iter().map(|&y| vec![Point { x: x0, y }, Point { x: x1, y }]).collect();
+        if let (Some(x), Some(&y)) = (self.column.filter(|x| *x < x1), self.dividers.first()) {
+            rules.push(vec![Point { x, y }, Point { x, y: self.bx.y + self.bx.h }]);
+        }
+        rules
+    }
+
+    /// The fragment's tab, cut to the box: stroked solid, unlike its dividers.
+    pub fn tab_rule(&self) -> Option<Vec<Point>> {
+        let (x1, y1) = (self.bx.x + self.bx.w, self.bx.y + self.bx.h);
+        self.tab.map(|t| t.iter().map(|p| Point { x: p.x.min(x1), y: p.y.min(y1) }).collect())
+    }
+}
+
+/// A table's key column is this many font sizes wide.
+pub const KEY_COLUMN: f32 = 3.2;
+/// A composite state's title band is at least this tall.
+pub const TITLE_BAND: f32 = 28.0;
+/// A fragment's tab is at least this wide, and its slanted corner this big.
+const TAB_WIDTH: f32 = 44.0;
+const TAB_SLANT: f32 = 10.0;
+
+/// A table row's key and name: `PK`, `FK` or `PK,FK` and a space puts that in the key column.
+pub fn table_row(line: &str) -> (&str, &str) {
+    ["PK,FK", "PK", "FK"]
+        .iter()
+        .find_map(|key| line.strip_prefix(key)?.strip_prefix(' ').map(|name| (&line[..key.len()], name)))
+        .unwrap_or(("", line))
+}
+
+/// Whether blank lines at the end of `el`'s text are part of it (rows of a table, space in a
+/// fragment), so that saving must not trim them.
+pub fn keeps_blank_lines(el: &Element) -> bool {
+    shapes::of(el).is_some_and(|d| matches!(d.section_look, SectionLook::Table | SectionLook::Fragment))
 }
 
 fn section_pad_x(el: &Element) -> f32 {
@@ -654,7 +704,17 @@ pub fn section_layout(el: &Element) -> Option<SectionLayout<'_>> {
     let split = split_sections(&el.text);
     let title_only = split.len() == 1;
     let bottom = bx.y + bx.h;
-    let mut layout = SectionLayout { bx, pad_x: section_pad_x(el), line_height: lh, sections: Vec::new(), dividers: Vec::new() };
+    let fs = el.font_size.max(0.1);
+    let look = def.section_look;
+    let mut layout = SectionLayout {
+        bx,
+        pad_x: section_pad_x(el),
+        line_height: lh,
+        sections: Vec::new(),
+        dividers: Vec::new(),
+        column: (look == SectionLook::Table && !title_only).then_some(bx.x + KEY_COLUMN * fs),
+        tab: None,
+    };
     let mut y = bx.y;
     for (i, mut lines) in split.into_iter().enumerate() {
         if i > 0 {
@@ -667,11 +727,37 @@ pub fn section_layout(el: &Element) -> Option<SectionLayout<'_>> {
             lines.push("");
         }
         let block = lines.len() as f32 * lh;
-        let top = if title_only { bx.y + ((bx.h - block) / 2.0).max(0.0) } else { y + SECTION_PAD };
-        y += block + 2.0 * SECTION_PAD;
+        let banded = look == SectionLook::Banded && i == 0;
+        let height = if banded { (block + 2.0 * SECTION_PAD).max(TITLE_BAND) } else { block + 2.0 * SECTION_PAD };
+        let top = match look {
+            _ if banded => y + (height - block) / 2.0,
+            SectionLook::Fragment => y + SECTION_PAD,
+            _ if title_only => bx.y + ((bx.h - block) / 2.0).max(0.0),
+            _ => y + SECTION_PAD,
+        };
+        if look == SectionLook::Fragment && i == 0 {
+            let right = bx.x + fragment_tab_width(el, lines[0]);
+            let foot = bx.y + SECTION_PAD + lh;
+            layout.tab = Some([
+                Point { x: right, y: bx.y },
+                Point { x: right, y: foot - TAB_SLANT },
+                Point { x: right - TAB_SLANT, y: foot },
+                Point { x: bx.x, y: foot },
+            ]);
+        }
+        y += height;
+        // A composite state has its band's divider whatever follows.
+        if banded && title_only && y < bottom {
+            layout.dividers.push(y);
+        }
         if top < bottom {
             let align = if i == 0 { style.first } else { style.rest };
-            layout.sections.push(TextSection { lines, top, align });
+            let mut section = TextSection { lines, top, align, indent: 0.0, keys: Vec::new() };
+            if i > 0 && layout.column.is_some() {
+                section.indent = KEY_COLUMN * fs;
+                (section.keys, section.lines) = section.lines.iter().map(|l| table_row(l)).unzip();
+            }
+            layout.sections.push(section);
         }
     }
     Some(layout)
@@ -681,9 +767,44 @@ pub fn section_layout(el: &Element) -> Option<SectionLayout<'_>> {
 /// the board's font: `(width, height)`.
 pub fn sections_size(el: &Element, widest: f32) -> Point {
     let lh = el.font_size.max(0.1) * SECTION_LINE_HEIGHT;
-    let height = split_sections(&el.text).iter().map(|s| s.len().max(1) as f32 * lh + 2.0 * SECTION_PAD).sum();
+    let banded = shapes::of(el).is_some_and(|d| d.section_look == SectionLook::Banded);
+    let height = split_sections(&el.text)
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let h = s.len().max(1) as f32 * lh + 2.0 * SECTION_PAD;
+            if banded && i == 0 { h.max(TITLE_BAND) } else { h }
+        })
+        .sum();
     // The slack is for rounding when the line is drawn.
     Point { x: widest.max(0.0) + 2.0 * section_pad_x(el) + 1.0, y: height }
+}
+
+/// The width of a fragment's tab around its operator, by estimate.
+fn fragment_tab_width(el: &Element, operator: &str) -> f32 {
+    let op = text_width(operator) * el.font_size.max(0.1);
+    (op + 2.0 * section_pad_x(el) + TAB_SLANT).max(TAB_WIDTH)
+}
+
+/// The strings `el`'s sections draw and how far from the left padding each starts, for
+/// measuring how wide the box must be. `column` entries are a table's names.
+pub fn section_lines(el: &Element) -> Vec<(&str, f32)> {
+    let Some(def) = shapes::of(el) else { return Vec::new() };
+    let split = split_sections(&el.text);
+    let table = def.section_look == SectionLook::Table && split.len() > 1;
+    let column = KEY_COLUMN * el.font_size.max(0.1);
+    split
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, lines)| {
+            lines.into_iter().enumerate().map(move |(j, line)| match def.section_look {
+                _ if table && i > 0 => (table_row(line).1, column),
+                // The tab's slant follows the operator.
+                SectionLook::Fragment if i == 0 && j == 0 => (line, TAB_SLANT),
+                _ => (line, 0.0),
+            })
+        })
+        .collect()
 }
 
 /// [`label_box`] of a shape with sections: the box less its padding, where the text is edited.

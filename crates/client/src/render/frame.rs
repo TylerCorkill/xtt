@@ -30,7 +30,7 @@ use xtt_doc::shapes::{self, Band, Label};
 use xtt_doc::{Color, Element, ElementId, ElementKind, StrokeStyle};
 use xtt_protocol::Rect;
 
-/// A tight area's label is centred in a box this wide either side of the area's middle.
+/// Centred text that must not wrap is laid out in a box this wide either side of its middle.
 const UNWRAPPED: f32 = 5.0e4;
 
 pub const KIND_RECT: u32 = 0;
@@ -289,7 +289,7 @@ pub fn label_rect(el: &Element) -> Option<Rect> {
     let fs = el.font_size.max(0.1);
     let lines: f32 = el.text.split('\n').map(|l| (l.chars().count() as f32 * fs * 0.55 / s.x).ceil().max(1.0)).sum();
     let h = (lines * fs * LINE_HEIGHT).max(s.y);
-    let y = if top_anchored(el).is_some() { o.y } else { o.y + (s.y - h) * 0.5 };
+    let y = if top_anchored(el).is_some() || shapes::of(el).is_some_and(|d| d.label_top) { o.y } else { o.y + (s.y - h) * 0.5 };
     Some(Rect { x: o.x, y, w: s.x, h })
 }
 
@@ -535,12 +535,18 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
             let (align, vcenter) = match top_anchored(el) {
                 Some(Label::TopLeft(_)) => (Align::Left, None),
                 Some(_) => (Align::Center, None),
+                None if def.is_some_and(|d| d.label_top) => (Align::Center, None),
                 None if def.is_some_and(|d| d.label_left) => (Align::Left, Some(s.y)),
                 None => (Align::Center, Some(s.y)),
             };
             line = (band && !tight).then_some(s.x);
-            // A tight area's line is never cut or wrapped: it is centred in a very wide box.
-            let (x, wrap) = if tight { (o.x + s.x / 2.0 - UNWRAPPED, Some(2.0 * UNWRAPPED)) } else { (o.x, (!band).then_some(s.x)) };
+            // A tight area's line and a lifeline's text are never cut or wrapped: they are
+            // centred in a very wide box.
+            let (x, wrap) = if tight || def.is_some_and(|d| d.lifeline) {
+                (o.x + s.x / 2.0 - UNWRAPPED, Some(2.0 * UNWRAPPED))
+            } else {
+                (o.x, (!band).then_some(s.x))
+            };
             (x, o.y, wrap, align, vcenter, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
         }
     };

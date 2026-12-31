@@ -24,6 +24,7 @@ mod outline;
 pub mod pins;
 pub mod router;
 pub mod library;
+pub(crate) mod lifelines;
 pub mod segments;
 pub mod select;
 #[cfg(test)]
@@ -35,7 +36,7 @@ use crate::store::Store;
 use edit::Editor;
 use geom::*;
 use crate::render::text::TextLayout;
-use xtt_doc::geom::{LabelAlign, arrow_label, height_for_label, label_box};
+use xtt_doc::geom::{LabelAlign, arrow_label, height_for_label, keeps_blank_lines, label_box};
 use xtt_doc::shapes::{self, Band, Label};
 use xtt_doc::{Arrowhead, Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
@@ -763,8 +764,11 @@ impl Tools {
                     t.h *= s;
                     self.editor.set(ctx.store, id, Field::Transform(t));
                 }
+                let head = ctx.store.doc.get(id).map(shapes::head_height);
                 self.editor.set(ctx.store, id, field.clone());
-                if resized && self.grow_to_sections(ctx, id) {
+                if resized
+                    && (self.grow_to_sections(ctx, id) || head.is_some_and(|old| self.fit_head(ctx, id, old)))
+                {
                     grown.push(id);
                 }
             }
@@ -1506,6 +1510,7 @@ impl Tools {
                 _ if edit.cells => CENTRED,
                 Some((Label::TopLeft(_), _)) => (LabelAlign::Start, LabelAlign::Start),
                 Some((Label::Below, _)) => (LabelAlign::Middle, LabelAlign::Start),
+                _ if def.is_some_and(|d| d.label_top) => (LabelAlign::Middle, LabelAlign::Start),
                 Some((_, true)) => (LabelAlign::Start, LabelAlign::Middle),
                 _ => CENTRED,
             };
@@ -1550,6 +1555,7 @@ impl Tools {
             self.commit_cells(ctx, &edit, text);
             return;
         }
+        let typed = text;
         let text = text.trim_end_matches('\n');
         let blank = text.trim().is_empty();
         // DOM font metrics differ from the renderer's; pad the width so the renderer's
@@ -1599,8 +1605,15 @@ impl Tools {
             (ElementKind::Shape, _) if ctx.store.doc.get(edit.id).is_some_and(shapes::has_sections) => {
                 // Lines don't wrap, so nothing the DOM measured counts: the box grows by the
                 // board's own font. Unchanged text never grows a box made smaller than it.
+                // Blank lines at the end of a table are its empty rows.
+                let keep = ctx.store.doc.get(edit.id).is_some_and(keeps_blank_lines);
+                let (text, was) = if keep {
+                    (typed, edit.text.as_str())
+                } else {
+                    (text, edit.text.trim_end_matches('\n'))
+                };
                 let text = if blank { "" } else { text };
-                if text != edit.text.trim_end_matches('\n') {
+                if text != was {
                     self.editor.begin();
                     self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
                     if self.grow_to_sections(ctx, edit.id) {
@@ -1614,10 +1627,15 @@ impl Tools {
                 // the label stays put) when the label is taller than its box.
                 self.editor.begin();
                 let text = if blank { "" } else { text };
+                let head = ctx.store.doc.get(edit.id).map(shapes::head_height);
                 self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
                 // Closing a library shape's editor on unchanged text leaves its size: a
                 // starting text may fill its area to the last unit.
                 let changed = text != edit.text.trim_end_matches('\n');
+                // A lifeline's head follows its lines, and its width its longest.
+                if head.is_some_and(|old| self.fit_head(ctx, edit.id, old)) {
+                    self.release(ctx, &[edit.id]);
+                }
                 if let (Some(m), Some(e)) = (measured, ctx.store.doc.get(edit.id))
                     && !blank
                     && (changed || shapes::of(e).is_none())

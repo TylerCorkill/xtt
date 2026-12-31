@@ -4,6 +4,7 @@
 //! around the shapes in the way (see [`clear_route`]).
 
 use super::bends;
+use super::lifelines;
 use super::geom::*;
 use super::pins;
 use super::edit::Editor;
@@ -48,13 +49,15 @@ pub fn bind_target(store: &Store, p: Point, tol: f32, exclude: Option<ElementId>
 /// Every bindable element under `p`, topmost first.
 pub fn bind_targets(store: &Store, p: Point, tol: f32) -> Vec<ElementId> {
     let r = Rect { x: p.x - tol, y: p.y - tol, w: 2.0 * tol, h: 2.0 * tol };
-    store
+    let mut ids: Vec<ElementId> = store
         .query(r)
         .into_iter()
         .rev()
         .filter(|e| !is_path_kind(e.kind) && attaches_at(e, p, tol))
         .map(|e| e.id)
-        .collect()
+        .collect();
+    lifelines::prefer_bar(store, &mut ids);
+    ids
 }
 
 fn live(store: &Store, id: Option<ElementId>) -> Option<&Element> {
@@ -156,6 +159,7 @@ fn elbow_ends(store: &Store, arrow: &Element) -> Option<([End; 2], [Option<Eleme
             None => *id = None,
         }
     }
+    lifelines::orient(&mut ends);
     Some((ends, own))
 }
 
@@ -447,7 +451,11 @@ pub fn routed(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform
     // A pinned end stands off its pin, straight out of the outline.
     let tip = |e: &Element, pin: Option<Point>, aim: Point| match pin {
         Some(p) => {
-            let out = pins::normal(e, &e.transform, p);
+            let mut out = pins::normal(e, &e.transform, p);
+            // A lifeline's line is left towards the other end.
+            if shapes::of(e).is_some_and(|d| lifelines::on_stem(d, &e.transform, p) && e.transform.rotation == 0.0) {
+                out = pt(if aim.x >= pins::point(&e.transform, p).x - SAME_MOVE { 1.0 } else { -1.0 }, 0.0);
+            }
             add(pins::point(&e.transform, p), pt(out.x * BIND_GAP, out.y * BIND_GAP))
         }
         None => boundary_point(e, aim, BIND_GAP),

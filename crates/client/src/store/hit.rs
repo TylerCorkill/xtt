@@ -99,7 +99,8 @@ impl<'a> HitTest<'a> {
     }
 
     fn hit(&self, p: Point) -> bool {
-        self.in_label(p) || self.in_area(p) || self.hit_body(p, self.e.is_filled())
+        let part = shapes::has_sections(self.e) && shapes::is_frame(self.e) && on_title(self.e, p) == Some(true);
+        part || self.in_label(p) || self.in_area(p) || self.hit_body(p, self.e.is_filled())
     }
 
     fn in_area(&self, p: Point) -> bool {
@@ -111,6 +112,10 @@ impl<'a> HitTest<'a> {
         let e = self.e;
         let label = self.label.get_or_init(|| {
             if shapes::is_frame(e) {
+                // The text of a fragment's parts counts as well as its tab.
+                if shapes::has_sections(e) {
+                    return None;
+                }
                 return title_area(e);
             }
             // A shape with cells is hit by what it draws, not by where its text is edited.

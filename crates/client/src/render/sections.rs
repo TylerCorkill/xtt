@@ -7,7 +7,8 @@ use super::style::Theme;
 use super::text::text_sig;
 use xtt_doc::geom::{LabelAlign, SECTION_LINE_HEIGHT, UNDERLINE_OFFSET, UNDERLINE_WIDTH, section_layout};
 use xtt_doc::shapes;
-use xtt_doc::{Element, Point};
+use xtt_doc::shapes::SectionLook;
+use xtt_doc::{Element, Point, StrokeStyle};
 
 /// A centred or right-aligned line is laid out in a box this wide either side of its anchor,
 /// so that it never wraps.
@@ -16,9 +17,13 @@ const UNWRAPPED: f32 = 5.0e4;
 /// Append the dividers of `el` (nothing unless it has sections).
 pub(crate) fn dividers(mesh: &mut Mesh, el: &Element, theme: Theme, tol: f32) {
     let Some(layout) = section_layout(el) else { return };
-    let bx = layout.bx;
-    for &y in &layout.dividers {
-        paths::divider(mesh, el, Point { x: bx.x, y }, Point { x: bx.x + bx.w, y }, theme, tol);
+    let fragment = shapes::of(el).is_some_and(|d| d.section_look == SectionLook::Fragment);
+    let style = if fragment { StrokeStyle::Dashed } else { el.stroke_style };
+    for points in layout.rules() {
+        paths::rule(mesh, el, points, style, theme, tol);
+    }
+    if let Some(points) = layout.tab_rule() {
+        paths::rule(mesh, el, points, el.stroke_style, theme, tol);
     }
 }
 
@@ -37,7 +42,7 @@ pub(crate) fn texts(
     let clip = Some([bx.x, bx.y, bx.w, bx.h]);
     let color = paths::with_opacity(theme.color(el.stroke_color), el.opacity);
     for (i, section) in layout.sections.iter().enumerate() {
-        let anchor = layout.anchor_x(section.align);
+        let anchor = layout.anchor_x(section.align) + section.indent;
         let (x, wrap, align) = match section.align {
             LabelAlign::Start => (anchor, None, Align::Left),
             LabelAlign::Middle => (anchor - UNWRAPPED, Some(2.0 * UNWRAPPED), Align::Center),
@@ -59,6 +64,23 @@ pub(crate) fn texts(
             clip,
         };
         sink.shape(&item, &text);
+        // A table's keys, centred in their column.
+        if section.keys.iter().any(|k| !k.is_empty())
+            && let Some(column) = layout.column
+        {
+            let keys = section.keys.join("\n");
+            let (wrap, align) = (Some(2.0 * UNWRAPPED), Align::Center);
+            let item = TextItem {
+                key: item.key ^ 1,
+                sig: text_sig(&keys, version, el.font_size, wrap, align),
+                x: (bx.x + column) / 2.0 - UNWRAPPED,
+                wrap,
+                align,
+                ..item
+            };
+            sink.shape(&item, &keys);
+            out.push(item);
+        }
         if i == 0
             && def.underline
             && let Some(&span) = sink.line_spans(&item, &text).last()
@@ -105,7 +127,7 @@ mod tests {
     use crate::render::frame::{EstimateText, FrameData, build_frame};
     use crate::render::paths::PathCache;
     use crate::render::{Overlay, Scene, SliceSource};
-    use xtt_doc::{Color, ElementId, ElementKind, StrokeStyle, Transform};
+    use xtt_doc::{Color, ElementId, ElementKind, Transform};
 
     const STROKE: Color = Color([200, 10, 40, 255]);
 
