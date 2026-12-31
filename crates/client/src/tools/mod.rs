@@ -32,7 +32,7 @@ use crate::render::{AttachHint, Overlay, SelectionBox};
 use crate::store::Store;
 use edit::Editor;
 use geom::*;
-use xtt_doc::geom::{height_for_label, label_box};
+use xtt_doc::geom::{LabelAlign, arrow_label, height_for_label, label_box};
 use xtt_doc::{Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
@@ -289,6 +289,9 @@ pub struct TextEdit {
     pub font_size: f32,
     pub color: Color,
     pub text: String,
+    /// An arrow's label: the sides of the box (across, down) the text is aligned to, which
+    /// stay put as it grows. `None` otherwise.
+    pub align: Option<(LabelAlign, LabelAlign)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -680,6 +683,7 @@ impl Tools {
 
     /// Drop selected ids that no longer exist (remote deletes). Call when store.version changes.
     pub fn prune(&mut self, store: &Store) {
+        self.follow_edit(store);
         self.sync_chosen(store);
         let before = self.selection.len();
         self.selection.retain(|id| store.doc.get_live(*id).is_some());
@@ -1405,36 +1409,16 @@ impl Tools {
 
     /// Whether [`Tools::edit_element`] would open an editor for `id`.
     pub fn is_editable_text(store: &Store, id: ElementId) -> bool {
-        store
-            .doc
-            .get_live(id)
-            .is_some_and(|e| !e.locked && (matches!(e.kind, ElementKind::Text | ElementKind::Sticky) || e.kind.has_label()))
+        store.doc.get_live(id).is_some_and(|e| {
+            !e.locked && (matches!(e.kind, ElementKind::Text | ElementKind::Sticky | ElementKind::Arrow) || e.kind.has_label())
+        })
     }
 
-    /// Start editing an existing text/sticky element, or a shape's label.
-    pub fn edit_element(&mut self, store: &Store, id: ElementId) {
-        if !Self::is_editable_text(store, id) {
-            return;
-        }
-        let Some(e) = store.doc.get_live(id) else { return };
-        if let Some((origin, size)) = label_box(e) {
-            // The renderer draws labels upright, so the editor isn't rotated either.
-            self.begin_text_edit(TextEdit {
-                id,
-                kind: e.kind,
-                is_new: false,
-                origin,
-                size,
-                rotation: 0.0,
-                font_size: e.font_size,
-                color: e.stroke_color,
-                text: e.text.clone(),
-            });
-            return;
-        }
+    /// The editing session for `e`'s text as it stands.
+    fn text_edit_of(e: &Element) -> TextEdit {
         let t = e.transform;
-        self.begin_text_edit(TextEdit {
-            id,
+        let mut edit = TextEdit {
+            id: e.id,
             kind: e.kind,
             is_new: false,
             origin: pt(t.x, t.y),
@@ -1443,7 +1427,43 @@ impl Tools {
             font_size: e.font_size,
             color: e.stroke_color,
             text: e.text.clone(),
-        });
+            align: None,
+        };
+        // The renderer draws labels upright, so the editor isn't rotated either.
+        if let Some(l) = arrow_label(e) {
+            (edit.origin, edit.size, edit.rotation) = (l.origin, l.size, 0.0);
+            edit.align = Some((l.align_x, l.align_y));
+        } else if let Some((origin, size)) = label_box(e) {
+            (edit.origin, edit.size, edit.rotation) = (origin, size, 0.0);
+        }
+        edit
+    }
+
+    /// Start editing an existing text/sticky element, or a shape's or arrow's label.
+    pub fn edit_element(&mut self, store: &Store, id: ElementId) {
+        if !Self::is_editable_text(store, id) {
+            return;
+        }
+        let Some(e) = store.doc.get_live(id) else { return };
+        self.begin_text_edit(Self::text_edit_of(e));
+    }
+
+    /// The board changed under the editor: keep it on its element. An arrow that was
+    /// deleted or locked closes it, discarding what was typed.
+    fn follow_edit(&mut self, store: &Store) {
+        let Some(edit) = self.editing.as_ref().filter(|e| !e.is_new) else { return };
+        let e = store.doc.get_live(edit.id);
+        if edit.kind == ElementKind::Arrow && e.is_none_or(|e| e.locked) {
+            self.cancel_text_edit();
+            return;
+        }
+        let Some(e) = e else { return };
+        // `text` stays what the editor opened with.
+        let now = TextEdit { text: edit.text.clone(), ..Self::text_edit_of(e) };
+        if *edit != now {
+            self.editing = Some(now);
+            self.touch();
+        }
     }
 
     /// Commit the DOM editor's text. `measured` = text box size in *world* units
@@ -1487,6 +1507,16 @@ impl Tools {
                 }
                 self.reroute_moved(ctx);
                 self.editor.commit();
+            }
+            (ElementKind::Arrow, _) => {
+                // Only the text: a label never moves or resizes its arrow. Nothing is written
+                // when nothing changed.
+                let open = ctx.store.doc.get_live(edit.id).is_some_and(|e| !e.locked);
+                if open && text != edit.text.trim_end_matches('\n') {
+                    self.editor.begin();
+                    self.editor.set(ctx.store, edit.id, Field::Text(if blank { "" } else { text }.to_string()));
+                    self.editor.commit();
+                }
             }
             (k, _) if k.has_label() => {
                 // Shape label: an empty one is removed. Grow the shape (about its centre, so

@@ -17,6 +17,14 @@ impl Tools {
         let tol = HIT_TOLERANCE_PX / zoom;
         if dbl {
             self.last_click = None;
+            // A handle of the selected arrow is the arrow, whatever lies under it.
+            if let Some(id) = self.end_arrow(ctx.store).map(|a| a.id)
+                && (self.end_at(ctx.store, ctx.camera, p.world, p.is_touch).is_some()
+                    || self.segment_at(ctx.store, ctx.camera, p.world, p.is_touch).is_some())
+            {
+                self.edit_element(ctx.store, id);
+                return;
+            }
             // Inside an unfilled shape counts as the shape (to label it), not empty canvas.
             match self.hit(ctx.store, p.world, tol).or_else(|| ctx.store.shape_at(p.world)) {
                 Some(id) => {
@@ -284,6 +292,7 @@ impl Tools {
             font_size: fs,
             color: self.style.stroke_color,
             text: String::new(),
+            align: None,
         });
     }
 }
