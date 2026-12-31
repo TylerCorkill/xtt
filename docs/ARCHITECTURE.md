@@ -35,7 +35,15 @@ Releasing a change to the stored format is in [`RELEASE.md`](RELEASE.md).
 only an id (`flow.database`); `shapes::of` finds its `ShapeDef`, and an unknown or empty id
 finds nothing, so it stays a rectangle. Entries are Rust constants in the coordinates of their
 default size; `ShapeDef::geometry`, `label_area` and `attachments` stretch them to a box.
-`ShapeDef::words` holds the other words people search for.
+`ShapeDef::words` holds the other words people search for, and `ShapeDef::starting_text` the
+text a new element starts with.
+
+`ShapeDef::sections` splits an element's one text field into sections at `---` lines.
+`geom::section_layout` places them and their dividers from line counts alone, for the
+renderer (and so PNG export), the text editor's box and thumbnails; only the client measures
+widths, in the board's font, to grow the box when the text or font size changes. Such shapes
+stay upright. `ShapeDef::underline` underlines every line of a label or, with sections, the
+last line of the first one.
 To add a pack: write `shapes/<pack>.rs` with a `pub const PACK: Pack`, then add its `mod` line
 and its line in `shapes::PACKS`, in the order given there. The tests in `shapes/tests.rs` run
 over every entry. Ids are permanent once released. Entries that exist only for tests are in

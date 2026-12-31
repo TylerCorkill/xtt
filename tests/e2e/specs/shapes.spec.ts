@@ -206,7 +206,7 @@ test('Escape, outside press, Tab and Shift+Tab close it', async ({ page }) => {
   await expect(panel(page)).toBeHidden();
   await expect(page.locator('#board')).toBeFocused();
 
-  // Every stop in order: search, Flowchart's heading, its grid; then out.
+  // Every stop in order: search, Flowchart's heading, its grid, the other packs' headings; then out.
   await slash(page);
   await page.keyboard.press('Tab');
   await expect(head(page)).toBeFocused();
@@ -217,6 +217,10 @@ test('Escape, outside press, Tab and Shift+Tab close it', async ({ page }) => {
   await expect(head(page)).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(tile(page, 'Decision')).toBeFocused();
+  for (const other of (await panel(page).locator('.shapes-head').all()).slice(1)) {
+    await page.keyboard.press('Tab');
+    await expect(other).toBeFocused();
+  }
   await page.keyboard.press('Tab');
   await expect(panel(page)).toBeHidden();
   await expect(page.locator('#board')).toBeFocused();
@@ -348,7 +352,7 @@ test('Recent lists the last shapes placed, newest first, across reloads', async 
 });
 
 test('Recent skips unknown ids', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('xtt:recent-shapes', JSON.stringify(['flow.delay', 'uml.class', 7, 'flow.data'])));
+  await page.addInitScript(() => localStorage.setItem('xtt:recent-shapes', JSON.stringify(['flow.delay', 'flow.gone', 7, 'flow.data'])));
   await board(page);
   await slash(page);
   expect(await recentNames(page)).toEqual(['Delay', 'Data']);
@@ -546,9 +550,10 @@ test('arrows move through the panel, and Enter or Space places', async ({ page, 
   await expect(tile(page, 'Process')).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(tile(page, 'Process')).toBeFocused();
-  // Down to the last row, taking its last shape where it is shorter, and no further.
+  // Down to the pack's last row, taking its last shape where it is shorter.
   await page.keyboard.press('End');
-  for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowDown');
+  const rows = await flow(page).locator('[role=row]').count();
+  for (let i = 1; i < rows; i++) await page.keyboard.press('ArrowDown');
   const all = flow(page).getByRole('button');
   const last = flow(page).locator('[role=row]').last().getByRole('button').last();
   await expect(last).toBeFocused();
@@ -560,7 +565,7 @@ test('arrows move through the panel, and Enter or Space places', async ({ page, 
   for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowUp');
   await expect(search(page)).toBeFocused();
 
-  // The pack closes and opens with Enter and Space; closed, Down stays on its heading.
+  // The pack closes and opens with Enter and Space; closed, Down goes on to the next heading.
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
   await expect(head(page)).toBeFocused();
@@ -568,6 +573,8 @@ test('arrows move through the panel, and Enter or Space places', async ({ page, 
     await page.keyboard.press(key);
     await expect(head(page)).toHaveAttribute('aria-expanded', 'false');
     await page.keyboard.press('ArrowDown');
+    await expect(panel(page).locator('.shapes-head').nth(1)).toBeFocused();
+    await page.keyboard.press('ArrowUp');
     await expect(head(page)).toBeFocused();
     await page.keyboard.press(key);
     await expect(head(page)).toHaveAttribute('aria-expanded', 'true');
