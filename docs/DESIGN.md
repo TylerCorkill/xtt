@@ -264,6 +264,38 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
 shapes/line/arrow/sticky = `crosshair`; pen = crosshair; text = `text`; eraser = custom
 circle SVG cursor.
 
+### Arrowheads
+
+Each end of an arrow has its own head. Start is the first point. Geometry for all of them is in
+`xtt_doc::geom` (`arrow_heads`, `arrow_line`, `head_pad`), drawn in the arrow's colour, solid on
+dashed and dotted arrows too. Sizes below are at stroke width 2, tip at 0,0, arrow pointing right.
+
+| Head | Shape | Line stops short by |
+|---|---|---|
+| Arrow | today's open two-line head (below) | 0 |
+| Filled triangle | `M-14 -8L0 0L-14 8Z`, filled | 13 |
+| Open triangle | `M-15 -9L-1 0L-15 9Z` | 15 |
+| Filled diamond | `M-24 0L-12 -7L0 0L-12 7Z`, filled | 23 |
+| Open diamond | `M-25 0L-13 -7L-1 0L-13 7Z` | 25 |
+| Circle | centre -7, radius 6 | 13 |
+| Bar | `M-9 -8V8` | 0 |
+| Exactly one | `M-8 -8V8M-15 -8V8` | 0 |
+| Zero or one | `M-8 -8V8`, circle at -19, radius 6 | 0, gap 13 to 25 |
+| One or many | `M0 -9L-14 0L0 9M-20 -8V8` | 0 |
+| Zero or many | `M0 -9L-14 0L0 9`, circle at -20, radius 6 | 0, gap 14 to 26 |
+
+* **Scale:** every size and stop distance of the ten shapes scales by `(4w + 8) / 16`. Open heads
+  are unfilled. The line stops at the outline's edge and, at a circle, is left out across it.
+* **Short segments:** a new head shrinks, stop distance included, so that its full length fits
+  the segment it sits on, down to half size; past that it overhangs. Two heads on one segment get
+  half of it each. It points along the nearest non-zero segment at its end. The line is trimmed
+  along its path, past a bend if need be; if the two trims meet, no line is drawn.
+* **Dashed and dotted:** the line is solid under a new head, and 2w beyond it.
+* **Arrow:** the open head is `4w + 8` long at about 26° each side, at most 60% of its segment and
+  at least `2w`. It trims nothing.
+* **Clicks and bounds:** a click selects the arrow inside a new head's outline or near its strokes,
+  and the bounds grow enough for the head.
+
 ## 4. Interaction states
 
 | State | Visual |
