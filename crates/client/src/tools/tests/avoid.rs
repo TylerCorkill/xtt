@@ -5,32 +5,32 @@ use crate::tools::router::{End, route};
 
 impl H {
     /// A shape someone else put on the board.
-    fn add(&mut self, x: f32, y: f32, w: f32, h: f32) -> ElementId {
+    pub(super) fn add(&mut self, x: f32, y: f32, w: f32, h: f32) -> ElementId {
         let t = Transform { x, y, w, h, rotation: 0.0 };
         let op = xtt_doc::ops::create(&mut self.store.doc, OTHER, ElementKind::Rectangle, vec![Field::Transform(t)]);
         self.store.apply(&op);
         op.id()
     }
     /// Someone else's write.
-    fn remote(&mut self, id: ElementId, field: Field) {
+    pub(super) fn remote(&mut self, id: ElementId, field: Field) {
         let op = xtt_doc::ops::set(&mut self.store.doc, OTHER, id, field);
         self.store.apply(&op);
     }
-    fn geometry(&self, id: ElementId) -> (Transform, Vec<Point>) {
+    pub(super) fn geometry(&self, id: ElementId) -> (Transform, Vec<Point>) {
         let e = self.el(id);
         (e.transform, e.points)
     }
-    fn escape(&mut self) {
+    pub(super) fn escape(&mut self) {
         self.ev(InputEvent::KeyDown { key: "Escape".into(), code: "Escape".into(), mods: NONE, repeat: false });
     }
     /// The plain elbow, as if the board were empty.
-    fn plain(&self, arrow: ElementId) -> Vec<Point> {
+    pub(super) fn plain(&self, arrow: ElementId) -> Vec<Point> {
         let e = self.el(arrow);
         let [start, end] = self.store.arrow_ends(&e).unwrap();
         route(start, end, false)
     }
     #[track_caller]
-    fn assert_plain(&self, arrow: ElementId) {
+    pub(super) fn assert_plain(&self, arrow: ElementId) {
         let (path, plain) = (self.path(arrow), self.plain(arrow));
         assert!(self.el(arrow).is_live());
         assert_eq!(path.len(), plain.len(), "{path:?} != {plain:?}");
@@ -38,14 +38,14 @@ impl H {
     }
     /// Every segment is horizontal or vertical and none crosses `shape`.
     #[track_caller]
-    fn assert_around(&self, arrow: ElementId, shape: ElementId) {
+    pub(super) fn assert_around(&self, arrow: ElementId, shape: ElementId) {
         let path = self.path(arrow);
         assert!(path.windows(2).all(|w| approx(w[0].x, w[1].x) || approx(w[0].y, w[1].y)), "{path:?}");
         assert!(!crosses(&path, self.t_of(shape)), "{path:?} crosses {:?}", self.t_of(shape));
     }
 }
 
-fn crosses(path: &[Point], t: Transform) -> bool {
+pub(super) fn crosses(path: &[Point], t: Transform) -> bool {
     path.windows(2).any(|w| {
         w[0].x.min(w[1].x) < t.x + t.w - 0.01
             && w[0].x.max(w[1].x) > t.x + 0.01

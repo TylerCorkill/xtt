@@ -174,15 +174,19 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
         }
         Command::Paste => tools.request(UiRequest::ReadClipboard),
         Command::Duplicate => {
+            // First: it cancels any gesture, and the copies' undo step must not be that.
+            tools.set_tool(Tool::Select, ctx);
             let ids: Vec<ElementId> = tools.selected_elements(ctx.store).iter().map(|e| e.id).collect();
             if ids.is_empty() {
                 return;
             }
             let client = tools.editor.client;
             let (new_ids, ops) = xtt_doc::ops::duplicate(&mut ctx.store.doc, client, &ids, pt(10.0, 10.0));
+            tools.editor.begin();
             tools.editor.apply_ops(ctx.store, ops);
-            tools.set_tool(Tool::Select, ctx);
-            tools.select(new_ids);
+            tools.select(new_ids.clone());
+            tools.release(ctx, &new_ids);
+            tools.editor.commit();
         }
         Command::SelectAll => {
             let ids = ctx.store.doc.visible_sorted().into_iter().filter(|e| !e.locked).map(|e| e.id).collect();
@@ -241,10 +245,11 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
                 return;
             }
             tools.editor.begin();
+            let ids: Vec<ElementId> = els.iter().map(|(id, _)| *id).collect();
             for (id, t) in els {
                 tools.editor.set(ctx.store, id, Field::Transform(Transform { x: t.x + dx, y: t.y + dy, ..t }));
             }
-            tools.reroute_moved(ctx);
+            tools.release(ctx, &ids);
             tools.editor.commit();
             tools.touch();
         }

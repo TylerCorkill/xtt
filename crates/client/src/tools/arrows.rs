@@ -8,7 +8,7 @@ use super::edit::Editor;
 use super::router::{End, MARGIN, route, route_around};
 use super::{Ctx, Tools};
 use crate::store::Store;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use xtt_doc::{Bindings, Element, ElementId, ElementKind, Field, Point, Routing, Transform, paint_cmp};
 use xtt_protocol::Rect;
 
@@ -98,11 +98,8 @@ pub fn clear_route(
     }
 }
 
-/// Elbow geometry for `arrow`: each end on its live bound shape, else where it is now.
-/// Upright, whatever the arrow's rotation was. It goes around shapes unless the arrow has a
-/// hand-placed path or loops back to its shape; with no clear way within `limit` it is the
-/// plain elbow.
-pub fn elbow(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform, Vec<Point>)> {
+/// The two ends `arrow` is routed between and the live shapes it is bound to.
+fn elbow_ends(store: &Store, arrow: &Element) -> Option<([End; 2], [Option<ElementId>; 2])> {
     let [from, to] = path_ends(arrow)?;
     let mut own = [arrow.bindings.start, arrow.bindings.end];
     let mut ends = [End::Free(from), End::Free(to)];
@@ -112,6 +109,15 @@ pub fn elbow(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform,
             None => *id = None,
         }
     }
+    Some((ends, own))
+}
+
+/// Elbow geometry for `arrow`: each end on its live bound shape, else where it is now.
+/// Upright, whatever the arrow's rotation was. It goes around shapes unless the arrow has a
+/// hand-placed path or loops back to its shape; with no clear way within `limit` it is the
+/// plain elbow.
+pub fn elbow(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform, Vec<Point>)> {
+    let (ends, own) = elbow_ends(store, arrow)?;
     let same_shape = own[0].is_some() && own[0] == own[1];
     let clear = (!same_shape && arrow.waypoints.is_empty()).then(|| clear_route(store, ends, own, limit)).flatten();
     let path = clear.unwrap_or_else(|| route(ends[0], ends[1], same_shape));
@@ -191,6 +197,34 @@ pub fn update_bound_arrows(tools: &mut Tools, ctx: &mut Ctx, moved: &[ElementId]
             }
         }
     });
+}
+
+/// Shapes among `changed` have just been placed or changed: route the elbow arrows their boxes
+/// now cross around them. Selected, locked and self-loop arrows stay, as does (through
+/// [`Store::elbow_arrows_crossing`]) any arrow that is straight, hand-placed, bound to the
+/// shape or has an end inside it, and any arrow there is no clear route for.
+pub(crate) fn route_around_dropped(tools: &mut Tools, ctx: &mut Ctx, changed: &[ElementId]) {
+    let mut crossed = BTreeSet::new();
+    for &shape in changed {
+        crossed.extend(ctx.store.elbow_arrows_crossing(shape));
+    }
+    if crossed.is_empty() {
+        return;
+    }
+    let selected: HashSet<ElementId> = tools.selection.iter().chain(changed).copied().collect();
+    for id in crossed.into_iter().filter(|id| !selected.contains(id)) {
+        let Some(arrow) = ctx.store.doc.get_live(id) else { continue };
+        let looped = arrow.bindings.start.is_some() && arrow.bindings.start == arrow.bindings.end;
+        if arrow.locked || looped {
+            continue;
+        }
+        let route = elbow_ends(ctx.store, arrow)
+            .and_then(|(ends, own)| clear_route(ctx.store, ends, own, RELEASE_OBSTACLE_LIMIT));
+        if let Some(path) = route {
+            let (t, pts) = path_from_abs(&path, 0.0);
+            write_route(&mut tools.editor, ctx.store, id, t, pts);
+        }
+    }
 }
 
 /// Route an elbow arrow that is being resized or rotated, `origin` being the arrow as the

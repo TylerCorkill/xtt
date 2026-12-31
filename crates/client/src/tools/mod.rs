@@ -790,8 +790,9 @@ impl Tools {
         arrows::update_bound_arrows(self, ctx, &moved, &[]);
     }
 
-    /// Finish a change to the elements `changed` inside its undo step: route the arrows
-    /// attached to them with the release limit. Call with the gesture over, before `commit`.
+    /// Finish a change that placed or reshaped `changed`, inside its undo step: route the
+    /// arrows attached to them with the release limit, and those they now cross around them.
+    /// Call with the gesture over and the selection set, before `commit`.
     pub(crate) fn release(&mut self, ctx: &mut Ctx, changed: &[ElementId]) {
         if !self.editor.tx_changed() {
             return;
@@ -799,6 +800,7 @@ impl Tools {
         let mut moved = self.editor.take_moved();
         moved.extend_from_slice(changed);
         arrows::update_bound_arrows(self, ctx, &moved, &[]);
+        arrows::route_around_dropped(self, ctx, changed);
     }
 
     /// How many obstacles a route may go around just now.
@@ -1313,7 +1315,7 @@ impl Tools {
                     t.h = height_for_label(e, m.y).copysign(t.h);
                     t.y = cy - t.h / 2.0;
                     self.editor.set(ctx.store, edit.id, Field::Transform(t));
-                    self.reroute_moved(ctx);
+                    self.release(ctx, &[edit.id]);
                 }
                 self.editor.commit();
             }
@@ -1327,8 +1329,8 @@ impl Tools {
                     let mut t = e.transform;
                     t.h = m.y;
                     self.editor.set(ctx.store, edit.id, Field::Transform(t));
+                    self.release(ctx, &[edit.id]);
                 }
-                self.reroute_moved(ctx);
                 self.editor.commit();
             }
         }

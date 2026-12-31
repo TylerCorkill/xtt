@@ -238,6 +238,7 @@ impl Tools {
                         nid
                     }
                 };
+                self.release(ctx, &[id]);
                 self.editor.commit();
                 self.after_create(id);
                 if kind == ElementKind::Sticky {
