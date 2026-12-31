@@ -717,4 +717,32 @@ mod tests {
         // Reopening an already-migrated schema is fine.
         Store::open(&path).await.unwrap().close().await;
     }
+
+    /// A board stored in format 3 loads in the board actor, which saves it again in the
+    /// current format.
+    #[tokio::test]
+    async fn format_3_board_is_saved_again_as_format_4() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v3.db");
+        Store::open(&path).await.unwrap().close().await;
+        let pool = SqlitePoolOptions::new().connect_with(SqliteConnectOptions::new().filename(&path)).await.unwrap();
+        sqlx::query("INSERT INTO snapshots (board_id, seq, bytes, format) VALUES ('b', 5, ?, 3)")
+            .bind(&include_bytes!("../tests/fixtures/snapshot-v3.bin")[..])
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        let store = Store::open(&path).await.unwrap();
+        let registry = crate::registry::Registry::new(Default::default(), store.clone());
+        registry.get_or_spawn("b").unwrap();
+        registry.shutdown_all().await;
+        store.flush().await;
+        let loaded = store.load("b").await.unwrap();
+        assert_eq!(loaded.snapshot_format, 4);
+        let (seq, bytes) = loaded.snapshot.unwrap();
+        assert_eq!(seq, 5);
+        assert_eq!(decode_snapshot(4, &bytes).unwrap().snapshot(), crate::legacy::v3_fixture_doc().snapshot());
+        store.close().await;
+    }
 }

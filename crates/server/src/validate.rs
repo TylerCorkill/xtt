@@ -43,7 +43,8 @@ fn bad(code: ErrorCode, message: impl Into<String>) -> Invalid {
 
 /// Validate a batch from `client`: batch size here, per-op structure via
 /// `xtt_doc::Op::validate_from` (finite/in-range numbers, ≤10k points, ≤20k bytes of text,
-/// valid z keys, sane lamport, and the stamp must carry the sender's client id).
+/// ≤64 waypoints, anchors in 0–1, shape ids of ≤48 bytes of `a-z0-9._-`, valid z keys, sane
+/// lamport, and the stamp must carry the sender's client id).
 pub fn validate_ops(client: ClientId, ops: &[Op]) -> Result<(), Invalid> {
     if ops.len() > MAX_OPS_PER_BATCH {
         return Err(bad(

@@ -18,7 +18,7 @@ pub mod testing;
 pub mod validate;
 pub mod zindex;
 
-pub use stamps::{DocumentV2, FIELD_COUNT, Stamps};
+pub use stamps::{DocumentV2, DocumentV3, FIELD_COUNT, Stamps};
 pub use validate::ValidationError;
 
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,8 @@ pub enum ElementKind {
     Sticky,
     /// Rectangle with corners rounded by [`geom::round_rect_radius`].
     RoundedRectangle,
+    /// A catalogue shape, named by [`Element::shape`].
+    Shape,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +150,23 @@ impl Default for Arrowheads {
     }
 }
 
+/// How an arrow's path runs between its ends. Serialized by variant index: append only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Routing {
+    /// The default, so arrows saved before the field existed stay as they were.
+    #[default]
+    Straight,
+    Elbow,
+}
+
+/// Where each end of an arrow is pinned on the shape it is bound to: fractions of the shape's
+/// unrotated box, (0, 0) top-left and (1, 1) bottom-right. `None`: not pinned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Anchors {
+    pub start: Option<Point>,
+    pub end: Option<Point>,
+}
+
 /// One LWW-able field and its new value. Serialized (postcard, in ops) by variant index:
 /// append new fields, never reorder, so stored op logs keep decoding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -169,6 +188,16 @@ pub enum Field {
     Deleted(bool),
     /// Arrow heads (meaningful for `ElementKind::Arrow` only).
     Arrowheads(Arrowheads),
+    /// Path style (meaningful for `ElementKind::Arrow` only).
+    Routing(Routing),
+    /// Bends placed by hand, in order from start to end. Board positions, unlike `Points`,
+    /// which are relative to the element. Empty: the path is automatic. Written together with
+    /// `Transform` and `Points`, so the later change to a path wins as a whole.
+    Waypoints(Vec<Point>),
+    /// Pinned ends.
+    Anchors(Anchors),
+    /// Catalogue id of an `ElementKind::Shape`, such as `uml.class`.
+    Shape(String),
 }
 
 /// Discriminants index [`Stamps`] and its packed masks: append new tags, never reorder.
@@ -188,6 +217,10 @@ pub enum FieldTag {
     Bindings,
     Deleted,
     Arrowheads,
+    Routing,
+    Waypoints,
+    Anchors,
+    Shape,
 }
 
 impl Field {
@@ -207,6 +240,10 @@ impl Field {
             Field::Bindings(_) => FieldTag::Bindings,
             Field::Deleted(_) => FieldTag::Deleted,
             Field::Arrowheads(_) => FieldTag::Arrowheads,
+            Field::Routing(_) => FieldTag::Routing,
+            Field::Waypoints(_) => FieldTag::Waypoints,
+            Field::Anchors(_) => FieldTag::Anchors,
+            Field::Shape(_) => FieldTag::Shape,
         }
     }
 }
@@ -229,6 +266,12 @@ pub struct Element {
     pub locked: bool,
     pub bindings: Bindings,
     pub arrowheads: Arrowheads,
+    pub routing: Routing,
+    /// See [`Field::Waypoints`].
+    pub waypoints: Vec<Point>,
+    pub anchors: Anchors,
+    /// See [`Field::Shape`]; empty for other kinds.
+    pub shape: String,
     pub deleted: bool,
     /// Per-field winning stamp. Fields absent here have never been written.
     pub stamps: Stamps,
@@ -255,6 +298,10 @@ impl Element {
             locked: false,
             bindings: Bindings::default(),
             arrowheads: Arrowheads::default(),
+            routing: Routing::default(),
+            waypoints: Vec::new(),
+            anchors: Anchors::default(),
+            shape: String::new(),
             deleted: false,
             stamps: Stamps::default(),
             kind_stamp: Stamp::default(),
@@ -278,6 +325,10 @@ impl Element {
             FieldTag::Bindings => Field::Bindings(self.bindings),
             FieldTag::Deleted => Field::Deleted(self.deleted),
             FieldTag::Arrowheads => Field::Arrowheads(self.arrowheads),
+            FieldTag::Routing => Field::Routing(self.routing),
+            FieldTag::Waypoints => Field::Waypoints(self.waypoints.clone()),
+            FieldTag::Anchors => Field::Anchors(self.anchors),
+            FieldTag::Shape => Field::Shape(self.shape.clone()),
         }
     }
 
@@ -297,6 +348,10 @@ impl Element {
         FieldTag::Bindings,
         FieldTag::Deleted,
         FieldTag::Arrowheads,
+        FieldTag::Routing,
+        FieldTag::Waypoints,
+        FieldTag::Anchors,
+        FieldTag::Shape,
     ];
 
     /// All current field values (e.g. to duplicate an element).
@@ -335,6 +390,10 @@ impl Element {
             Field::Bindings(v) => self.bindings = v,
             Field::Deleted(v) => self.deleted = v,
             Field::Arrowheads(v) => self.arrowheads = v,
+            Field::Routing(v) => self.routing = v,
+            Field::Waypoints(v) => self.waypoints = v,
+            Field::Anchors(v) => self.anchors = v,
+            Field::Shape(v) => self.shape = v,
         }
     }
 }
@@ -636,13 +695,15 @@ fn tie_cmp(a: &Field, el: &Element) -> std::cmp::Ordering {
     fn heads(x: &Arrowheads) -> (u8, u8) {
         (x.start as u8, x.end as u8)
     }
+    fn pts(x: &[Point]) -> impl Iterator<Item = (u32, u32)> + '_ {
+        x.iter().map(|p| (f(p.x), f(p.y)))
+    }
+    fn anc(p: Option<Point>) -> Option<(u32, u32)> {
+        p.map(|p| (f(p.x), f(p.y)))
+    }
     match a {
         Field::Transform(x) => t(x).cmp(&t(&el.transform)),
-        Field::Points(x) => {
-            let fx = x.iter().map(|p| (f(p.x), f(p.y)));
-            let fy = el.points.iter().map(|p| (f(p.x), f(p.y)));
-            fx.cmp(fy)
-        }
+        Field::Points(x) => pts(x).cmp(pts(&el.points)),
         Field::Text(x) => x.cmp(&el.text),
         Field::Z(x) => x.cmp(&el.z),
         Field::StrokeColor(x) => x.0.cmp(&el.stroke_color.0),
@@ -655,6 +716,10 @@ fn tie_cmp(a: &Field, el: &Element) -> std::cmp::Ordering {
         Field::Deleted(x) => x.cmp(&el.deleted),
         Field::Bindings(x) => bnd(x).cmp(&bnd(&el.bindings)),
         Field::Arrowheads(x) => heads(x).cmp(&heads(&el.arrowheads)),
+        Field::Routing(x) => (*x as u8).cmp(&(el.routing as u8)),
+        Field::Waypoints(x) => pts(x).cmp(pts(&el.waypoints)),
+        Field::Anchors(x) => (anc(x.start), anc(x.end)).cmp(&(anc(el.anchors.start), anc(el.anchors.end))),
+        Field::Shape(x) => x.cmp(&el.shape),
     }
 }
 
@@ -676,6 +741,7 @@ mod tests {
             ElementKind::Text,
             ElementKind::Sticky,
             ElementKind::RoundedRectangle,
+            ElementKind::Shape,
         ];
         for (i, k) in kinds.into_iter().enumerate() {
             let bytes = postcard::to_allocvec(&k).unwrap();
@@ -684,17 +750,32 @@ mod tests {
         }
     }
 
-    /// Stored op logs hold postcard variant indices of `Field` and `FieldTag`: the arrowheads
-    /// field is appended, so existing fields keep their bytes.
+    /// Stored op logs hold postcard variant indices of `Field` and `FieldTag`: new fields are
+    /// appended, so existing fields keep their bytes.
     #[test]
     fn field_encoding_is_stable() {
         assert_eq!(postcard::to_allocvec(&Field::Deleted(true)).unwrap(), vec![12, 1]);
         assert_eq!(postcard::to_allocvec(&FieldTag::Deleted).unwrap(), vec![12]);
         assert_eq!(postcard::to_allocvec(&Field::Arrowheads(Arrowheads::BOTH)).unwrap(), vec![13, 1, 1]);
         assert_eq!(postcard::to_allocvec(&Field::Arrowheads(Arrowheads::END)).unwrap(), vec![13, 0, 1]);
-        assert_eq!(FieldTag::Arrowheads as usize, FIELD_COUNT - 1);
-        // New and old elements read as an end head.
-        assert_eq!(Element::new(ElementId::new(), ElementKind::Arrow).arrowheads, Arrowheads::END);
+        let anchors = Anchors { start: None, end: Some(Point { x: 1.0, y: 0.0 }) };
+        for (field, bytes) in [
+            (Field::Routing(Routing::Straight), vec![14, 0]),
+            (Field::Routing(Routing::Elbow), vec![14, 1]),
+            (Field::Waypoints(vec![]), vec![15, 0]),
+            (Field::Anchors(anchors), vec![16, 0, 1, 0, 0, 128, 63, 0, 0, 0, 0]),
+            (Field::Shape("a".into()), vec![17, 1, b'a']),
+        ] {
+            assert_eq!(postcard::to_allocvec(&field).unwrap(), bytes, "{field:?}");
+            assert_eq!(postcard::to_allocvec(&field.tag()).unwrap(), bytes[..1], "{field:?}");
+        }
+        assert_eq!(FieldTag::Shape as usize, FIELD_COUNT - 1);
+        assert!(Element::ALL_TAGS.iter().enumerate().all(|(i, t)| *t as usize == i));
+        // New and old elements read as a straight arrow with an end head and nothing pinned.
+        let new = Element::new(ElementId::new(), ElementKind::Arrow);
+        assert_eq!(new.arrowheads, Arrowheads::END);
+        assert_eq!((new.routing, new.anchors), (Routing::Straight, Anchors::default()));
+        assert!(new.waypoints.is_empty() && new.shape.is_empty());
     }
 
     #[test]
