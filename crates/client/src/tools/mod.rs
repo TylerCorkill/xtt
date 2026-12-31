@@ -341,7 +341,8 @@ impl Style {
     /// Initial style fields for a new element of `kind`. The default fill is for box shapes
     /// only: lines, arrows, freehand and text start without one.
     pub fn fields(&self, kind: ElementKind) -> Vec<Field> {
-        let boxy = matches!(kind, ElementKind::Rectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky);
+        use ElementKind::{Diamond, Ellipse, Rectangle, Shape, Sticky};
+        let boxy = matches!(kind, Rectangle | Ellipse | Diamond | Sticky | Shape);
         let fill = if self.fill_color == DEFAULT_FILL && !boxy { Color::TRANSPARENT } else { self.fill_color };
         vec![
             Field::StrokeColor(self.stroke_color),

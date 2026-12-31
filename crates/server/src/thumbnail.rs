@@ -18,7 +18,8 @@
 //! doesn't wrap, and elements too small to see at thumbnail scale are skipped.
 
 use std::fmt::Write;
-use xtt_doc::{Arrowhead, Color, Element, ElementKind, Point, StrokeStyle};
+use xtt_doc::geom::{corners, drawn_points};
+use xtt_doc::{Arrowhead, Color, Element, ElementKind, Point, Routing, StrokeStyle};
 
 /// The SVG's coordinate box (16:10).
 pub const WIDTH: f32 = 640.0;
@@ -263,18 +264,22 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             out.push_str("\"/>");
             if e.kind == ElementKind::Arrow {
                 let sw = e.stroke_width.max(fit.world(MIN_STROKE));
-                let ends = [
-                    (e.arrowheads.start, pts[1], pts[0]),
-                    (e.arrowheads.end, pts[pts.len() - 2], pts[pts.len() - 1]),
-                ];
-                for (head, from, tip) in ends {
-                    if head == Arrowhead::None {
-                        continue;
-                    }
-                    if let Some([l, t, r]) = arrowhead(from, tip, sw) {
-                        out.push_str("<path d=\"");
-                        points_d(out, &[l, t, r]);
-                        out.push_str("\"/>");
+                // Elbow heads are aimed from the saved corners, not the curve or the thinned line.
+                let aim = if e.routing == Routing::Elbow { corners(&world_points(e)) } else { pts };
+                if aim.len() >= 2 {
+                    let ends = [
+                        (e.arrowheads.start, aim[1], aim[0]),
+                        (e.arrowheads.end, aim[aim.len() - 2], aim[aim.len() - 1]),
+                    ];
+                    for (head, from, tip) in ends {
+                        if head == Arrowhead::None {
+                            continue;
+                        }
+                        if let Some([l, t, r]) = arrowhead(from, tip, sw) {
+                            out.push_str("<path d=\"");
+                            points_d(out, &[l, t, r]);
+                            out.push_str("\"/>");
+                        }
                     }
                 }
             }
@@ -405,17 +410,20 @@ fn escape(out: &mut String, s: &str) {
     }
 }
 
-/// World points of a Line/Arrow/Freehand, dropping ones too close to the last kept one to
-/// matter at thumbnail scale (the last point is always kept).
+/// The finite points of a Line/Arrow/Freehand in world space.
+fn world_points(e: &Element) -> Vec<Point> {
+    e.points.iter().map(|p| e.local_to_world(*p)).filter(|p| p.x.is_finite() && p.y.is_finite()).collect()
+}
+
+/// The drawn line of a Line/Arrow/Freehand in world space, dropping points too close to the
+/// last kept one to matter at thumbnail scale (the last point is always kept).
 fn polyline(e: &Element, fit: &Fit) -> Vec<Point> {
     let min = fit.world(MIN_FEATURE);
-    let mut v: Vec<Point> = Vec::with_capacity(e.points.len().min(1024));
-    let last = e.points.len().saturating_sub(1);
-    for (i, p) in e.points.iter().enumerate() {
-        let w = e.local_to_world(*p);
-        if !(w.x.is_finite() && w.y.is_finite()) {
-            continue;
-        }
+    let world = world_points(e);
+    let path = drawn_points(e, &world, fit.world(0.25));
+    let mut v: Vec<Point> = Vec::with_capacity(path.len().min(1024));
+    let last = path.len().saturating_sub(1);
+    for (i, &w) in path.iter().enumerate() {
         match v.last() {
             Some(q) if i != last && (w.x - q.x).hypot(w.y - q.y) < min => {}
             _ => v.push(w),
@@ -577,5 +585,50 @@ mod tests {
         assert_eq!(n(2.345), "2.35");
         assert_eq!(n(f32::NAN), "0");
         assert_eq!(n(10.5), "10.5");
+    }
+
+    #[test]
+    fn unknown_shape_draws_as_a_rectangle() {
+        for id in ["test.unknown", ""] {
+            for text in ["", "in a box"] {
+                let mut r = el(ElementKind::Rectangle, 0.0, 0.0, 200.0, 100.0);
+                r.text = text.into();
+                r.fill_color = Color([255, 0, 0, 128]);
+                let mut s = r.clone();
+                s.kind = ElementKind::Shape;
+                s.shape = id.into();
+                let svg = render(&[s]).unwrap();
+                assert_eq!(svg, render(&[r]).unwrap());
+                assert_eq!(svg.matches("<text").count(), usize::from(!text.is_empty()));
+            }
+        }
+    }
+
+    /// An arrow right, down, then right, with a head at each end.
+    fn stepped() -> Element {
+        let mut e = el(ElementKind::Arrow, 0.0, 0.0, 300.0, 120.0);
+        e.points = [(0.0, 0.0), (150.0, 0.0), (150.0, 120.0), (300.0, 120.0)].map(|(x, y)| Point { x, y }).to_vec();
+        e.arrowheads = xtt_doc::Arrowheads::BOTH;
+        e
+    }
+
+    #[test]
+    fn straight_arrow_svg_is_unchanged() {
+        // As drawn before elbow bends were rounded.
+        let want = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400"><style>.i{stroke:#1e1e1e}.t{fill:#1e1e1e}@media (prefers-color-scheme:dark){.i{stroke:#e9ecef}.t{fill:#e9ecef}}</style><g transform="matrix(1.17 0 0 1.17 144 129.6)" stroke-linecap="round" stroke-linejoin="round" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif"><g fill="none" class="i" stroke-width="2.13"><path d="M0 0L150 0L150 120L300 120"/><path d="M14.88 7.19L0 0L14.88 -7.19"/><path d="M285.12 112.81L300 120L285.12 127.19"/></g></g></svg>"##;
+        assert_eq!(render(&[stepped()]).unwrap(), want);
+    }
+
+    #[test]
+    fn elbow_arrow_has_rounded_bends_and_aimed_heads() {
+        let mut e = stepped();
+        e.routing = Routing::Elbow;
+        let svg = render(&[e]).unwrap();
+        // The line stops short of each corner and curves round it.
+        assert!(svg.contains(r#"<path d="M0 0L136 0L"#), "{svg}");
+        assert!(svg.contains("L150 14L150 106L"), "{svg}");
+        assert!(!svg.contains("L150 0L") && !svg.contains("L150 120L"), "{svg}");
+        assert!(svg.contains(r#"<path d="M14.88 7.19L0 0L14.88 -7.19"/>"#), "{svg}");
+        assert!(svg.contains(r#"<path d="M285.12 112.81L300 120L285.12 127.19"/>"#), "{svg}");
     }
 }

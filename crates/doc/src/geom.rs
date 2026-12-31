@@ -1,6 +1,7 @@
 //! Element geometry shared by client (hit-testing, culling, tools) and server (export).
 
-use crate::{Element, ElementKind, Point};
+use crate::{Element, ElementKind, Point, Routing};
+use std::borrow::Cow;
 
 /// Extra padding around arrows for the arrowhead (world units, plus a stroke-width multiple).
 pub fn arrowhead_pad(stroke_width: f32) -> f32 {
@@ -85,6 +86,97 @@ pub fn dist_to_ellipse(p: Point, a: f32, b: f32) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// Radius of an elbow arrow's bends (world units).
+pub const ELBOW_RADIUS: f32 = 14.0;
+
+/// Points closer than this are one point, for [`corners`].
+const SAME_POINT: f32 = 1e-3;
+
+fn distance(a: Point, b: Point) -> f32 {
+    (b.x - a.x).hypot(b.y - a.y)
+}
+
+/// Unit vector from `a` towards `b` (which must differ).
+fn unit(a: Point, b: Point) -> Point {
+    let d = distance(a, b);
+    Point { x: (b.x - a.x) / d, y: (b.y - a.y) / d }
+}
+
+/// The ends and real turns of a polyline: repeated points and points on a straight run are
+/// dropped. A point where the line doubles back is kept.
+pub fn corners(pts: &[Point]) -> Vec<Point> {
+    let mut out: Vec<Point> = Vec::with_capacity(pts.len());
+    for &p in pts {
+        if out.last().is_some_and(|&q| distance(p, q) <= SAME_POINT) {
+            continue;
+        }
+        if let [.., a, b] = out[..] {
+            let (u, v) = (unit(a, b), unit(b, p));
+            if (u.x * v.y - u.y * v.x).abs() < 1e-3 && u.x * v.x + u.y * v.y > 0.0 {
+                out.pop();
+            }
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// `pts` with each turn replaced by a circular arc, flattened to within `tol`. The arc
+/// starts and ends `radius` from the corner along both segments, or half of the shorter
+/// segment if that is less, so neighbouring arcs never overlap. At a right angle that
+/// distance is the arc's radius.
+pub fn round_corners(pts: &[Point], radius: f32, tol: f32) -> Vec<Point> {
+    let c = corners(pts);
+    if c.len() < 3 {
+        return c;
+    }
+    let mut out = vec![c[0]];
+    let mut push = |p: Point| {
+        if out.last().is_none_or(|&q| distance(p, q) > SAME_POINT) {
+            out.push(p);
+        }
+    };
+    for w in c.windows(3) {
+        let (a, b, next) = (w[0], w[1], w[2]);
+        let (u, v) = (unit(b, a), unit(b, next));
+        let cross = u.x * v.y - u.y * v.x;
+        // Doubling back: there is no arc to draw.
+        if cross.abs() < 1e-3 {
+            push(b);
+            continue;
+        }
+        let cut = radius.min(distance(a, b) * 0.5).min(distance(b, next) * 0.5);
+        // Half the angle between the two segments.
+        let half = cross.abs().atan2(u.x * v.x + u.y * v.y) * 0.5;
+        let r = cut * half.tan();
+        let from = Point { x: b.x + u.x * cut, y: b.y + u.y * cut };
+        let to = Point { x: b.x + v.x * cut, y: b.y + v.y * cut };
+        let mid = unit(Point::default(), Point { x: u.x + v.x, y: u.y + v.y });
+        let k = cut / half.cos();
+        let centre = Point { x: b.x + mid.x * k, y: b.y + mid.y * k };
+        let sweep = (std::f32::consts::PI - 2.0 * half).copysign(-cross);
+        let step = 2.0 * (1.0 - tol / r).clamp(-1.0, 1.0).acos();
+        let n = ((sweep.abs() / step).ceil() as usize).clamp(2, 64);
+        push(from);
+        for i in 1..n {
+            push(rotate(from, centre, sweep * i as f32 / n as f32));
+        }
+        push(to);
+    }
+    push(c[c.len() - 1]);
+    out
+}
+
+/// The line `el` is drawn and hit along, given its points (`el.points`, or those mapped into
+/// another frame): elbow arrows have rounded bends, everything else is the points themselves.
+pub fn drawn_points<'a>(el: &Element, pts: &'a [Point], tol: f32) -> Cow<'a, [Point]> {
+    if el.kind == ElementKind::Arrow && el.routing == Routing::Elbow {
+        Cow::Owned(round_corners(pts, ELBOW_RADIUS, tol))
+    } else {
+        Cow::Borrowed(pts)
+    }
+}
+
 /// Cap on [`round_rect_radius`] (world units).
 pub const ROUND_RECT_MAX_RADIUS: f32 = 32.0;
 
@@ -112,7 +204,14 @@ pub const LABEL_PADDING: f32 = 8.0;
 impl ElementKind {
     /// Shapes that can hold a text label (stored in the element's `text` field).
     pub fn has_label(self) -> bool {
-        matches!(self, ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Ellipse | ElementKind::Diamond)
+        matches!(
+            self,
+            ElementKind::Rectangle
+                | ElementKind::RoundedRectangle
+                | ElementKind::Ellipse
+                | ElementKind::Diamond
+                | ElementKind::Shape
+        )
     }
 }
 
@@ -327,5 +426,65 @@ mod tests {
         assert!((height_for_label(&ell, s.y) - 100.0).abs() < 1e-3);
         assert!(label_box(&el(ElementKind::Text, t)).is_none());
         assert!(label_box(&el(ElementKind::Sticky, t)).is_none());
+    }
+
+    fn points(p: &[(f32, f32)]) -> Vec<Point> {
+        p.iter().map(|&(x, y)| Point { x, y }).collect()
+    }
+
+    /// Every point of the arc round (100, 0) is `r` from `centre`.
+    fn assert_arc(path: &[Point], centre: (f32, f32), r: f32) {
+        let arc = &path[1..path.len() - 1];
+        assert!(arc.len() >= 3, "{path:?}");
+        for p in arc {
+            assert!(((p.x - centre.0).hypot(p.y - centre.1) - r).abs() < 1e-3, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_bend_is_rounded_with_radius_14() {
+        let path = round_corners(&points(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)]), ELBOW_RADIUS, 0.05);
+        assert_eq!((path[0], path[path.len() - 1]), (Point { x: 0.0, y: 0.0 }, Point { x: 100.0, y: 100.0 }));
+        assert_eq!(path[1], Point { x: 86.0, y: 0.0 });
+        assert!(distance(path[path.len() - 2], Point { x: 100.0, y: 14.0 }) < 1e-3);
+        assert_arc(&path, (86.0, 14.0), 14.0);
+        // Flat to within the tolerance.
+        for w in path[1..path.len() - 1].windows(2) {
+            let m = Point { x: (w[0].x + w[1].x) / 2.0, y: (w[0].y + w[1].y) / 2.0 };
+            assert!(14.0 - (m.x - 86.0).hypot(m.y - 14.0) <= 0.05 + 1e-4);
+        }
+    }
+
+    #[test]
+    fn short_segments_shrink_the_bend_and_curves_do_not_overlap() {
+        // The middle segment is 10 long: each of its bends takes 5.
+        let pts = points(&[(0.0, 0.0), (100.0, 0.0), (100.0, 10.0), (200.0, 10.0)]);
+        let path = round_corners(&pts, ELBOW_RADIUS, 0.01);
+        assert_eq!(path[1], Point { x: 95.0, y: 0.0 });
+        assert!(path.iter().any(|&p| distance(p, Point { x: 100.0, y: 5.0 }) < 1e-3), "{path:?}");
+        // Never turns back on itself, and no point is doubled where the two curves meet.
+        for w in path.windows(2) {
+            assert!(w[1].x >= w[0].x - 1e-3 && w[1].y >= w[0].y - 1e-3 && distance(w[0], w[1]) > SAME_POINT, "{w:?}");
+        }
+    }
+
+    #[test]
+    fn repeated_and_straight_through_points_and_other_angles() {
+        let plain = round_corners(&points(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)]), ELBOW_RADIUS, 0.05);
+        let noisy = points(&[(0.0, 0.0), (0.0, 0.0), (99.0, 0.0), (100.0, 0.0), (100.0, 0.0), (100.0, 50.0), (100.0, 100.0)]);
+        assert_eq!(round_corners(&noisy, ELBOW_RADIUS, 0.05), plain);
+        // A 45 degree turn is cut 14 back along both segments.
+        let d = 100.0 * std::f32::consts::FRAC_1_SQRT_2;
+        let path = round_corners(&points(&[(0.0, 0.0), (100.0, 0.0), (100.0 + d, d)]), ELBOW_RADIUS, 0.01);
+        assert_eq!(path[1], Point { x: 86.0, y: 0.0 });
+        let cut = 14.0 * std::f32::consts::FRAC_1_SQRT_2;
+        assert!(distance(path[path.len() - 2], Point { x: 100.0 + cut, y: cut }) < 1e-3);
+        let r = 14.0 * (3.0 * std::f32::consts::PI / 8.0).tan();
+        assert_arc(&path, (86.0, r), r);
+        // Doubling back and degenerate input are left alone.
+        let back = points(&[(0.0, 0.0), (100.0, 0.0), (50.0, 0.0)]);
+        assert_eq!(round_corners(&back, ELBOW_RADIUS, 0.05), back);
+        assert_eq!(round_corners(&points(&[(1.0, 1.0), (1.0, 1.0)]), ELBOW_RADIUS, 0.05), points(&[(1.0, 1.0)]));
+        assert!(round_corners(&[], ELBOW_RADIUS, 0.05).is_empty());
     }
 }

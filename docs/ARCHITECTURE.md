@@ -146,6 +146,7 @@ registration, production checklist) is `docs/AUTH.md`.
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,
   overlay pass for selection/handles/marquee/remote cursors.
+* A `Shape` with an unknown catalogue id (today, every id) draws as a rectangle and keeps its id.
 * Text editing uses a positioned DOM `<textarea>` over the canvas (IME + accessibility for free).
 
 ## Build / run

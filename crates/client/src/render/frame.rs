@@ -370,7 +370,8 @@ fn shape_instance(el: &Element, theme: Theme) -> ShapeInstance {
     let half = [w * 0.5, h * 0.5];
     let center = [t.x + t.w * 0.5, t.y + t.h * 0.5];
     let (kind, radius, fill, flags) = match el.kind {
-        ElementKind::Rectangle => (KIND_RECT, RECT_CORNER_RADIUS.min(w.min(h) * 0.25), theme.color(el.fill_color), 0),
+        // A shape the renderer has no outline for draws as a rectangle.
+        ElementKind::Rectangle | ElementKind::Shape => (KIND_RECT, RECT_CORNER_RADIUS.min(w.min(h) * 0.25), theme.color(el.fill_color), 0),
         ElementKind::RoundedRectangle => (KIND_RECT, round_rect_radius(w, h), theme.color(el.fill_color), 0),
         ElementKind::Ellipse => (KIND_ELLIPSE, 0.0, theme.color(el.fill_color), 0),
         ElementKind::Diamond => (KIND_DIAMOND, 0.0, theme.color(el.fill_color), 0),
@@ -1088,5 +1089,47 @@ mod tests {
             let dark = ink_for(Color([c[0], c[1], c[2], 255])) == LIGHT_INK;
             assert_eq!(dark, [2, 4, 7, 10].contains(&i), "palette index {i}");
         }
+    }
+
+    #[test]
+    fn unknown_shape_draws_as_a_rectangle() {
+        for id in ["test.unknown", ""] {
+            let mut r = el(ElementKind::Rectangle, 10.0, 20.0);
+            r.fill_color = Color([10, 20, 30, 255]);
+            r.stroke_style = StrokeStyle::Dashed;
+            r.transform.rotation = 0.4;
+            for text in ["", "label"] {
+                r.text = text.into();
+                let mut s = r.clone();
+                s.kind = ElementKind::Shape;
+                s.shape = id.into();
+                let fr = build(std::slice::from_ref(&r), &Overlay::default());
+                let fs = build(std::slice::from_ref(&s), &Overlay::default());
+                assert_eq!(fs.content.shapes, fr.content.shapes);
+                assert_eq!(fs.content.texts.len(), usize::from(!text.is_empty()));
+                for (a, b) in fs.content.texts.iter().zip(&fr.content.texts) {
+                    assert_eq!((a.x, a.y, a.wrap, a.vcenter, a.align, a.color), (b.x, b.y, b.wrap, b.vcenter, b.align, b.color));
+                }
+                assert_eq!(element_aabb(&s), element_aabb(&r));
+                assert_eq!(element_outline(&s, 1.0, Color::BLACK, 1.0, 1.0), element_outline(&r, 1.0, Color::BLACK, 1.0, 1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn export_and_board_build_the_same_rounded_mesh() {
+        let mut e = el(ElementKind::Arrow, 0.0, 0.0);
+        e.routing = xtt_doc::Routing::Elbow;
+        e.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 100.0, y: 0.0 }, Point { x: 100.0, y: 60.0 }];
+        // Export hands the builder a slice (no element versions); the board has versions.
+        let export = build(std::slice::from_ref(&e), &Overlay::default()).content.mesh;
+        let (bucket, tol) = paths::tolerance_for_zoom(cam().zoom * cam().dpr);
+        let mut cache = PathCache::default();
+        cache.begin_frame();
+        let board = cache.get(&e, 7, bucket, Theme::Light);
+        assert_eq!((&export.verts, &export.indices), (&board.verts, &board.indices));
+        assert_eq!(board.verts, paths::tessellate_element(&e, tol, Theme::Light).verts);
+        e.routing = xtt_doc::Routing::Straight;
+        assert_ne!(export.verts, paths::tessellate_element(&e, tol, Theme::Light).verts);
     }
 }

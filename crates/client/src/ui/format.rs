@@ -171,7 +171,7 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
     }
     if any(|k| matches!(
         k,
-        ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky
+        ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Ellipse | ElementKind::Diamond | ElementKind::Sticky | ElementKind::Shape
     )) {
         g.push("fill");
     }
@@ -318,5 +318,13 @@ mod tests {
         // The rectangle tool with nothing selected: no label to size yet.
         assert!(!style_groups(&[ElementKind::Rectangle], false).contains(&"font"));
         assert!(!style_groups(&[ElementKind::Arrow, ElementKind::Line], true).contains(&"font"));
+    }
+
+    #[test]
+    fn unknown_shape_has_the_rectangle_panel_and_its_own_name() {
+        for selected in [false, true] {
+            assert_eq!(style_groups(&[ElementKind::Shape], selected), style_groups(&[ElementKind::Rectangle], selected));
+        }
+        assert_eq!(kind_label(ElementKind::Shape), "Shape");
     }
 }
