@@ -5,6 +5,7 @@
 
 use super::geom::*;
 use super::edit::Editor;
+use super::budget::Job;
 use super::router::{End, MARGIN, count_routing, route, route_around};
 use super::{Ctx, Tools};
 use crate::store::Store;
@@ -126,6 +127,18 @@ pub fn elbow(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform,
     let clear = (!same_shape && arrow.waypoints.is_empty()).then(|| clear_route(store, ends, own, limit)).flatten();
     let path = clear.unwrap_or_else(|| route(ends[0], ends[1], same_shape));
     Some(path_from_abs(&path, 0.0))
+}
+
+/// The elbow that looks at its two ends only: what [`elbow`] falls back to.
+fn plain_elbow(store: &Store, arrow: &Element) -> Option<(Transform, Vec<Point>)> {
+    let (ends, own) = elbow_ends(store, arrow)?;
+    Some(path_from_abs(&route(ends[0], ends[1], own[0].is_some() && own[0] == own[1]), 0.0))
+}
+
+/// Whether routing `arrow` means searching for a way round shapes: an elbow arrow that is
+/// neither hand-placed nor a loop back to its shape.
+pub(crate) fn needs_search(store: &Store, arrow: &Element) -> bool {
+    is_elbow(arrow) && arrow.waypoints.is_empty() && !is_self_loop(store, arrow)
 }
 
 /// Write a route: Transform and Points together whenever either changes.
@@ -253,7 +266,7 @@ fn shift(ed: &Editor, store: &Store, arrow: &Element) -> Option<Transform> {
 
 /// Route an elbow arrow that has been shifted whole, if it came to rest across something.
 /// With no clear way it keeps the shifted path.
-fn settle_shifted(ed: &mut Editor, store: &mut Store, id: ElementId) {
+pub(crate) fn settle_shifted(ed: &mut Editor, store: &mut Store, id: ElementId) {
     let Some(arrow) = store.doc.get_live(id) else { return };
     let looped = arrow.bindings.start.is_some() && arrow.bindings.start == arrow.bindings.end;
     if !is_elbow(arrow) || !arrow.waypoints.is_empty() || looped {
@@ -293,6 +306,8 @@ pub fn update_bound_arrows(tools: &mut Tools, ctx: &mut Ctx, moved: &[ElementId]
     }
     let mut arrows: Vec<Element> = ids.into_iter().filter_map(|id| ctx.store.doc.get_live(id)).cloned().collect();
     arrows.sort_by(paint_cmp); // deterministic order, as before
+    let gesture = tools.in_reshaping_gesture();
+    let routes = &mut tools.routes;
     let store = &mut *ctx.store;
     tools.editor.derived(|ed| {
         for arrow in arrows {
@@ -302,9 +317,29 @@ pub fn update_bound_arrows(tools: &mut Tools, ctx: &mut Ctx, moved: &[ElementId]
                     ed.set(store, arrow.id, Field::Transform(t));
                 }
                 if limit == RELEASE_OBSTACLE_LIMIT {
-                    settle_shifted(ed, store, arrow.id);
+                    if routes.deferring() {
+                        routes.queue(Job::Shifted(arrow.id));
+                    } else {
+                        settle_shifted(ed, store, arrow.id);
+                    }
                 }
-            } else if let Some((t, pts)) = routed(store, &arrow, limit) {
+                continue;
+            }
+            let bound = [arrow.bindings.start, arrow.bindings.end].into_iter().any(|id| live(store, id).is_some());
+            let searches = bound && needs_search(store, &arrow);
+            let path = if searches && routes.deferring() {
+                routes.queue(Job::Attached(arrow.id));
+                None
+            } else if searches && gesture {
+                if routes.allows(arrow.id) {
+                    routes.charge(|| routed(store, &arrow, limit))
+                } else {
+                    plain_elbow(store, &arrow)
+                }
+            } else {
+                routed(store, &arrow, limit)
+            };
+            if let Some((t, pts)) = path {
                 write_route(ed, store, arrow.id, t, pts);
             }
         }
@@ -325,17 +360,26 @@ pub(crate) fn route_around_dropped(tools: &mut Tools, ctx: &mut Ctx, changed: &[
     }
     let selected: HashSet<ElementId> = tools.selection.iter().chain(changed).copied().collect();
     for id in crossed.into_iter().filter(|id| !selected.contains(id)) {
-        let Some(arrow) = ctx.store.doc.get_live(id) else { continue };
-        let looped = arrow.bindings.start.is_some() && arrow.bindings.start == arrow.bindings.end;
-        if arrow.locked || looped {
-            continue;
+        if tools.routes.deferring() {
+            tools.routes.queue(Job::Crossed(id));
+        } else {
+            route_crossed(&mut tools.editor, ctx.store, id);
         }
-        let route = elbow_ends(ctx.store, arrow)
-            .and_then(|(ends, own)| clear_route(ctx.store, ends, own, RELEASE_OBSTACLE_LIMIT));
-        if let Some(path) = route {
-            let (t, pts) = path_from_abs(&path, 0.0);
-            write_route(&mut tools.editor, ctx.store, id, t, pts);
-        }
+    }
+}
+
+/// Route one arrow that a shape has been dropped on. It keeps its path when there is no
+/// clear way, and when it is by now deleted, locked, straight, hand-placed or a loop.
+pub(crate) fn route_crossed(ed: &mut Editor, store: &mut Store, id: ElementId) {
+    let Some(arrow) = store.doc.get_live(id) else { return };
+    let looped = arrow.bindings.start.is_some() && arrow.bindings.start == arrow.bindings.end;
+    if arrow.locked || looped || !is_elbow(arrow) || !arrow.waypoints.is_empty() {
+        return;
+    }
+    let route = elbow_ends(store, arrow).and_then(|(ends, own)| clear_route(store, ends, own, RELEASE_OBSTACLE_LIMIT));
+    if let Some(path) = route {
+        let (t, pts) = path_from_abs(&path, 0.0);
+        write_route(ed, store, id, t, pts);
     }
 }
 
@@ -353,7 +397,14 @@ pub(crate) fn reshape_elbow(
     let mut arrow = origin.clone();
     arrow.bindings = Bindings { start: keep(origin.bindings.start), end: keep(origin.bindings.end) };
     (arrow.transform, arrow.points) = path_from_abs(&ends, 0.0);
-    let Some((t, pts)) = elbow(ctx.store, &arrow, DRAG_OBSTACLE_LIMIT) else { return };
+    let path = if !needs_search(ctx.store, &arrow) {
+        elbow(ctx.store, &arrow, DRAG_OBSTACLE_LIMIT)
+    } else if tools.routes.allows(origin.id) {
+        tools.routes.charge(|| elbow(ctx.store, &arrow, DRAG_OBSTACLE_LIMIT))
+    } else {
+        plain_elbow(ctx.store, &arrow)
+    };
+    let Some((t, pts)) = path else { return };
     tools.editor.set(ctx.store, origin.id, Field::Bindings(arrow.bindings));
     write_route(&mut tools.editor, ctx.store, origin.id, t, pts);
 }

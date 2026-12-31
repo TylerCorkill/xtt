@@ -11,6 +11,7 @@
 //!   * `take_requests()` → one-shot UI requests (open text editor, clipboard, export, toast)
 
 pub mod arrows;
+pub mod budget;
 pub mod clipboard;
 pub mod commands;
 pub mod draw;
@@ -513,6 +514,8 @@ pub struct Tools {
     pub style: Style,
     pub selection: Vec<ElementId>,
     pub editor: Editor,
+    /// Routing budget per frame, and the routes a release has yet to do.
+    pub routes: budget::Routes,
     pub editing: Option<TextEdit>,
     pub show_grid: bool,
     pub(crate) state: State,
@@ -542,6 +545,7 @@ impl Tools {
             style: Style::default(),
             selection: Vec::new(),
             editor: Editor::new(client),
+            routes: budget::Routes::default(),
             editing: None,
             show_grid: false,
             state: State::Idle,
@@ -588,7 +592,7 @@ impl Tools {
     }
 
     pub fn is_dragging(&self) -> bool {
-        !matches!(self.state, State::Idle) || self.pan.is_some()
+        !matches!(self.state, State::Idle) || self.pan.is_some() || self.routes.pending()
     }
 
     pub fn cursor_world(&self) -> Option<Point> {
@@ -647,6 +651,7 @@ impl Tools {
 
     /// Change a style field: updates the current style and the selection (one undo step).
     pub fn set_style(&mut self, ctx: &mut Ctx, field: Field) {
+        self.flush_routes(ctx);
         // Changes paths, and isn't remembered for new arrows (they are always elbow).
         if let Field::Routing(r) = field {
             arrows::set_routing(self, ctx, r);
@@ -728,7 +733,7 @@ impl Tools {
             state: std::mem::discriminant(&self.state),
             pointer: self.last_pointer.map(|p| p.world),
             selection: self.selection.len(),
-            can_undo: self.editor.can_undo(),
+            can_undo: self.can_undo(),
             can_redo: self.editor.can_redo(),
         }
     }
@@ -786,6 +791,7 @@ impl Tools {
                 self.pan = None;
                 self.touches.clear();
                 self.finish(ctx);
+                self.flush_routes(ctx);
                 self.touch();
                 false
             }
@@ -827,6 +833,9 @@ impl Tools {
     }
 
     fn after_event(&mut self, ctx: &mut Ctx) {
+        if !self.in_reshaping_gesture() {
+            self.routes.end_gesture();
+        }
         let moved = self.editor.take_moved();
         let restored = self.editor.take_restored();
         if !moved.is_empty() {
@@ -866,6 +875,8 @@ impl Tools {
         if p.button != 0 || !matches!(self.state, State::Idle) {
             return;
         }
+        // Whatever starts now may edit the board (the hand tool has panned, above).
+        self.flush_routes(ctx);
         match self.tool {
             Tool::Select => self.select_down(p, ctx),
             Tool::Hand => {}
@@ -1060,6 +1071,8 @@ impl Tools {
             State::Marquee { base, .. } => {
                 self.selection = base;
             }
+            // A release still routing owns the open transaction.
+            _ if self.routes.pending() => {}
             _ => self.editor.discard(),
         }
         self.touch();
@@ -1076,7 +1089,9 @@ impl Tools {
                     self.pointer_up(p, ctx);
                 }
                 self.state = State::Idle;
-                self.editor.commit();
+                if !self.routes.pending() {
+                    self.editor.commit();
+                }
             }
         }
     }
@@ -1273,6 +1288,7 @@ impl Tools {
     /// Commit the DOM editor's text. `measured` = text box size in *world* units
     /// (textarea scroll size / zoom). Empty text deletes a Text element.
     pub fn commit_text(&mut self, ctx: &mut Ctx, text: &str, measured: Option<Point>) {
+        self.flush_routes(ctx);
         let Some(edit) = self.editing.take() else { return };
         self.request(UiRequest::EndTextEdit);
         let text = text.trim_end_matches('\n');

@@ -132,6 +132,15 @@ pub fn command_for_key(key: &str, code: &str, m: Modifiers) -> Option<Command> {
 }
 
 pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
+    use Command::*;
+    // What edits the board or changes undo waits for the last release's routes. A nudge
+    // does too, once it is known not to be a pan.
+    if matches!(
+        cmd,
+        Undo | Redo | Cut | Duplicate | Delete | BringForward | SendBackward | BringToFront | SendToBack | ToggleLock
+    ) {
+        tools.flush_routes(ctx);
+    }
     match cmd {
         Command::SetTool(t) => tools.set_tool(t, ctx),
         Command::CycleRect => {
@@ -244,13 +253,16 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
                 ctx.camera.pan(-dx * 10.0, -dy * 10.0);
                 return;
             }
+            tools.flush_routes(ctx);
+            // The flush wrote arrows only, so `els` still holds.
             tools.editor.begin();
             let ids: Vec<ElementId> = els.iter().map(|(id, _)| *id).collect();
             for (id, t) in els {
                 tools.editor.set(ctx.store, id, Field::Transform(Transform { x: t.x + dx, y: t.y + dy, ..t }));
             }
+            tools.routes.defer();
             tools.release(ctx, &ids);
-            tools.editor.commit();
+            tools.commit_release(ctx);
             tools.touch();
         }
         Command::EditSelected => {

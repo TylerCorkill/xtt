@@ -784,14 +784,43 @@ pub enum SeedMix {
     Mixed,
     /// Text and stickies only, with longer strings (text-shaping heavy).
     Text,
+    /// Shapes only, the middle one (filled) with elbow arrows to [`HUB_ARROWS`] others.
+    Hub,
+    /// Shapes only, each pair of cells joined by an elbow arrow.
+    Pairs,
 }
+
+/// Arrows on the hub of [`SeedMix::Hub`].
+pub const HUB_ARROWS: usize = 200;
 
 impl SeedMix {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "mixed" => Some(Self::Mixed),
             "text" => Some(Self::Text),
+            "hub" => Some(Self::Hub),
+            "pairs" => Some(Self::Pairs),
             _ => None,
+        }
+    }
+}
+
+/// A one-bend path from the edge of the cell at `a` to the edge of the one at `b`, not yet
+/// around anything: the client routes it when a shape moves. It stays outside both shapes,
+/// so they can still be grabbed.
+fn elbow_between((ax, ay): (f32, f32), (bx, by): (f32, f32)) -> Vec<Point> {
+    let p = |x, y| Point { x, y };
+    // The side of the shape at (x, y) that faces `towards`, on the horizontal midline.
+    let side = |x: f32, y: f32, towards: f32| p(if towards > x { x + 100.0 } else { x }, y + 30.0);
+    if ay == by {
+        vec![side(ax, ay, bx), side(bx, by, ax)]
+    } else {
+        let from = p(ax + 50.0, if by > ay { ay + 60.0 } else { ay });
+        if ax == bx {
+            vec![from, p(bx + 50.0, if by > ay { by } else { by + 60.0 })]
+        } else {
+            let to = side(bx, by, ax);
+            vec![from, p(from.x, to.y), to]
         }
     }
 }
@@ -801,6 +830,10 @@ impl SeedMix {
 /// Layout (the e2e perf spec relies on it): cell `i` sits at world
 /// `((i % cols) * 130, (i / cols) * 90)` with `cols = ceil(sqrt(n))`, size 100×60. With
 /// [`SeedMix::Mixed`] the kind cycles rectangle, ellipse, diamond, freehand, text, sticky.
+///
+/// [`SeedMix::Hub`] and [`SeedMix::Pairs`] cycle rectangle, ellipse, diamond, sticky and add
+/// arrows on top of the `n` shapes: the hub is cell `cols * (cols / 2) + cols / 2`, pairs are
+/// cells `2k` and `2k + 1`.
 pub async fn seed_board(c: &mut Client, n: usize, mix: SeedMix, verbose: bool) {
     let kinds: &[ElementKind] = match mix {
         SeedMix::Mixed => &[
@@ -812,15 +845,30 @@ pub async fn seed_board(c: &mut Client, n: usize, mix: SeedMix, verbose: bool) {
             ElementKind::Sticky,
         ],
         SeedMix::Text => &[ElementKind::Text, ElementKind::Sticky],
+        SeedMix::Hub | SeedMix::Pairs => {
+            &[ElementKind::Rectangle, ElementKind::Ellipse, ElementKind::Diamond, ElementKind::Sticky]
+        }
     };
     let cols = (n as f32).sqrt().ceil() as usize;
     // Spread z keys with n_between: plain top-inserts hit the z-length cap after ~1.5k (BUG-4).
-    let zs = xtt_doc::zindex::n_between(c.doc.top_z(), None, n);
+    let hub = cols * (cols / 2) + cols / 2;
+    let joins: Vec<(usize, usize)> = match mix {
+        SeedMix::Hub => {
+            (0..HUB_ARROWS).map(|k| (hub, (hub + 1 + k * (n - 1) / HUB_ARROWS) % n)).collect()
+        }
+        SeedMix::Pairs => (0..n / 2).map(|k| (2 * k, 2 * k + 1)).collect(),
+        SeedMix::Mixed | SeedMix::Text => Vec::new(),
+    };
+    let zs = xtt_doc::zindex::n_between(c.doc.top_z(), None, n + joins.len());
+    let mut ids = Vec::with_capacity(n);
     let mut batch = Vec::new();
-    for i in 0..n {
-        let (x, y) = ((i % cols) as f32 * 130.0, (i / cols) as f32 * 90.0);
-        let kind = kinds[i % kinds.len()];
-        let (_, mut op) = c.create(kind, x, y);
+    let cell = |i: usize| ((i % cols) as f32 * 130.0, (i / cols) as f32 * 90.0);
+    for i in 0..n + joins.len() {
+        let join = i.checked_sub(n).map(|k| joins[k]);
+        let (x, y) = cell(i);
+        let kind = if join.is_some() { ElementKind::Arrow } else { kinds[i % kinds.len()] };
+        let (id, mut op) = c.create(kind, x, y);
+        ids.push(id);
         if let Op::Create { fields, .. } = &mut op {
             fields.retain(|f| !matches!(f, Field::Z(_)));
             fields.push(Field::Z(zs[i].clone()));
@@ -834,12 +882,32 @@ pub async fn seed_board(c: &mut Client, n: usize, mix: SeedMix, verbose: bool) {
                 Field::Opacity(1.0),
                 Field::FontSize(20.0),
             ]);
+            if mix == SeedMix::Hub && i == hub {
+                // Filled, so it can be grabbed anywhere inside.
+                fields.retain(|f| !matches!(f, Field::FillColor(_)));
+                fields.push(Field::FillColor(xtt_doc::Color([200, 200, 200, 255])));
+            }
+            if let Some((a, b)) = join {
+                let points = elbow_between(cell(a), cell(b));
+                let min = |f: fn(&Point) -> f32| points.iter().map(f).fold(f32::INFINITY, f32::min);
+                let max = |f: fn(&Point) -> f32| points.iter().map(f).fold(f32::NEG_INFINITY, f32::max);
+                let (x, y) = (min(|p| p.x), min(|p| p.y));
+                let (w, h) = (max(|p| p.x) - x, max(|p| p.y) - y);
+                fields.retain(|f| !matches!(f, Field::Transform(_)));
+                fields.extend([
+                    Field::Transform(xtt_doc::Transform { x, y, w, h, rotation: 0.0 }),
+                    Field::Points(points.iter().map(|p| Point { x: p.x - x, y: p.y - y }).collect()),
+                    Field::Routing(xtt_doc::Routing::Elbow),
+                    Field::Bindings(xtt_doc::Bindings { start: Some(ids[a]), end: Some(ids[b]) }),
+                    Field::Arrowheads(xtt_doc::Arrowheads::END),
+                ]);
+            }
             match kind {
                 ElementKind::Freehand => fields.push(Field::Points(
                     (0..40).map(|k| Point { x: k as f32 * 2.5, y: (k as f32 * 0.4).sin() * 25.0 + 30.0 }).collect(),
                 )),
                 ElementKind::Text | ElementKind::Sticky => fields.push(Field::Text(match mix {
-                    SeedMix::Mixed => format!("item {i}"),
+                    SeedMix::Mixed | SeedMix::Hub | SeedMix::Pairs => format!("item {i}"),
                     SeedMix::Text => format!("item {i}: the quick brown fox jumps over the lazy dog"),
                 })),
                 _ => {}

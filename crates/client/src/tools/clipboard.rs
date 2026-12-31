@@ -82,6 +82,7 @@ impl Tools {
     /// Paste clipboard text at the cursor (or viewport center). Our JSON → elements,
     /// anything else → a text element.
     pub fn paste(&mut self, ctx: &mut Ctx, text: &str) {
+        self.flush_routes(ctx);
         let at = self.cursor_world().unwrap_or_else(|| {
             let v = ctx.camera.view_rect();
             pt(v.x + v.w / 2.0, v.y + v.h / 2.0)
@@ -111,6 +112,7 @@ impl Tools {
     /// Paste our JSON payload. `at` = world point for the pasted bbox center; None =
     /// duplicate in place with a small offset. Returns false if `text` isn't ours.
     pub fn paste_json(&mut self, ctx: &mut Ctx, text: &str, at: Option<Point>) -> bool {
+        self.flush_routes(ctx);
         let Ok(payload) = serde_json::from_str::<ClipPayload>(text) else { return false };
         if payload.ty != MARKER || payload.elements.is_empty() {
             return false;

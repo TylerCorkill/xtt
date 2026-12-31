@@ -156,6 +156,13 @@ registration, production checklist) is `docs/AUTH.md`.
 * When both of an arrow's shapes move by the same amount (or the one it is attached to, if the
   arrow is moving with it), the arrow is shifted whole instead: only its position changes, and on
   release a shifted elbow arrow is routed again only if it came to rest across something.
+* Routing has a budget per frame (`tools/budget.rs`), counted in router search steps so that the
+  result doesn't depend on the computer. While shapes are moved, resized or rotated, at least one
+  arrow gets a full route each frame; one that doesn't fit the budget takes the plain elbow until
+  the gesture ends. On release, and on a nudge, the arrows attached to, crossed by or shifted
+  onto shapes are routed a frame's budget at a time inside the still-open undo step. Editing the
+  board, undo, redo and losing window focus finish them first; pan, zoom and peers' edits don't.
+  Closing the tab leaves the unfinished ones as plain elbows.
 * `camera.rs` is the shared world↔screen contract (CSS px; renderer applies DPR).
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,

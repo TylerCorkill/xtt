@@ -6,6 +6,7 @@
 // Seed layout (see `seed_board` in tests/integration/src/lib.rs): cell i at world
 // ((i % cols) * 130, (i / cols) * 90), 100×60, cols = ceil(sqrt(n)); kinds cycle
 // rectangle, ellipse, diamond, freehand, text, sticky ("mixed") or text, sticky ("text").
+// "hub" and "pairs" are shapes plus elbow arrows: 200 from the middle cell, or one per two cells.
 //
 // Each probe prints one line `[project] <probe> frame p50=… p95=… …`. Only the pan probe has a
 // (soft) budget; the others record baselines for the perf pass.
@@ -51,7 +52,7 @@ async function waitFor(page: Page, what: string, pred: (s: Stats) => boolean, ti
 }
 
 /** Seed `n` elements, open the board with stats on, zoom to fit. Skips on software GPUs. */
-async function setup(page: Page, board: string, baseURL: string, info: TestInfo, n: number, mix: 'mixed' | 'text' = 'mixed') {
+async function setup(page: Page, board: string, baseURL: string, info: TestInfo, n: number, mix: 'mixed' | 'text' | 'hub' | 'pairs' = 'mixed') {
   test.skip(!fs.existsSync(seedBin), `seed helper not built (${seedBin}); cargo build -p xtt-integration-tests`);
   const ws = baseURL.replace(/^http/, 'ws') + `/ws/${board}`;
   execFileSync(seedBin, [ws, board, String(n), mix], { stdio: 'inherit' });
@@ -64,7 +65,8 @@ async function setup(page: Page, board: string, baseURL: string, info: TestInfo,
     return String((ext && gl!.getParameter(ext.UNMASKED_RENDERER_WEBGL)) ?? gl?.getParameter(gl.RENDERER) ?? '');
   });
   test.skip(info.project.name === 'webgl2' && /swiftshader|llvmpipe|software/i.test(gpu), `software GPU (${gpu})`);
-  await waitFor(page, `store holds ${n} elements`, (s) => s.store_elements >= n);
+  const total = n + (mix === 'hub' ? 200 : mix === 'pairs' ? n / 2 : 0);
+  await waitFor(page, `store holds ${total} elements`, (s) => s.store_elements >= total);
   await page.locator('[data-action="zoom-fit"]').click();
   await settle(page);
 }
@@ -92,7 +94,7 @@ const pct = (a: number[], p: number) => {
   return s[Math.min(s.length - 1, Math.round((s.length - 1) * p))];
 };
 
-type ProbeResult = { frameP50: number; frameP95: number; report: string };
+type ProbeResult = { frameP50: number; frameP95: number; retess: number; report: string };
 
 /**
  * Run `action` while sampling every rAF: frame deltas, and `build_ms` of each newly rendered
@@ -139,7 +141,46 @@ async function probe(page: Page, info: TestInfo, label: string, action: () => Pr
     `visible=${after.elements} backend=${after.backend}`;
   console.log(`[${info.project.name}] ${label} ${report}`);
   info.annotations.push({ type: 'perf', description: `${label}: ${report}` });
-  return { frameP50: pct(frames, 0.5), frameP95: pct(frames, 0.95), report };
+  return { frameP50: pct(frames, 0.5), frameP95: pct(frames, 0.95), retess: after.total_retess - before.total_retess, report };
+}
+
+/**
+ * Let go of the pointer and time the frames until the released arrows are all routed: the
+ * app renders every frame that routes something, so they are done at the last rendered one.
+ */
+async function releaseRoutes(page: Page) {
+  await page.evaluate(() => {
+    const p = { frames: [] as { at: number; dt: number; rendered: boolean }[], from: 0, done: false };
+    (window as any).__release = p;
+    let last = performance.now();
+    let seen = -1;
+    const tick = (t: number) => {
+      const raw = (window as any).__xtt_render_stats as string | undefined;
+      const n = raw ? JSON.parse(raw).frames : -1;
+      if (p.from) p.frames.push({ at: t, dt: t - last, rendered: n !== seen });
+      seen = n;
+      last = t;
+      if (!p.done) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    window.addEventListener('pointerup', () => { p.from = performance.now(); }, { once: true, capture: true });
+  });
+  await page.mouse.up();
+  // Done when nothing has been rendered for half a second.
+  await page.waitForFunction(() => {
+    const f = (window as any).__release.frames as { at: number; rendered: boolean }[];
+    const lastRender = f.findLast((x) => x.rendered);
+    return !!lastRender && f[f.length - 1].at - lastRender.at > 500;
+  }, undefined, { timeout: 60_000 });
+  return page.evaluate(() => {
+    const p = (window as any).__release;
+    p.done = true;
+    const f = p.frames as { at: number; dt: number; rendered: boolean }[];
+    const end = f.findLastIndex((x) => x.rendered);
+    // One more: the frame after the last render carries that render's cost.
+    const span = f.slice(0, end + 2);
+    return { longest: Math.max(...span.map((x) => x.dt)), total: f[end].at - p.from, frames: span.length };
+  });
 }
 
 test.describe('perf', () => {
@@ -196,6 +237,48 @@ test.describe('perf', () => {
     });
     const s = await stats(alice);
     expect(s.selected, 'selection kept after drag').toBe(n);
+  });
+
+  test('hub with 200 arrows: drag', async ({ alice, board, baseURL }, info) => {
+    const n = 1000;
+    await setup(alice, board, baseURL!, info, n, 'hub');
+    await selectTool(alice, 'select');
+    const hub = cols(n) * Math.floor(cols(n) / 2) + Math.floor(cols(n) / 2);
+    const start = await toPage(alice, cellCenter(hub, n));
+    await expectCanvasAt(alice, start.x, start.y);
+    const drag = await probe(alice, info, 'drag hub of 200', async () => {
+      await alice.mouse.move(start.x, start.y);
+      await alice.mouse.down();
+      for (let k = 1; k <= 120; k++) await alice.mouse.move(start.x + k, start.y + k / 2);
+    });
+    await waitFor(alice, 'hub selected', (s) => s.selected === 1);
+    // Every attached arrow was redrawn on most frames: the hub really moved.
+    expect(drag.retess, 'paths re-tessellated while dragging').toBeGreaterThan(200 * 60);
+    const budget = info.project.name === 'webgpu' ? 20 : 34;
+    expect.soft(drag.frameP95, `p95 drag frame time (budget ${budget}ms)`).toBeLessThan(budget);
+    const release = await releaseRoutes(alice);
+    const report = `release longest frame=${release.longest.toFixed(1)}ms routes done in ${release.total.toFixed(0)}ms over ${release.frames} frames`;
+    console.log(`[${info.project.name}] drag hub of 200 ${report}`);
+    info.annotations.push({ type: 'perf', description: report });
+    expect.soft(release.longest, 'longest frame from release until all routes are done').toBeLessThanOrEqual(50);
+    expect.soft(release.total, 'time to route every arrow').toBeLessThanOrEqual(2000);
+  });
+
+  test('500 joined pairs: drag', async ({ alice, board, baseURL }, info) => {
+    const n = 1000;
+    await setup(alice, board, baseURL!, info, n, 'pairs');
+    await selectTool(alice, 'select');
+    await alice.keyboard.press('ControlOrMeta+a');
+    await waitFor(alice, 'all selected', (s) => s.selected === n + n / 2);
+    const i = cols(n) * Math.floor(cols(n) / 2) + Math.floor(cols(n) / 2) + 3; // a sticky (i % 4 == 3)
+    const start = await toPage(alice, cellCenter(i, n));
+    await expectCanvasAt(alice, start.x, start.y);
+    await probe(alice, info, 'drag 500 joined pairs', async () => {
+      await alice.mouse.move(start.x, start.y);
+      await alice.mouse.down();
+      for (let k = 1; k <= 120; k++) await alice.mouse.move(start.x + k * 2, start.y + k);
+      await alice.mouse.up();
+    });
   });
 
   test('5k elements: marquee select', async ({ alice, board, baseURL }, info) => {

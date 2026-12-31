@@ -203,17 +203,19 @@ impl Tools {
             }
             State::Moving { origins, .. } => {
                 let changed: Vec<ElementId> = origins.into_iter().map(|(id, _)| id).collect();
+                self.routes.defer();
                 self.release(ctx, &changed);
-                self.editor.commit();
+                self.commit_release(ctx);
             }
             State::Resizing { origins, .. } | State::Rotating { origins, .. } => {
                 let changed: Vec<ElementId> = origins.iter().map(|e| e.id).collect();
+                self.routes.defer();
                 self.release(ctx, &changed);
                 // Attached arrows are done; a reshaped one with both ends free is not.
                 for id in origins.iter().filter(|e| arrows::is_elbow(e)).map(|e| e.id) {
                     self.route_free_arrow(ctx, id);
                 }
-                self.editor.commit();
+                self.commit_release(ctx);
             }
             _ => {}
         }
@@ -221,7 +223,11 @@ impl Tools {
     }
 
     /// Route an elbow arrow with both ends free, with the release limit.
-    fn route_free_arrow(&mut self, ctx: &mut Ctx, id: ElementId) {
+    pub(crate) fn route_free_arrow(&mut self, ctx: &mut Ctx, id: ElementId) {
+        if self.routes.deferring() {
+            self.routes.queue(budget::Job::Free(id));
+            return;
+        }
         let arrow = ctx.store.doc.get_live(id).filter(|a| a.bindings == Default::default());
         if self.editor.tx_changed()
             && let Some((t, pts)) = arrow.and_then(|a| arrows::elbow(ctx.store, a, arrows::RELEASE_OBSTACLE_LIMIT))

@@ -151,6 +151,17 @@ thread_local! {
     pub(crate) static ROUTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+thread_local! {
+    /// Search work done on this thread since the last [`take_work`]: grid states expanded,
+    /// plus an eighth of the grid's nodes for setting it up. Unlike time, the same on every
+    /// computer (see `budget`).
+    static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn take_work() -> u64 {
+    WORK.replace(0)
+}
+
 pub(crate) fn count_routing() {
     #[cfg(test)]
     ROUTINGS.set(ROUTINGS.get() + 1);
@@ -385,10 +396,12 @@ fn search(starts: &[Port], ends: &[Port], walls: &[Edges], mid: (Option<f32>, Op
     }
     // (cost, start port, end port, off halfway, state)
     let mut best: Option<(i64, usize, usize, i64, usize)> = None;
+    let mut work = (nx * ny / 8) as u64;
     while let Some(Reverse((estimate, rank, off, state))) = open.pop() {
         if best.is_some_and(|b| estimate > b.0) {
             break;
         }
+        work += 1;
         let (n, dir) = (state / 4, state % 4);
         let p = at(n);
         let (cost, r, o) = label[state];
@@ -431,6 +444,7 @@ fn search(starts: &[Port], ends: &[Port], walls: &[Edges], mid: (Option<f32>, Op
             }
         }
     }
+    WORK.set(WORK.get() + work);
     let (_, _, end, _, mut state) = best?;
     let end = ends.iter().find(|e| e.dir == end)?;
     let mut path = vec![end.tip];

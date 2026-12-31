@@ -688,8 +688,11 @@ mod imp {
                 self.ui.show_reload();
             }
 
-            // 2. queued input / UI events
+            // 2. queued input / UI events, then what is left of a release's routes
             self.drain_events();
+            let (tools, mut ctx) = self.ctx();
+            tools.route_queued(&mut ctx);
+            tools.begin_frame();
 
             // Ops → network (live while dragging, throttled; immediately otherwise).
             let ops = self.tools.take_ops();
@@ -1081,7 +1084,7 @@ mod imp {
                 kinds: &kinds,
                 has_selection,
                 zoom: self.camera.zoom,
-                can_undo: self.tools.editor.can_undo(),
+                can_undo: self.tools.can_undo(),
                 can_redo: self.tools.editor.can_redo(),
                 show_grid: self.tools.show_grid,
                 conn,
