@@ -36,8 +36,8 @@ impl Tools {
         }
 
         // An end wins over a segment handle in the same place.
-        if self.end_at(ctx.store, ctx.camera, p.world, p.is_touch).is_some() {
-            self.end_down(p);
+        if let Some(end) = self.end_at(ctx.store, ctx.camera, p.world, p.is_touch) {
+            self.end_down(end, p, ctx.store);
             return;
         }
 
@@ -177,6 +177,9 @@ impl Tools {
                 self.segment_drag(&mut drag, p, ctx);
                 State::Segment(drag)
             }
+            State::DragEnd(mut drag) => {
+                if self.end_drag(&mut drag, p, ctx) { State::DragEnd(drag) } else { State::Idle }
+            }
             other => other,
         };
     }
@@ -228,6 +231,7 @@ impl Tools {
                 self.selection = vec![id];
             }
             State::Segment(drag) => self.segment_up(drag, p, ctx),
+            State::DragEnd(drag) => self.end_up(drag, p, ctx),
             State::Moving { origins, .. } => {
                 let changed: Vec<ElementId> = origins.into_iter().map(|(id, _)| id).collect();
                 self.routes.defer();

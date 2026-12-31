@@ -505,6 +505,8 @@ pub(crate) enum State {
     Erasing { last: Point, hits: Vec<ElementId> },
     /// Down on a segment of the selected arrow: a click, or a drag of that segment.
     Segment(Box<segments::SegmentDrag>),
+    /// Down on an end of the selected arrow: a click, or a drag of that end.
+    DragEnd(Box<ends::EndDrag>),
     Pinch,
 }
 
@@ -737,6 +739,7 @@ impl Tools {
             State::Moving { .. } => return Some("move"),
             State::Resizing { handle, frame, .. } => return Some(handle.cursor(frame.rot)),
             State::Segment(d) => return Some(d.cursor()),
+            State::DragEnd(_) => return Some("move"),
             State::Rotating { .. } => return Some("grabbing"),
             State::Idle => {}
             _ => return None,
@@ -875,7 +878,8 @@ impl Tools {
             | State::Resizing { .. }
             | State::Rotating { .. }
             | State::DrawShape { .. }
-            | State::DrawPath { .. } => arrows::DRAG_OBSTACLE_LIMIT,
+            | State::DrawPath { .. }
+            | State::DragEnd(_) => arrows::DRAG_OBSTACLE_LIMIT,
             _ => arrows::RELEASE_OBSTACLE_LIMIT,
         }
     }
@@ -979,7 +983,7 @@ impl Tools {
                     self.touch();
                 }
             }
-            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } | State::Segment(_) => {
+            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } | State::Segment(_) | State::DragEnd(_) => {
                 self.select_drag(p, ctx)
             }
             State::DrawShape { .. } | State::DrawPath { .. } => self.draw_drag(p, ctx),
@@ -1008,7 +1012,7 @@ impl Tools {
             return;
         }
         match self.state {
-            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } | State::Segment(_) => {
+            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } | State::Segment(_) | State::DragEnd(_) => {
                 self.select_up(p, ctx)
             }
             State::DrawShape { .. } | State::DrawPath { .. } => self.draw_up(p, ctx),
@@ -1125,6 +1129,10 @@ impl Tools {
                 self.after_event(ctx);
             }
             State::Segment(d) if d.dragging() => {
+                self.editor.rollback(ctx.store);
+                self.after_event(ctx);
+            }
+            State::DragEnd(d) if d.dragging() => {
                 self.editor.rollback(ctx.store);
                 self.after_event(ctx);
             }

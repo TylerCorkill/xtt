@@ -303,7 +303,15 @@ impl Editor {
             self.begin();
         }
         if record && el.kind == ElementKind::Arrow && let Some(tx) = self.tx.as_mut() {
-            tx.seen.entry(id).or_insert_with(|| attached(store, el).collect());
+            let seen = tx.seen.entry(id).or_insert_with(|| attached(store, el).collect());
+            // A shape the arrow is attached to anew: note where it is too, for redo.
+            if let Field::Bindings(b) = &field {
+                for shape in [b.start, b.end].into_iter().flatten() {
+                    if let Some(s) = store.doc.get(shape).filter(|_| !seen.iter().any(|t| t.0 == shape)) {
+                        seen.push((shape, s.transform));
+                    }
+                }
+            }
             // Someone else wrote this arrow since we did: theirs is what to put back now.
             if let Some(&i) = tx.index.get(&(id, tag))
                 && el.stamps.get(tag).is_some_and(|s| s.client != self.client && *s > tx.changes[i].stamp)

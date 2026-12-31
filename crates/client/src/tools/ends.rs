@@ -1,11 +1,43 @@
 //! End handles: a single selected, unlocked arrow has a handle at its first and last point
 //! instead of the resize box.
 
+use super::bends;
 use super::geom::*;
 use super::*;
+use xtt_doc::Bindings;
+
+const SNAP_STEP: f32 = std::f32::consts::PI / 12.0; // 15°
+/// A drop that leaves the arrow shorter than this on screen puts the original back.
+const MIN_ARROW_PX: f32 = 2.0;
 
 /// Distance within which a finger finds an end (screen px). Mouse and pen: [`HANDLE_HIT_PX`].
 pub const END_TOUCH_PX: f32 = 20.0;
+
+/// A press on an end handle, and the drag it may become.
+#[derive(Clone, Debug)]
+pub(crate) struct EndDrag {
+    /// The arrow as the pointer went down.
+    origin: Element,
+    /// Its path then, on the board, any rotation folded in.
+    path: Vec<Point>,
+    /// The attached shapes then.
+    shapes: [Option<bends::Shape>; 2],
+    /// 0 for the first point, 1 for the last.
+    end: usize,
+    press: PointerInfo,
+    dragging: bool,
+}
+
+impl EndDrag {
+    pub(crate) fn dragging(&self) -> bool {
+        self.dragging
+    }
+}
+
+/// The live shapes `b` attaches to.
+fn shapes_of(store: &Store, b: Bindings) -> [Option<bends::Shape>; 2] {
+    [b.start, b.end].map(|id| id.and_then(|id| store.doc.get_live(id)).map(|s| (s.kind, s.transform)))
+}
 
 impl Tools {
     /// The arrow that has end handles in place of a box: the one selected element, unlocked.
@@ -51,10 +83,103 @@ impl Tools {
         }
     }
 
-    /// A press on an end: a drag from it moves the arrow.
-    pub(crate) fn end_down(&mut self, p: PointerInfo) {
-        let hit = self.selection.first().copied();
-        self.state = State::Pressing { start: p.world, start_screen: p.screen, hit, select_on_up: None };
+    pub(crate) fn end_down(&mut self, handle: Handle, press: PointerInfo, store: &Store) {
+        let Some(origin) = self.end_arrow(store).cloned() else { return };
+        let c = center(&origin.transform);
+        let turned = |p: Point| rotate_about(p, c, origin.transform.rotation);
+        let path: Vec<Point> = abs_points(&origin).into_iter().map(turned).collect();
+        if path.len() < 2 {
+            return;
+        }
+        let shapes = shapes_of(store, origin.bindings);
+        let end = usize::from(handle == Handle::End);
+        self.state = State::DragEnd(Box::new(EndDrag { origin, path, shapes, end, press, dragging: false }));
+        self.touch();
+    }
+
+    /// False once the arrow is gone: the drag then writes nothing more and leaves no undo step.
+    pub(crate) fn end_drag(&mut self, d: &mut EndDrag, p: PointerInfo, ctx: &mut Ctx) -> bool {
+        if !d.dragging {
+            if dist(d.press.screen, p.screen) < DRAG_THRESHOLD_PX {
+                return true;
+            }
+            d.dragging = true;
+            self.editor.begin();
+        }
+        if ctx.store.doc.get_live(d.origin.id).is_none() {
+            self.editor.discard();
+            return false;
+        }
+        self.move_end(d, p, ctx, arrows::DRAG_OBSTACLE_LIMIT);
+        true
+    }
+
+    pub(crate) fn end_up(&mut self, mut d: Box<EndDrag>, p: PointerInfo, ctx: &mut Ctx) {
+        // A click changes nothing.
+        if !d.dragging {
+            return;
+        }
+        if ctx.store.doc.get_live(d.origin.id).is_none() {
+            self.editor.discard();
+            return;
+        }
+        self.move_end(&mut d, p, ctx, arrows::RELEASE_OBSTACLE_LIMIT);
+        let length = |a: &Element| a.points.windows(2).map(|w| dist(w[0], w[1])).sum::<f32>();
+        if ctx.store.doc.get_live(d.origin.id).is_some_and(|a| length(a) * ctx.camera.zoom < MIN_ARROW_PX) {
+            self.editor.rollback(ctx.store);
+        } else if self.editor.tx_is_noop() {
+            self.editor.discard();
+        } else {
+            self.editor.commit();
+        }
+    }
+
+    /// Write the arrow with its dragged end at `p`, worked out from how it was at
+    /// pointer-down.
+    fn move_end(&mut self, d: &mut EndDrag, p: PointerInfo, ctx: &mut Ctx, limit: usize) {
+        let (i, other) = (d.end, 1 - d.end);
+        let ends = [d.path[0], d.path[d.path.len() - 1]];
+        let elbow = arrows::is_elbow(&d.origin);
+        let mut to = self.snap(p.world);
+        if p.mods.shift && !elbow {
+            to = add(ends[other], snap_angle(sub(to, ends[other]), SNAP_STEP));
+        }
+        let target = arrows::bind_target(ctx.store, to, BIND_DISTANCE_PX / ctx.camera.zoom, None);
+        let mut bindings = d.origin.bindings;
+        let kept = if i == 0 { bindings.end } else { bindings.start };
+        // A straight arrow can't have both ends on one shape.
+        let target = target.filter(|t| elbow || kept != Some(*t));
+        *(if i == 0 { &mut bindings.start } else { &mut bindings.end }) = target;
+
+        let now = shapes_of(ctx.store, bindings);
+        let (t, points, waypoints) = if arrows::is_hand_placed(&d.origin) {
+            // The other end goes where its shape is by now.
+            let mut was = d.shapes;
+            let mut there = now;
+            (was[i], there[i]) = (None, None);
+            let (path, bends) = bends::follow(&d.path, &d.origin.waypoints, was, there)
+                .unwrap_or_else(|| (d.path.clone(), d.origin.waypoints.clone()));
+            let (path, bends) = bends::reend(&path, &bends, i, to, now[i], now[other]);
+            let (t, points) = path_from_abs(&path, 0.0);
+            (t, points, bends)
+        } else {
+            let mut arrow = d.origin.clone();
+            arrow.bindings = bindings;
+            let mut path = d.path.clone();
+            let at = if i == 0 { 0 } else { path.len() - 1 };
+            path[at] = to;
+            (arrow.transform, arrow.points) = path_from_abs(&path, 0.0);
+            let route = if elbow {
+                arrows::elbow(ctx.store, &arrow, limit)
+            } else {
+                arrows::routed(ctx.store, &arrow, limit)
+            };
+            let (t, points) = route.unwrap_or((arrow.transform, arrow.points));
+            (t, points, Vec::new())
+        };
+        // Bindings first: undo notes where the old shapes were.
+        self.editor.set(ctx.store, d.origin.id, Field::Bindings(bindings));
+        arrows::write_path(&mut self.editor, ctx.store, d.origin.id, t, points, waypoints);
         self.touch();
     }
 }

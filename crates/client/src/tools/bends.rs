@@ -388,6 +388,73 @@ fn draw(start: Tip, end: Tip, bends: &[Point]) -> Vec<Point> {
     tidy(&out)
 }
 
+/// A hand-placed path with end `i` (0 the first, 1 the last) taken to `to`, onto the shape
+/// `onto` if there is one, `other` being the shape at the far end: the drawn path and the
+/// saved bends. Only the bend next to the moved end slides.
+pub(crate) fn reend(
+    path: &[Point],
+    bends: &[Point],
+    i: usize,
+    to: Point,
+    onto: Option<Shape>,
+    other: Option<Shape>,
+) -> (Vec<Point>, Vec<Point>) {
+    let n = path.len();
+    let mut bends = bends.to_vec();
+    let ends = [(0, 1, 0), (n - 1, n - 2, bends.len() - 1)];
+    let level_at = |(at, next, bend): (usize, usize, usize), bends: &[Point]| {
+        orientation(path[at], path[next]).unwrap_or_else(|| (bends[bend].y - path[at].y).abs() <= SQUARE_EPS)
+    };
+    let (at, next, _) = ends[1 - i];
+    let far = Tip {
+        at: path[at],
+        on: other.map(|s| (side_of(s, path[at], path[next]), upright(s))),
+        level: level_at(ends[1 - i], &bends),
+    };
+    let level = level_at(ends[i], &bends);
+    let bend = ends[i].2;
+    let moved = match onto {
+        None => {
+            if level {
+                bends[bend].y = to.y;
+            } else {
+                bends[bend].x = to.x;
+            }
+            Tip { at: to, on: None, level }
+        }
+        Some(shape) => {
+            let b = upright(shape);
+            let next = bends[bend];
+            // How far the bend is out beyond a side.
+            let out = |s: Side| {
+                let (d, n) = (sub(next, s.on_box(b, s.along(next))), s.normal());
+                d.x * n.x + d.y * n.y
+            };
+            let furthest = |sides: &[Side]| sides.iter().copied().max_by(|x, y| out(*x).total_cmp(&out(*y)));
+            let same = Side::ALL.into_iter().filter(|s| s.level() == level).collect::<Vec<_>>();
+            // Keep the way the end piece runs, if a side that way faces the bend.
+            let side = furthest(&same)
+                .filter(|s| out(*s) > SQUARE_EPS)
+                .or_else(|| furthest(&Side::ALL))
+                .unwrap_or(Side::Right);
+            let (from, len) = side.span(b);
+            let middle = from + len / 2.0;
+            let tip = project(shape, side, middle).unwrap_or_else(|| side.on_box(b, middle));
+            // A bend inside or behind the shape stays: `draw` leads the path round to it.
+            if out(side) > SQUARE_EPS {
+                if side.level() {
+                    bends[bend].y = tip.y;
+                } else {
+                    bends[bend].x = tip.x;
+                }
+            }
+            Tip { at: tip, on: Some((side, b)), level: side.level() }
+        }
+    };
+    let (start, end) = if i == 0 { (moved, far) } else { (far, moved) };
+    (draw(start, end, &bends), bends)
+}
+
 /// A hand-placed path after the shapes at its ends change from `was` to `now` (`None` for an
 /// end with no shape): the drawn path and the saved bends. Only an end whose shape changed
 /// moves, and the bend next to it slides to stay square with it. `None` when neither shape
