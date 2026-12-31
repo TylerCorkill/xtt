@@ -21,6 +21,8 @@ pub enum AppEvent {
     Command(crate::tools::Command),
     SetTool(crate::tools::Tool),
     Style(xtt_doc::Field),
+    /// The style panel picked a head for one end (`true`: the start) of the selected arrows.
+    Head(bool, xtt_doc::Arrowhead),
     Paste(String),
     /// Text editor lost focus / Escape / ctrl+Enter.
     CommitText,
@@ -520,10 +522,12 @@ mod imp {
                     return;
                 }
                 if let Ok(Some(b)) = t.closest("button[data-style]") {
-                    if let (Some(s), Some(v)) = (b.get_attribute("data-style"), b.get_attribute("data-value"))
-                        && let Some(f) = format::style_field(&s, &v)
-                    {
-                        push(&q, AppEvent::Style(f));
+                    if let (Some(s), Some(v)) = (b.get_attribute("data-style"), b.get_attribute("data-value")) {
+                        if let Some(f) = format::style_field(&s, &v) {
+                            push(&q, AppEvent::Style(f));
+                        } else if let Some((start, head)) = format::head_choice(&s, &v) {
+                            push(&q, AppEvent::Head(start, head));
+                        }
                     }
                     return;
                 }
@@ -946,6 +950,10 @@ mod imp {
                 AppEvent::Style(field) => {
                     let (tools, mut ctx) = self.ctx();
                     tools.set_style(&mut ctx, field);
+                }
+                AppEvent::Head(start, head) => {
+                    let (tools, mut ctx) = self.ctx();
+                    tools.set_head(&mut ctx, start, head);
                 }
                 AppEvent::Paste(text) => {
                     let (tools, mut ctx) = self.ctx();

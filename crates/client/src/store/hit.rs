@@ -1,8 +1,11 @@
 //! Precise per-kind hit-testing in element-local space (rotation removed).
 
 use xtt_doc::geom::drawn_points;
-use xtt_doc::geom::{arrowhead_pad, dist_to_ellipse, dist_to_polyline, label_box, point_in_polygon, round_rect_radius, sd_round_box};
-use xtt_doc::{Arrowhead, Element, ElementKind, Point};
+use xtt_doc::geom::{
+    Head, arrow_heads, arrowhead_pad, dist_to_ellipse, dist_to_polyline, label_box, point_in_polygon,
+    round_rect_radius, sd_round_box,
+};
+use xtt_doc::{Arrowhead, Element, ElementKind, Point, Routing};
 
 fn span(a: f32, len: f32) -> (f32, f32) {
     if len < 0.0 { (a + len, a) } else { (a, a + len) }
@@ -91,15 +94,30 @@ fn hit_with_fill(e: &Element, p: Point, tolerance: f32, filled: bool) -> bool {
                 return true;
             }
             if e.kind == ElementKind::Arrow {
-                let reach = tolerance + arrowhead_pad(e.stroke_width) * 0.6;
-                let near = |tip: &Point| ((l.x - tip.x).powi(2) + (l.y - tip.y).powi(2)).sqrt() <= reach;
+                let near = |tip: &Point| {
+                    ((l.x - tip.x).powi(2) + (l.y - tip.y).powi(2)).sqrt() <= tolerance + arrowhead_pad(e.stroke_width) * 0.6
+                };
                 let ends = [(e.arrowheads.start, e.points.first()), (e.arrowheads.end, e.points.last())];
-                return ends.into_iter().any(|(head, tip)| head != Arrowhead::None && tip.is_some_and(near));
+                if ends.into_iter().any(|(head, tip)| head == Arrowhead::Arrow && tip.is_some_and(near)) {
+                    return true;
+                }
+                let heads = arrow_heads(&e.points, e.routing == Routing::Elbow, e.arrowheads, e.stroke_width.max(0.1));
+                return heads.iter().flatten().filter(|h| h.is_new()).any(|h| hit_head(h, l, reach));
             }
             false
         }
         ElementKind::Text | ElementKind::Sticky => in_box(tolerance.max(0.0)),
     }
+}
+
+/// Inside a new head's outline, or within `reach` of its strokes.
+fn hit_head(head: &Head, p: Point, reach: f32) -> bool {
+    let circle = head.circle.is_some_and(|(c, r)| (p.x - c.x).hypot(p.y - c.y) <= r + reach);
+    let outline = !head.outline.is_empty()
+        && (point_in_polygon(p, &head.outline)
+            || dist_to_polyline(p, &head.outline) <= reach
+            || dist_to_polyline(p, &[head.outline[0], head.outline[head.outline.len() - 1]]) <= reach);
+    circle || outline || head.lines.iter().any(|l| dist_to_polyline(p, l) <= reach)
 }
 
 #[cfg(test)]
@@ -169,6 +187,33 @@ mod tests {
         assert!(!hit_element(&r, p(1.0, 1.0), 0.0));
         // A plain rectangle still hits its box corner.
         assert!(hit_element(&el(ElementKind::Rectangle, 100.0, 60.0), p(1.0, 1.0), 2.0));
+    }
+
+    #[test]
+    fn new_heads_are_hit_inside_their_outlines_and_near_their_strokes() {
+        use xtt_doc::Arrowheads;
+        for width in [1.0, 4.0] {
+            let k = (4.0 * width + 8.0) / 16.0;
+            let mut a = el(ElementKind::Arrow, 200.0, 0.0);
+            a.stroke_width = width;
+            a.points = vec![p(0.0, 0.0), p(200.0, 0.0)];
+            let mut hit = |head, x: f32, y: f32| {
+                a.arrowheads = Arrowheads { start: Arrowhead::None, end: head };
+                let q = p(200.0 + x * k, y * k);
+                // Within the bounds too, so the store's query finds it.
+                let (min, max) = a.bounds();
+                hit_element(&a, q, 0.0) && q.x >= min.x && q.x <= max.x && q.y >= min.y && q.y <= max.y
+            };
+            // The longest head: its foot's tips, its circle, and not beyond them.
+            assert!(hit(Arrowhead::ZeroOrMany, 0.0, -9.0), "{width}");
+            assert!(hit(Arrowhead::ZeroOrMany, -20.0, 6.0), "{width}");
+            assert!(!hit(Arrowhead::ZeroOrMany, -20.0, 10.0), "{width}");
+            assert!(!hit(Arrowhead::Arrow, -20.0, 6.0), "{width}");
+            // Inside an open head, away from every stroke.
+            assert!(hit(Arrowhead::OpenTriangle, -11.0, 3.5), "{width}");
+            assert!(hit(Arrowhead::OpenDiamond, -13.0, 3.5), "{width}");
+            assert!(!hit(Arrowhead::OpenDiamond, -20.0, 7.0), "{width}");
+        }
     }
 
     #[test]

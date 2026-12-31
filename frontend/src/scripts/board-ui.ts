@@ -211,6 +211,53 @@ for (const group of ['rect', 'arrow']) {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) setOpen(false); });
 }
 
+/* ---- Arrowhead pickers: the Start and End buttons open #head-menu-* (Rust applies the
+   pick and shows the current head) ---- */
+for (const menu of all('.head-menu')) {
+  const btn = document.querySelector<HTMLElement>('[popovertarget="' + menu.id + '"]');
+  if (!btn) continue;
+  const items = () => all('button', menu);
+  const isOpen = () => menu.matches(':popover-open');
+  const close = () => { if (isOpen()) menu.hidePopover(); btn.focus(); };
+  menu.addEventListener('toggle', () => {
+    const open = isOpen();
+    btn.setAttribute('aria-expanded', String(open));
+    if (!open) return;
+    /* Beside the panel, or above the button where there's no room for that (bottom sheet). */
+    const b = btn.getBoundingClientRect(), panel = byId('style-panel').getBoundingClientRect();
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    const beside = panel.right + 8 + w <= innerWidth - 8;
+    const left = beside ? panel.right + 8 : b.left + b.width / 2 - w / 2;
+    const top = beside ? b.top : b.top - h - 6;
+    menu.style.left = Math.max(8, Math.min(left, innerWidth - w - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(top, innerHeight - h - 8)) + 'px';
+    (menu.querySelector<HTMLElement>('[aria-pressed="true"]') || items()[0]).focus({ preventScroll: true });
+  });
+  menu.addEventListener('click', (e) => { if ((e.target as Element).closest('button')) close(); });
+  /* Keys stay out of the canvas shortcuts while the grid has focus. */
+  menu.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    const step = ({ ArrowLeft: -1, ArrowRight: 1, ArrowUp: -4, ArrowDown: 4 } as Record<string, number>)[e.key];
+    const bs = items(), i = bs.indexOf(document.activeElement as HTMLElement);
+    if (step !== undefined) bs[i + step]?.focus();
+    else if (e.key === 'Home') bs[0].focus();
+    else if (e.key === 'End') bs[bs.length - 1].focus();
+    else return;
+    e.preventDefault();
+  });
+  /* Escape closes only the grid: caught before the canvas's handler, which would also
+     drop the selection (and cancel the popover's own closing). Tab closes it from anywhere,
+     focus going to the button first so that it moves on from there. */
+  document.addEventListener('keydown', (e) => {
+    if ((e.key !== 'Escape' && e.key !== 'Tab') || !isOpen()) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); }
+    close();
+  }, true);
+  /* The group goes when the selection has no arrow. */
+  new MutationObserver(() => { if (isOpen()) menu.hidePopover(); })
+    .observe(btn.closest('[data-group]')!, { attributes: true, attributeFilter: ['hidden'] });
+}
+
 /* ---- Toolbar roving focus (arrow keys move focus only) ---- */
 toolbar.addEventListener('keydown', (e) => {
   if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;

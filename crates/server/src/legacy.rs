@@ -223,9 +223,51 @@ pub fn v3_fixture_doc() -> Document {
     d
 }
 
+/// The document held by `tests/fixtures/snapshot-v4-heads.bin`: four arrows, one for each
+/// way of putting `None` or `Arrow` at the two ends. Fixed ids and stamps.
+#[cfg(test)]
+pub fn v4_heads_fixture_doc() -> Document {
+    use xtt_doc::{Field, Op};
+    let mut d = Document::new();
+    let me = 0x19_79B9_7F4A_7C15u64;
+    let heads = [Arrowheads::NONE, Arrowheads::START, Arrowheads::END, Arrowheads::BOTH];
+    for (i, heads) in heads.into_iter().enumerate() {
+        let stamp = d.next_stamp(me);
+        d.apply(&Op::Create {
+            id: ElementId(uuid::Uuid::from_u128(i as u128 + 1)),
+            kind: ElementKind::Arrow,
+            stamp,
+            fields: vec![
+                Field::Points(vec![Point { x: 0.0, y: 0.0 }, Point { x: 100.0, y: 10.0 * i as f32 }]),
+                Field::Z(format!("a{}", i + 1)),
+                Field::Arrowheads(heads),
+            ],
+        });
+    }
+    d
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bytes written by the protocol 5 code, before the ten new arrowheads: they are only
+    /// appended variants, so the snapshot format stays 4.
+    #[test]
+    fn v4_snapshot_with_the_old_heads_decodes_unchanged() {
+        let bytes = include_bytes!("../tests/fixtures/snapshot-v4-heads.bin");
+        assert_eq!(SNAPSHOT_FORMAT, 4);
+        let got = decode_snapshot(4, bytes).unwrap();
+        let want = v4_heads_fixture_doc();
+        assert_eq!(got.snapshot(), want.snapshot());
+        assert_eq!(got.clock(), want.clock());
+        assert_eq!(got.len(), 4);
+        // Every element equal. (Documents serialize in hash order, so the bytes of a
+        // re-encoding aren't comparable.)
+        for e in want.all() {
+            assert_eq!(got.get(e.id), Some(e));
+        }
+    }
 
     #[test]
     fn v1_snapshot_decodes_to_the_same_document() {

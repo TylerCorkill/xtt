@@ -199,6 +199,8 @@ pub struct Ui {
     /// `#rect-menu` / `#arrow-menu` items, one per variant.
     group_items: Vec<(Element, ToolGroup, Tool)>,
     swatches: Vec<Swatch>,
+    /// The Start and End arrowhead buttons (true: start), which show the current head.
+    head_buttons: Vec<(Element, bool)>,
     groups: Vec<(Element, String)>,
     opacity: Option<HtmlInputElement>,
     el: HashMap<&'static str, Element>,
@@ -246,6 +248,13 @@ impl Ui {
                 Some(Swatch { el: e, style, value, sticky })
             })
             .collect();
+        let head_buttons = query_all(&doc, "#style-panel [data-head-end]")
+            .into_iter()
+            .map(|e| {
+                let start = e.get_attribute("data-head-end").as_deref() == Some("start");
+                (e, start)
+            })
+            .collect();
         let groups = query_all(&doc, "#style-panel [data-group]")
             .into_iter()
             .filter_map(|e| {
@@ -274,6 +283,7 @@ impl Ui {
             group_buttons,
             group_items,
             swatches,
+            head_buttons,
             groups,
             el,
             last_tool: None,
@@ -506,7 +516,8 @@ impl Ui {
                 "fill" => (v.mixed.fill, color_to_hex(s.fill_color)),
                 "width" => (v.mixed.width, num_value(s.stroke_width)),
                 "dash" => (v.mixed.dash, dash_value(s.stroke_style).to_string()),
-                "arrowheads" => (v.mixed.arrowheads, arrowheads_value(s.arrowheads).to_string()),
+                "head-start" => (v.mixed.head_start, head_value(s.arrowheads.start).to_string()),
+                "head-end" => (v.mixed.head_end, head_value(s.arrowheads.end).to_string()),
                 "routing" => (v.mixed.routing, routing_value(s.routing).to_string()),
                 "font" => (v.mixed.font, num_value(s.font_size)),
                 _ => continue,
@@ -519,6 +530,21 @@ impl Ui {
                 } else {
                     remove_attr(&sw.el, "disabled");
                 }
+            }
+        }
+        for (button, start) in &self.head_buttons {
+            let (mixed, head, end) = if *start {
+                (v.mixed.head_start, s.arrowheads.start, "Start")
+            } else {
+                (v.mixed.head_end, s.arrowheads.end, "End")
+            };
+            let value = if mixed { "mixed" } else { head_value(head) };
+            let name = format!("{end} head: {}", if mixed { "mixed" } else { head_name(head) });
+            set_attr(button, "data-value", value);
+            set_attr(button, "aria-label", &name);
+            set_attr(button, "title", &name);
+            if let Some(u) = button.query_selector("use").ok().flatten() {
+                set_attr(&u, "href", &format!("#i-head-{value}"));
             }
         }
         if let Some(o) = &self.opacity {

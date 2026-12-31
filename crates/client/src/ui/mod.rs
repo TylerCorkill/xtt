@@ -22,7 +22,8 @@ pub struct Mixed {
     pub dash: bool,
     pub font: bool,
     pub opacity: bool,
-    pub arrowheads: bool,
+    pub head_start: bool,
+    pub head_end: bool,
     pub routing: bool,
 }
 
@@ -43,7 +44,8 @@ pub fn selection_style(els: &[&Element], fallback: Style) -> (Style, Mixed) {
         s.arrowheads = a.arrowheads;
         s.routing = a.routing;
         for e in arrows {
-            m.arrowheads |= e.arrowheads != a.arrowheads;
+            m.head_start |= e.arrowheads.start != a.arrowheads.start;
+            m.head_end |= e.arrowheads.end != a.arrowheads.end;
             m.routing |= e.routing != a.routing;
         }
     }
@@ -56,4 +58,33 @@ pub fn selection_style(els: &[&Element], fallback: Style) -> (Style, Mixed) {
         m.opacity |= e.opacity != s.opacity;
     }
     (s, m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xtt_doc::{Arrowhead, Arrowheads, ElementId, ElementKind};
+
+    #[test]
+    fn each_end_of_the_selected_arrows_has_its_own_value_and_mixed_state() {
+        let el = |kind, start, end| {
+            let mut e = Element::new(ElementId::new(), kind);
+            e.arrowheads = Arrowheads { start, end };
+            e
+        };
+        let rect = el(ElementKind::Rectangle, Arrowhead::None, Arrowhead::None);
+        let a = el(ElementKind::Arrow, Arrowhead::Circle, Arrowhead::Bar);
+        let mut b = el(ElementKind::Arrow, Arrowhead::Circle, Arrowhead::Arrow);
+        let shown = |els: &[&Element]| {
+            let (s, m) = selection_style(els, Style::default());
+            (s.arrowheads.start, m.head_start, s.arrowheads.end, m.head_end)
+        };
+        // Shapes in the selection don't count.
+        assert_eq!(shown(&[&rect, &a]), (Arrowhead::Circle, false, Arrowhead::Bar, false));
+        assert_eq!(shown(&[&rect, &a, &b]), (Arrowhead::Circle, false, Arrowhead::Bar, true));
+        // Locked arrows count.
+        b.locked = true;
+        b.arrowheads = Arrowheads { start: Arrowhead::None, end: Arrowhead::Bar };
+        assert_eq!(shown(&[&a, &b]), (Arrowhead::Circle, true, Arrowhead::Bar, false));
+    }
 }
