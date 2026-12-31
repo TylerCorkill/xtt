@@ -533,6 +533,22 @@ mod tests {
         assert_ne!(start, end);
     }
 
+    /// Until thumbnails learn their shapes, the new heads draw as the open arrow.
+    #[test]
+    fn new_heads_draw_as_the_open_arrow() {
+        use xtt_doc::{Arrowhead, Arrowheads};
+        let mut e = el(ElementKind::Arrow, 0.0, 0.0, 300.0, 0.0);
+        e.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 300.0, y: 0.0 }];
+        let mut svg = |head| {
+            e.arrowheads = Arrowheads { start: head, end: head };
+            render(std::slice::from_ref(&e)).unwrap()
+        };
+        let open = svg(Arrowhead::Arrow);
+        for head in &Arrowhead::ALL[2..] {
+            assert_eq!(svg(*head), open, "{head:?}");
+        }
+    }
+
     #[test]
     fn rounded_rectangle_uses_the_shared_radius() {
         // 100×60: a quarter of the short side, as the client draws it.

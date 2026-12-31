@@ -838,6 +838,21 @@ mod tests {
     }
 
     #[test]
+    fn new_heads_draw_as_the_open_arrow() {
+        use xtt_doc::Arrowheads;
+        let mut e = line(ElementKind::Arrow, &[(0.0, 0.0), (100.0, 0.0)]);
+        let mut mesh = |head| {
+            e.arrowheads = Arrowheads { start: head, end: head };
+            let m = tessellate_element(&e, 0.1, Theme::Light);
+            (m.verts, m.indices)
+        };
+        let open = mesh(Arrowhead::Arrow);
+        for head in &Arrowhead::ALL[2..] {
+            assert_eq!(mesh(*head), open, "{head:?}");
+        }
+    }
+
+    #[test]
     fn dashed_line_has_gaps() {
         let mut e = line(ElementKind::Line, &[(0.0, 0.0), (200.0, 0.0)]);
         e.stroke_style = StrokeStyle::Dashed;

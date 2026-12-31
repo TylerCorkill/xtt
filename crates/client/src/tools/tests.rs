@@ -415,6 +415,32 @@ fn double_arrow_tool_binds_both_ends_and_heads_are_editable() {
     assert_eq!(h.store.doc.get(h.tools.selection[0]).unwrap().arrowheads, Arrowheads::END);
 }
 
+#[test]
+fn copy_paste_and_duplicate_keep_new_heads_at_both_ends() {
+    use xtt_doc::{Arrowhead, Arrowheads};
+    let mut h = H::new();
+    h.tool(Tool::Arrow);
+    h.drag((0.0, 0.0), (200.0, 0.0), NONE);
+    let arrow = h.tools.selection[0];
+    let heads = Arrowheads { start: Arrowhead::FilledDiamond, end: Arrowhead::ZeroOrMany };
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.set_style(&mut ctx, Field::Arrowheads(heads));
+    }
+    let json = h.tools.copy_selection(&h.store).unwrap();
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.paste(&mut ctx, &json);
+    }
+    let pasted = h.tools.selection[0];
+    h.cmd(Command::Duplicate);
+    let copy = h.tools.selection[0];
+    assert!(pasted != arrow && copy != pasted);
+    for id in [arrow, pasted, copy] {
+        assert_eq!(h.store.doc.get(id).unwrap().arrowheads, heads);
+    }
+}
+
 /// Copy and paste keeps the fields that have no tool yet, and clipboards copied before they
 /// existed paste with the defaults.
 #[test]
