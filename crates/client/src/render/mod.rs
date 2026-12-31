@@ -40,6 +40,8 @@ pub struct Overlay {
     /// The horizontal and vertical segments of the selected elbow arrow (world space). Those
     /// long enough on screen get a handle in the middle.
     pub segments: Vec<[Point; 2]>,
+    /// The segment chosen with Tab: its handle is always drawn, filled with the accent.
+    pub chosen_segment: Option<[Point; 2]>,
     /// Marquee drag rectangle (world space).
     pub marquee: Option<Rect>,
     /// Element being drawn right now (not yet committed), rendered like a normal element.

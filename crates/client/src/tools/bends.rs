@@ -48,8 +48,20 @@ pub(crate) fn corners(path: &[Point]) -> Vec<Point> {
 /// which stays put. `attached` says which ends are on a shape: their end pieces can't be
 /// pushed back into it.
 pub(crate) fn drag_segment(path: &[Point], index: usize, to: f32, attached: [bool; 2], zoom: f32) -> Vec<Point> {
+    tidy(&shift_segment(path, index, to, attached, Some(zoom)).0)
+}
+
+/// [`drag_segment`] with nothing merged: the path, and where in it the moved segment now
+/// starts. It snaps only when a `snap_zoom` says how far that reaches.
+pub(crate) fn shift_segment(
+    path: &[Point],
+    index: usize,
+    to: f32,
+    attached: [bool; 2],
+    snap_zoom: Option<f32>,
+) -> (Vec<Point>, usize) {
     let (a, b) = (path[index], path[index + 1]);
-    let Some(horizontal) = orientation(a, b) else { return path.to_vec() };
+    let Some(horizontal) = orientation(a, b) else { return (path.to_vec(), index) };
     let across = |p: Point| if horizontal { p.y } else { p.x };
     let moved = |p: Point, c: f32| if horizontal { pt(p.x, c) } else { pt(c, p.y) };
     let len = (b.x - a.x).hypot(b.y - a.y);
@@ -74,7 +86,7 @@ pub(crate) fn drag_segment(path: &[Point], index: usize, to: f32, attached: [boo
     // The parallel segments two along on each side.
     let lines = [j.checked_sub(2).map(|i| across(q[i])), q.get(j + 3).map(|_| across(q[j + 2]))];
     let snap = lines.into_iter().flatten().min_by(|x, y| (x - to).abs().total_cmp(&(y - to).abs()));
-    if let Some(line) = snap.filter(|line| (line - to).abs() * zoom <= SNAP_PX + 1e-3) {
+    if let Some(line) = snap.filter(|line| snap_zoom.is_some_and(|zoom| (line - to).abs() * zoom <= SNAP_PX + 1e-3)) {
         c = line;
     }
     // An end piece runs out of its shape: keep it at least as long as the router's, or as
@@ -91,7 +103,7 @@ pub(crate) fn drag_segment(path: &[Point], index: usize, to: f32, attached: [boo
     }
     q[j] = moved(q[j], c);
     q[j + 1] = moved(q[j + 1], c);
-    tidy(&q)
+    (q, j)
 }
 
 // ───────────────────────── turning ─────────────────────────

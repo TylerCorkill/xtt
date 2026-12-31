@@ -174,6 +174,7 @@ impl Tools {
         if !self.routes.pending() {
             self.editor.commit();
         }
+        self.sync_chosen(ctx.store);
         self.touch();
     }
 

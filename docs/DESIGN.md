@@ -346,6 +346,10 @@ Mod = ⌘ on macOS, Ctrl elsewhere.
 | Mod+A | Select all | Rust |
 | Escape | Deselect / cancel draw / exit text edit | Rust (JS for dialogs/menus) |
 | Arrow keys / Shift+Arrow | Nudge 1 / 10 px | Rust |
+| Tab / Shift+Tab | Next / previous arrow segment | Rust |
+| Arrow keys / Shift+Arrow (segment chosen) | Move segment 1 / 10 board units | Rust |
+| Backspace (segment chosen) | Reset segment | Rust |
+| Escape (segment chosen) | Let go of the segment; again: deselect | Rust |
 | [ / ] | Send backward / Bring forward | Rust |
 | Mod+[ / Mod+] | Send to back / Bring to front | Rust |
 | Mod+= / Mod+− / Mod+0 | Zoom in / out / reset to 100 % | Rust (preventDefault browser zoom) |
@@ -358,6 +362,21 @@ Mod = ⌘ on macOS, Ctrl elsewhere.
 | ? (Shift+/) | Keyboard help dialog | JS |
 
 Single-letter shortcuts fire only with no modifiers and not while typing.
+
+**Arrow segments.** With one unlocked, upright elbow arrow selected and the canvas focused, Tab
+chooses its segments in path order (zero-length pieces are skipped). Tab past the last, or
+Shift+Tab before the first, lets go and moves focus on as usual; with none chosen Shift+Tab
+leaves at once. Only Tab chooses; pressing on the canvas, losing focus, or changing the
+selection or tool lets go. The chosen segment's handle is filled with `--accent`, shown however
+short the segment is, and panned into view (no zoom) when off screen. Arrow keys move it
+sideways by 1 or 10 board units, one undo step per press; keys along it do nothing. Nothing is
+merged, so the same piece stays chosen, and a path moved exactly back onto the automatic route
+hands the arrow back to it. Backspace (the Mac "delete" key) removes the bends at the segment's
+two ends and rejoins the rest; Delete still deletes the arrow. After undo, redo or someone
+else's change, the choice stays only if the segment count and its direction are unchanged.
+`#sr-status` says "Segment 2 of 4, horizontal", "Segment 2 of 4 moved to y 235", "Segment 2
+reset, 3 segments", "Nothing to reset", "Segment can't move further", "Path is automatic again"
+or "Arrow selected".
 
 ## 8. Design tokens
 Colors are authored in **OKLCH** (issue #40). Nine hue ramps (neutral 262°, accent 284°, blue

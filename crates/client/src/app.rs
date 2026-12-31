@@ -24,6 +24,7 @@ pub enum AppEvent {
     Paste(String),
     /// Text editor lost focus / Escape / ctrl+Enter.
     CommitText,
+    CanvasBlur,
     JumpToPeer(xtt_doc::ClientId),
     Rename(String),
     ContextMenu { screen: xtt_doc::Point, client: xtt_doc::Point },
@@ -397,9 +398,14 @@ mod imp {
             listen::<web_sys::Event>(&doc, "pointerdown", None, move |_| key_focus.set(false))?;
         }
 
-        // Keyboard (window-level).
         {
             let q = q.clone();
+            listen::<web_sys::Event>(cv, "blur", None, move |_| push(&q, AppEvent::CanvasBlur))?;
+        }
+
+        // Keyboard (window-level).
+        {
+            let (q, app, canvas) = (q.clone(), app.clone(), canvas.clone());
             listen::<KeyboardEvent>(&win, "keydown", None, move |e| {
                 if typing_target(&e) {
                     return;
@@ -407,6 +413,20 @@ mod imp {
                 let mods = Modifiers { shift: e.shift_key(), ctrl: e.ctrl_key(), alt: e.alt_key(), meta: e.meta_key() };
                 let key = e.key();
                 let code = e.code();
+                // Tab is the one key handled here and now, against the rule that listeners
+                // never borrow the app: whether the browser may move focus depends on the
+                // selection and the chosen segment, and can't wait for the next frame.
+                // A Tab from anywhere else must not reach the tools at all.
+                if key == "Tab" {
+                    if !(mods.ctrl || mods.meta || mods.alt)
+                        && e.target().is_some_and(|t| t.loose_eq(canvas.as_ref()))
+                        && let Ok(mut a) = app.try_borrow_mut()
+                        && a.tab(mods, e.repeat())
+                    {
+                        e.prevent_default();
+                    }
+                    return;
+                }
                 // Enter and Space press a button the keyboard focused; Enter follows a link.
                 let pressed = match key.as_str() {
                     " " => "button",
@@ -667,6 +687,18 @@ mod imp {
             self.handle_requests();
         }
 
+        /// Tab on the focused canvas. True when the arrow's segments took it.
+        fn tab(&mut self, mods: Modifiers, repeat: bool) -> bool {
+            // What came before it first, its announcements too.
+            self.drain_events();
+            self.sync_ui();
+            let (tools, mut ctx) = self.ctx();
+            let ev = InputEvent::KeyDown { key: "Tab".into(), code: "Tab".into(), mods, repeat };
+            let used = tools.handle(ev, &mut ctx);
+            self.handle_requests();
+            used
+        }
+
         fn frame(&mut self, t: f64) {
             let dt = (t - self.last_frame_ms).clamp(0.0, 250.0);
             self.last_frame_ms = t;
@@ -915,6 +947,7 @@ mod imp {
                     tools.paste(&mut ctx, &text);
                 }
                 AppEvent::CommitText => self.commit_text(),
+                AppEvent::CanvasBlur => self.tools.drop_chosen(),
                 AppEvent::JumpToPeer(id) => {
                     if let Some(ps) = self.peers.get(&id) {
                         let target = ps.peer.presence.cursor.map(|[x, y]| Point { x, y }).or_else(|| {

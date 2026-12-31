@@ -13,6 +13,7 @@
 pub mod arrows;
 mod bends;
 pub mod budget;
+pub mod keys;
 pub mod clipboard;
 pub mod commands;
 pub mod draw;
@@ -525,6 +526,8 @@ pub struct Tools {
     /// Routing budget per frame, and the routes a release has yet to do.
     pub routes: budget::Routes,
     pub editing: Option<TextEdit>,
+    /// The arrow segment chosen with Tab.
+    chosen: Option<keys::Chosen>,
     pub show_grid: bool,
     pub(crate) state: State,
     pan: Option<Pan>,
@@ -555,6 +558,7 @@ impl Tools {
             editor: Editor::new(client),
             routes: budget::Routes::default(),
             editing: None,
+            chosen: None,
             show_grid: false,
             state: State::Idle,
             pan: None,
@@ -627,6 +631,7 @@ impl Tools {
         }
         self.cancel(ctx);
         self.tool = tool;
+        self.drop_chosen();
         match tool.group() {
             Some(ToolGroup::Rect) => self.rect_variant = tool,
             Some(ToolGroup::Arrow) => self.arrow_variant = tool,
@@ -642,12 +647,14 @@ impl Tools {
     pub fn select(&mut self, ids: Vec<ElementId>) {
         if ids != self.selection {
             self.selection = ids;
+            self.chosen = None;
             self.touch();
         }
     }
 
     /// Drop selected ids that no longer exist (remote deletes). Call when store.version changes.
     pub fn prune(&mut self, store: &Store) {
+        self.sync_chosen(store);
         let before = self.selection.len();
         self.selection.retain(|id| store.doc.get_live(*id).is_some());
         if self.selection.len() != before {
@@ -676,6 +683,7 @@ impl Tools {
         // Changes paths, and isn't remembered for new arrows (they are always elbow).
         if let Field::Routing(r) = field {
             arrows::set_routing(self, ctx, r);
+            self.sync_chosen(ctx.store);
             self.touch();
             return;
         }
@@ -705,6 +713,7 @@ impl Tools {
             self.reroute_moved(ctx);
             self.editor.commit();
         }
+        self.sync_chosen(ctx.store);
         self.touch();
     }
 
@@ -871,6 +880,7 @@ impl Tools {
             arrows::update_bound_arrows(self, ctx, &moved, &restored);
             self.editor.take_moved();
         }
+        self.sync_chosen(ctx.store);
     }
 
     pub fn exec(&mut self, cmd: Command, ctx: &mut Ctx) {
@@ -904,6 +914,8 @@ impl Tools {
         if p.button != 0 || !matches!(self.state, State::Idle) {
             return;
         }
+        // A segment is only ever chosen with Tab.
+        self.drop_chosen();
         // Whatever starts now may edit the board (the hand tool has panned, above).
         self.flush_routes(ctx);
         match self.tool {
@@ -1037,6 +1049,9 @@ impl Tools {
         if key == "Escape" {
             if !matches!(self.state, State::Idle) {
                 self.cancel(ctx);
+            } else if self.chosen.is_some() {
+                self.drop_chosen();
+                self.announce("Arrow selected");
             } else if !self.selection.is_empty() {
                 self.select(Vec::new());
             } else if self.tool != Tool::Select {
@@ -1050,6 +1065,12 @@ impl Tools {
         }
         if !matches!(self.state, State::Idle) {
             return false;
+        }
+        if key == "Tab" {
+            return !mods.cmd() && !mods.alt && self.tab(mods.shift, ctx);
+        }
+        if self.segment_key(key, mods, repeat, ctx) {
+            return true;
         }
         if let Some(cmd) = command_for_key(key, code, mods) {
             if repeat && !cmd.repeatable() {
@@ -1220,6 +1241,7 @@ impl Tools {
         }
         overlay.hover = None;
         overlay.segments.clear();
+        overlay.chosen_segment = None;
         overlay.show_grid = self.show_grid;
         overlay.editing_text = self.editing.as_ref().filter(|e| !e.is_new).map(|e| e.id);
         overlay.erasing.clear();
@@ -1255,6 +1277,7 @@ impl Tools {
                 segments::orientation(a, b).map(|_| [a, b])
             };
             overlay.segments.extend(arrow.points.windows(2).filter_map(square));
+            overlay.chosen_segment = self.chosen_segment(store).map(|s| s.ends);
         }
         if let (State::Marquee { start, .. }, Some(p)) = (&self.state, self.last_pointer) {
             overlay.marquee = Some(rect_from_points(*start, p.world));

@@ -636,6 +636,19 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
         });
     }
 
+    if let Some([a, b]) = ov.chosen_segment {
+        let r = SEGMENT_HANDLE_PX * 0.5 / zoom;
+        out.shapes.push(ShapeInstance {
+            center: [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5],
+            half: [r, r],
+            params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
+            kind: KIND_ELLIPSE,
+            fill: accent.0,
+            stroke: accent.0,
+            _pad: 0,
+        });
+    }
+
     // Remote cursors: arrow glyph (path pipe) + pill (shape pipe) + name (text pipe).
     let inv = 1.0 / zoom;
     for rc in &ov.remote_cursors {
