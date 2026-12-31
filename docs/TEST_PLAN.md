@@ -61,11 +61,19 @@ and talk to it only through WS (`/ws/{board}`, postcard binary frames) and HTTP
 - Tools are chosen by toolbar click and by shortcut; the active button has `aria-pressed="true"` and every other has `"false"`.
 
 **Editing**
-- Select by click and by marquee; shift-click toggles selection. Move, resize (8 handles), rotate.
+- Select by click and by marquee; shift-click toggles selection. Move, resize (8 handles), rotate; a single arrow has end handles instead and is resized or rotated only in a group.
 - Delete and Backspace tombstone the element (`Deleted(true)`) and do not remove it from the log.
 - Copy/paste and duplicate produce new ids. Z-order (bring forward, send back) uses `zindex::between` and converges.
 - Locked elements can't be moved or edited.
 - Text: a DOM textarea overlay; IME composition, emoji, RTL and multi-line text all round-trip through `Field::Text`.
+
+**Arrows** (protocol version 5, snapshot format 4; `routing`, `waypoints`, `anchors`)
+- An arrow drawn between two shapes is attached to both, without a pin when drawn from deep inside to deep inside, and an elbow arrow goes around a shape dropped on it.
+- A dragged segment stays as placed when a shape is dropped on it; dragging an end re-attaches or pins it and keeps the other bends.
+- A pin keeps its spot on the shape through move, resize, rotation, copy and paste, and after a reload.
+- Attachment points show near a shape with an arrow tool, while drawing and while an end is dragged, and an end near one pins exactly there.
+- Every part of the above works from the keyboard (DESIGN.md, "Arrow ends and segments").
+- Everyone on the board, and everyone after a reload, has the same stored arrow fields.
 
 **Style**
 - Stroke color, fill, stroke width, stroke style (solid, dashed, dotted), opacity and font size apply to the whole selection as one undo step, and reach peers.
@@ -114,6 +122,17 @@ and talk to it only through WS (`/ws/{board}`, postcard binary frames) and HTTP
 | Remote op visible on localhost | under 200 ms p99 (server fan-out p99 under 20 ms) | integration soak prints p50/p95/p99 send to RemoteOps |
 | Soak | 20 clients for 30 s: no errors, all converge, p99 fan-out under 50 ms | `cargo test -p xtt-integration-tests --release --test soak -- --ignored --nocapture` (random and freehand traffic; release tests use a release server) |
 | Cold join of a 5k-element board | Welcome under 500 ms | `cold_join.rs` prints Hello → Welcome for a loaded board and after a restart; asserted under `--release` |
+| Dragging a shape with 200 elbow arrows on 1,000 shapes | p95 frame under 20 ms (WebGPU), 34 ms (WebGL2); after release no frame over 50 ms and every arrow routed within 2 s | e2e probe "hub with 200 arrows: drag" (soft) |
+
+One route in the browser (XTT-28; `wasm-release`, Chromium WebGPU, M-series Mac, 2026-12-30), obstacle queries included, p50 / p95 in ms over 200 routes on the `hub` seed board. The timer's resolution is 0.1 ms. A drag goes around at most 64 obstacles and a release 256; over the limit the arrow takes the plain elbow.
+
+| shapes | neighbouring, drag or release | across the board, drag | across the board, release |
+|---|---|---|---|
+| 200 | under 0.1 / 0.1 | 0.1 / 0.2 | 0.1 / 0.2 |
+| 1,000 | under 0.1 / 0.1 | 0.1 / 0.3 (172 of 200 within the limit) | 0.1 / 0.5 |
+| 3,000 | under 0.1 / 0.1 | 0.1 / 0.2 (12 of 200 within the limit) | 0.8 / 1.0 |
+
+The router does about 1,500 to 3,000 search steps a millisecond on long routes, which sets `DRAG_BUDGET` and `RELEASE_BUDGET` in `crates/client/src/tools/budget.rs`. With them, the 200-arrow probe measured p95 16.8 ms while dragging, a longest release frame of 16.7 ms, and every arrow routed in about 90 ms (WebGPU and GPU-backed WebGL2).
 
 ## 7. Entry and exit criteria
 
@@ -139,10 +158,14 @@ Integration tests live in `tests/integration/tests/`. There are 33 tests; `soak`
 | cold_join.rs | seed 5k elements, time a fresh Hello → Welcome snapshot with the board loaded and after a server restart (500 ms target asserted under `--release`); prints the Welcome size on the wire and uncompressed |
 | presence.rs | N clients move cursors at 30 Hz; prints frames, bytes and presence updates per receiver per second and cursor latency; every receiver ends on each sender's last cursor |
 
-E2E specs live in `tests/e2e/specs/`. There are 16, each run under the `webgpu` and `webgl2` projects.
+E2E specs live in `tests/e2e/specs/`. Each runs under the `webgpu` and `webgl2` projects (`safari.spec.ts` under `webkit` only).
 
 | file | specs |
 |---|---|
 | collab.spec.ts | A's rectangle appears in B (export plus pixels); remote cursor and avatar; undo isolation plus redo; reload persistence; offline then online sync; peer-left avatar removal |
 | ui.spec.ts | letter and number shortcuts set aria-pressed; shortcuts are ignored in the text editor (emoji and RTL round-trip); tool returns to select unless locked; undo/redo disabled state; Delete tombstones; a11y names and roles; backend matches project and the fallback notice; zoom extremes |
-| perf.spec.ts | Boards seeded by `xtt-seed`; each probe prints rAF frame p50/p95 plus `build_ms` and re-tessellation / re-shape counts from `window.__xtt_render_stats` (`localStorage['xtt:stats']`). Probes: 5k pan (soft p95 budget 20 ms WebGPU, 34 ms WebGL2), ~3k-point freehand stroke on 5k, dragging a 1k selection, marquee over 5k, zoom on 5k text elements |
+| paths.spec.ts | Hand-placed paths, each asserting the backend: a dragged segment unchanged (export and pixels in two browsers) when a shape is dropped on it, which does re-route an automatic arrow, also after a reload; one undo restores the automatic path; two people dragging one after the other (the first one's undo leaves the second's path) and at once (one whole path wins); a touch drag from 15 px off a segment |
+| keyboard.spec.ts | choose, move and reset a segment with the keyboard alone (`#sr-status`, exported points, focus leaving the canvas); attach an end to a shape, pin it and reload, by keys; Tab moves focus as usual otherwise; the help dialog rows |
+| connectors.spec.ts | Two people: an elbow arrow between two shapes, routed around a third, a dragged segment with a fourth shape dropped on it, the head pinned a quarter down the third, each reloading in turn (export and each own copy match, `seq` unchanged), then the third shape moved |
+| reset.spec.ts | Reset path from the style panel and the context menu |
+| perf.spec.ts | Boards seeded by `xtt-seed`; each probe prints rAF frame p50/p95 plus `build_ms` and re-tessellation / re-shape counts from `window.__xtt_render_stats` (`localStorage['xtt:stats']`). Probes: 5k pan (soft p95 budget 20 ms WebGPU, 34 ms WebGL2), ~3k-point freehand stroke on 5k, dragging a 1k selection, dragging a shape with 200 attached arrows (soft budgets, also for the release), dragging 500 joined pairs (numbers only), marquee over 5k, zoom on 5k text elements |

@@ -180,6 +180,12 @@ import Icon from '../components/Icon.astro';
         </div>
       </div>
 
+      <div class="style-group" data-group="path" role="group" aria-label="Path" hidden>
+        <div class="segmented">
+          <button type="button" class="seg" data-action="reset-path">Reset path</button>
+        </div>
+      </div>
+
       <div class="style-group" data-group="font" role="group" aria-labelledby="lbl-font">
         <h3 class="style-label" id="lbl-font">Font size</h3>
         <div class="segmented">
@@ -265,6 +271,7 @@ import Icon from '../components/Icon.astro';
     <button type="button" role="menuitem" data-action="send-backward" data-requires="selection"><span>Send backward</span><kbd>[</kbd></button>
     <button type="button" role="menuitem" data-action="send-to-back" data-requires="selection"><span>Send to back</span><kbd>Mod [</kbd></button>
     <div class="menu-sep" role="separator"></div>
+    <button type="button" role="menuitem" data-action="reset-path" hidden><span>Reset path</span></button>
     <button type="button" role="menuitem" data-action="toggle-lock" data-requires="selection"><span>Lock / unlock</span><kbd>Mod Shift L</kbd></button>
     <button type="button" role="menuitem" data-action="zoom-selection" data-requires="selection"><span>Zoom to selection</span><kbd>Shift 2</kbd></button>
     <button type="button" role="menuitem" data-action="export-png"><span>Export as PNG</span><kbd>Mod Shift E</kbd></button>
@@ -311,7 +318,14 @@ import Icon from '../components/Icon.astro';
         <dt>To back / front</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>[</kbd> <kbd>]</kbd></dd>
         <dt>Edit text</dt><dd><kbd>Enter</kbd> / double-click</dd>
         <dt>Lock / unlock</dt><dd><kbd class="mod">Ctrl</kbd> <kbd>Shift</kbd> <kbd>L</kbd></dd>
-        <dt>Deselect</dt><dd><kbd>Esc</kbd></dd>
+        <dt>Next / previous arrow end or segment</dt><dd><kbd>Tab</kbd> / <kbd>Shift</kbd> <kbd>Tab</kbd></dd>
+        <dt>Move segment</dt><dd>arrow keys (+<kbd>Shift</kbd> ×10)</dd>
+        <dt>Reset segment</dt><dd><kbd>⌫</kbd> Backspace</dd>
+        <dt>Move arrow end / slide it on its shape</dt><dd>arrow keys (+<kbd>Shift</kbd> ×10)</dd>
+        <dt>Unpin, then detach arrow end</dt><dd><kbd>⌫</kbd> Backspace</dd>
+        <dt>Delete arrow, with an end or segment chosen</dt><dd><kbd>Del</kbd></dd>
+        <dt>Attach arrow end to a shape</dt><dd><kbd>Enter</kbd>, <kbd>Tab</kbd>, <kbd>Enter</kbd></dd>
+        <dt>Stop picking / let go / deselect</dt><dd><kbd>Esc</kbd></dd>
       </dl>
     </section>
     <section>

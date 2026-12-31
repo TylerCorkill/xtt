@@ -24,6 +24,7 @@ pub enum AppEvent {
     Paste(String),
     /// Text editor lost focus / Escape / ctrl+Enter.
     CommitText,
+    CanvasBlur,
     JumpToPeer(xtt_doc::ClientId),
     Rename(String),
     ContextMenu { screen: xtt_doc::Point, client: xtt_doc::Point },
@@ -123,6 +124,8 @@ mod imp {
         /// `window.__xtt_render_stats` (JSON string) after every rendered frame.
         stats: bool,
         queue: Queue,
+        /// Read by the keydown listener without borrowing the app.
+        tab_stops: Rc<Cell<tools::keys::TabStops>>,
     }
 
     fn now() -> f64 {
@@ -198,6 +201,7 @@ mod imp {
             debug: local_flag("xtt:debug"),
             stats: local_flag("xtt:stats") || local_flag("xtt:debug"),
             queue: queue.clone(),
+            tab_stops: Default::default(),
         }));
         app.borrow_mut().resize();
         install_listeners(&app, &queue)?;
@@ -397,9 +401,15 @@ mod imp {
             listen::<web_sys::Event>(&doc, "pointerdown", None, move |_| key_focus.set(false))?;
         }
 
-        // Keyboard (window-level).
         {
             let q = q.clone();
+            listen::<web_sys::Event>(cv, "blur", None, move |_| push(&q, AppEvent::CanvasBlur))?;
+        }
+
+        // Keyboard (window-level).
+        {
+            let (q, canvas) = (q.clone(), canvas.clone());
+            let tab_stops = app.borrow().tab_stops.clone();
             listen::<KeyboardEvent>(&win, "keydown", None, move |e| {
                 if typing_target(&e) {
                     return;
@@ -407,6 +417,23 @@ mod imp {
                 let mods = Modifiers { shift: e.shift_key(), ctrl: e.ctrl_key(), alt: e.alt_key(), meta: e.meta_key() };
                 let key = e.key();
                 let code = e.code();
+                // Whether Tab chooses a segment or moves focus is decided from what the last
+                // frame left in `tab_stops`, stepped here so that quick presses stay right.
+                // A Tab from anywhere else must not reach the tools at all.
+                if key == "Tab" {
+                    let mut stops = tab_stops.get();
+                    if !(mods.ctrl || mods.meta || mods.alt)
+                        && e.target().is_some_and(|t| t.loose_eq(canvas.as_ref()))
+                    {
+                        let taken = stops.step(mods.shift).is_some();
+                        tab_stops.set(stops);
+                        if taken {
+                            e.prevent_default();
+                            push(&q, AppEvent::Input(InputEvent::KeyDown { key, code, mods, repeat: e.repeat() }));
+                        }
+                    }
+                    return;
+                }
                 // Enter and Space press a button the keyboard focused; Enter follows a link.
                 let pressed = match key.as_str() {
                     " " => "button",
@@ -662,9 +689,15 @@ mod imp {
                 if self.debug && !matches!(ev, AppEvent::Input(InputEvent::PointerMove(_))) {
                     web_sys::console::log_1(&format!("xtt ev {ev:?} tool={:?} editing={}", self.tools.tool, self.tools.editing.is_some()).into());
                 }
+                // What came before a Tab is announced first, so the segment's is heard last.
+                if matches!(&ev, AppEvent::Input(InputEvent::KeyDown { key, .. }) if key == "Tab") {
+                    self.handle_requests();
+                    self.sync_ui();
+                }
                 self.on_event(ev);
             }
             self.handle_requests();
+            self.tab_stops.set(self.tools.tab_stops(&self.store));
         }
 
         fn frame(&mut self, t: f64) {
@@ -688,8 +721,15 @@ mod imp {
                 self.ui.show_reload();
             }
 
-            // 2. queued input / UI events
+            // 2. queued input / UI events, then what is left of a release's routes
             self.drain_events();
+            let (tools, mut ctx) = self.ctx();
+            tools.route_queued(&mut ctx);
+            tools.begin_frame();
+            // The board may have moved under a still pointer.
+            tools.refresh_hint(ctx.store, ctx.camera);
+            // Routing and remote changes can change the number of segments.
+            self.tab_stops.set(self.tools.tab_stops(&self.store));
 
             // Ops → network (live while dragging, throttled; immediately otherwise).
             let ops = self.tools.take_ops();
@@ -891,6 +931,10 @@ mod imp {
                     }
                     let (tools, mut ctx) = self.ctx();
                     tools.exec(cmd, &mut ctx);
+                    // Its button and menu item hide, so focus would be left on nothing.
+                    if cmd == Command::ResetPath {
+                        let _ = self.canvas.focus();
+                    }
                 }
                 AppEvent::SetTool(tool) => {
                     if self.tools.editing.is_some() {
@@ -908,6 +952,7 @@ mod imp {
                     tools.paste(&mut ctx, &text);
                 }
                 AppEvent::CommitText => self.commit_text(),
+                AppEvent::CanvasBlur => self.tools.drop_chosen(),
                 AppEvent::JumpToPeer(id) => {
                     if let Some(ps) = self.peers.get(&id) {
                         let target = ps.peer.presence.cursor.map(|[x, y]| Point { x, y }).or_else(|| {
@@ -922,16 +967,10 @@ mod imp {
                 AppEvent::Rename(name) => self.net.rename(&name),
                 AppEvent::ContextMenu { screen, client } => {
                     let world = self.camera.screen_to_world(screen);
-                    let tol = tools::HIT_TOLERANCE_PX / self.camera.zoom;
-                    if let Some(id) = self.tools.hit(&self.store, world, tol) {
-                        if !self.tools.selection.contains(&id) {
-                            self.tools.select(vec![id]);
-                        }
-                    } else if !self.tools.selection_frame(&self.store).is_some_and(|f| f.contains(world)) {
-                        self.tools.select(Vec::new());
-                    }
+                    self.tools.context_select(&self.store, &self.camera, world);
                     let has_sel = !self.tools.selection.is_empty();
-                    self.ui.open_context_menu(client.x, client.y, has_sel);
+                    let can_reset = self.tools.can_reset_path(&self.store);
+                    self.ui.open_context_menu(client.x, client.y, has_sel, can_reset);
                 }
                 AppEvent::Resize => self.resize(),
                 AppEvent::Theme => {
@@ -982,6 +1021,7 @@ mod imp {
                     }
                     UiRequest::ExportPng => self.export_png(),
                     UiRequest::Toast(msg) => dom::toast(&msg, "info"),
+                    UiRequest::Announce(msg) => self.ui.announce(&msg),
                 }
             }
             if let Some(edit) = self.tools.editing.clone() {
@@ -1080,8 +1120,9 @@ mod imp {
                 straight_disabled: straight_disabled(&self.store, &sel),
                 kinds: &kinds,
                 has_selection,
+                can_reset_path: self.tools.can_reset_path(&self.store),
                 zoom: self.camera.zoom,
-                can_undo: self.tools.editor.can_undo(),
+                can_undo: self.tools.can_undo(),
                 can_redo: self.tools.editor.can_redo(),
                 show_grid: self.tools.show_grid,
                 conn,

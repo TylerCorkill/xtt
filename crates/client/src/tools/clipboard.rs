@@ -26,9 +26,11 @@ struct ClipElement {
     /// Absent from clipboards copied before arrowheads existed: an end head.
     #[serde(default)]
     arrowheads: Arrowheads,
-    /// The next three default the same way. `waypoints` are not carried yet.
+    /// The next four default the same way.
     #[serde(default)]
     routing: Routing,
+    #[serde(default)]
+    waypoints: Vec<Point>,
     #[serde(default)]
     anchors: Anchors,
     #[serde(default)]
@@ -71,6 +73,7 @@ impl Tools {
                     bindings: e.bindings,
                     arrowheads: e.arrowheads,
                     routing: e.routing,
+                    waypoints: e.waypoints.clone(),
                     anchors: e.anchors,
                     shape: e.shape.clone(),
                 })
@@ -82,6 +85,7 @@ impl Tools {
     /// Paste clipboard text at the cursor (or viewport center). Our JSON → elements,
     /// anything else → a text element.
     pub fn paste(&mut self, ctx: &mut Ctx, text: &str) {
+        self.flush_routes(ctx);
         let at = self.cursor_world().unwrap_or_else(|| {
             let v = ctx.camera.view_rect();
             pt(v.x + v.w / 2.0, v.y + v.h / 2.0)
@@ -111,6 +115,7 @@ impl Tools {
     /// Paste our JSON payload. `at` = world point for the pasted bbox center; None =
     /// duplicate in place with a small offset. Returns false if `text` isn't ours.
     pub fn paste_json(&mut self, ctx: &mut Ctx, text: &str, at: Option<Point>) -> bool {
+        self.flush_routes(ctx);
         let Ok(payload) = serde_json::from_str::<ClipPayload>(text) else { return false };
         if payload.ty != MARKER || payload.elements.is_empty() {
             return false;
@@ -142,7 +147,17 @@ impl Tools {
                 start: e.bindings.start.and_then(|s| ids.get(&s).copied()),
                 end: e.bindings.end.and_then(|s| ids.get(&s).copied()),
             };
+            // A pin goes with its binding.
+            let anchors = Anchors {
+                start: e.anchors.start.filter(|_| e.bindings.start.is_none() || bindings.start.is_some()),
+                end: e.anchors.end.filter(|_| e.bindings.end.is_none() || bindings.end.is_some()),
+            };
             let t = Transform { x: e.transform.x + offset.x, y: e.transform.y + offset.y, ..e.transform };
+            // Bends are board positions, so they move too. Ones the server would refuse are
+            // dropped, and the arrow still pastes.
+            let bends = e.waypoints.iter().map(|p| pt(p.x + offset.x, p.y + offset.y)).collect();
+            let valid = |field: Field, or: Field| if field.validate().is_ok() { field } else { or };
+            let bends = valid(Field::Waypoints(bends), Field::Waypoints(Vec::new()));
             let fields = vec![
                 Field::Transform(t),
                 Field::Points(e.points),
@@ -158,17 +173,21 @@ impl Tools {
                 Field::Bindings(bindings),
                 Field::Arrowheads(e.arrowheads),
                 Field::Routing(e.routing),
-                Field::Anchors(e.anchors),
-                Field::Shape(e.shape),
+                bends,
+                valid(Field::Anchors(anchors), Field::Anchors(Anchors::default())),
+                valid(Field::Shape(e.shape), Field::Shape(String::new())),
             ];
             self.editor.create(ctx.store, id, e.kind, fields);
             new_ids.push(id);
         }
-        self.editor.commit();
         if self.tool != Tool::Select {
             self.tool = Tool::Select;
         }
-        self.selection = new_ids;
+        self.selection = new_ids.clone();
+        // `paste` comes straight from the app, so nothing after this routes.
+        self.routes.defer();
+        self.release(ctx, &new_ids);
+        self.commit_release(ctx);
         self.touch();
         true
     }

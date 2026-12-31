@@ -1,4 +1,4 @@
-import { test, expect, openBoard, drawRect, drag, exportBoard, expectExport, live, inkPixels, selectTool } from './fixtures';
+import { test, expect, openBoard, drawRect, drag, exportBoard, expectExport, live, inkPixels, selectTool, waitForBoard } from './fixtures';
 
 test.describe('collaboration (two contexts on one board)', () => {
   test('rectangle drawn in A appears in B', async ({ alice, bob, board, request }) => {
@@ -148,5 +148,47 @@ test.describe('collaboration (two contexts on one board)', () => {
     await bob.close();
     await expect(alice.locator('#presence [data-client-id]:not([data-overflow])')).toHaveCount(0);
     void bobCtx;
+  });
+});
+
+test.describe('elbow arrows (two contexts)', () => {
+  test('a shape dropped on an arrow sends it around, for both, across a reload', async ({ alice, bob, board, request }) => {
+    type Pt = { x: number; y: number };
+    const found = (els: Parameters<typeof live>[0], kind: string) => live(els).find((e) => e.kind === kind);
+    /** Does the exported arrow's path enter the exported rectangle? */
+    const crosses = (els: Parameters<typeof live>[0]) => {
+      const arrow = found(els, 'Arrow')!;
+      const r = found(els, 'Rectangle')!.transform!;
+      const path = (arrow.points as Pt[]).map((p) => ({ x: arrow.transform!.x + p.x, y: arrow.transform!.y + p.y }));
+      return path.slice(1).some((b, i) => {
+        const a = path[i];
+        return Math.min(a.x, b.x) < r.x + r.w - 0.01 && Math.max(a.x, b.x) > r.x + 0.01
+          && Math.min(a.y, b.y) < r.y + r.h - 0.01 && Math.max(a.y, b.y) > r.y + 0.01;
+      });
+    };
+    await openBoard(alice, board);
+    await openBoard(bob, board);
+    await selectTool(alice, 'arrow');
+    await drag(alice, 300, 300, 900, 300);
+    await drawRect(alice, 500, 500, 620, 600);
+    await expectExport(request, board, (els) => !!found(els, 'Arrow') && !!found(els, 'Rectangle'), 'server has both');
+    const straight = found(await exportBoard(request, board), 'Arrow')!.points as Pt[];
+    expect(straight).toHaveLength(2);
+
+    // Still selected: drag it up onto the arrow.
+    await drag(alice, 560, 550, 560, 300);
+    await expectExport(
+      request,
+      board,
+      (els) => (found(els, 'Arrow')!.points as Pt[]).length > 2 && !crosses(els),
+      'the arrow goes around the shape',
+    );
+    const dropped = await exportBoard(request, board);
+
+    for (const page of [alice, bob]) {
+      await page.reload();
+      await waitForBoard(page);
+    }
+    expect(await exportBoard(request, board)).toEqual(dropped);
   });
 });

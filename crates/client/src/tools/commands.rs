@@ -38,6 +38,8 @@ pub enum Command {
     Nudge(f32, f32),
     /// Edit the single selected text/sticky (Enter).
     EditSelected,
+    /// Clear the saved bends of the selected, unlocked elbow arrows and route them again.
+    ResetPath,
 }
 
 impl Command {
@@ -56,6 +58,7 @@ impl Command {
             "duplicate" => Command::Duplicate,
             "select-all" => Command::SelectAll,
             "delete" => Command::Delete,
+            "reset-path" => Command::ResetPath,
             "bring-forward" => Command::BringForward,
             "send-backward" => Command::SendBackward,
             "bring-to-front" => Command::BringToFront,
@@ -132,6 +135,15 @@ pub fn command_for_key(key: &str, code: &str, m: Modifiers) -> Option<Command> {
 }
 
 pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
+    use Command::*;
+    // What edits the board or changes undo waits for the last release's routes. A nudge
+    // does too, once it is known not to be a pan.
+    if matches!(
+        cmd,
+        Undo | Redo | Cut | Duplicate | Delete | BringForward | SendBackward | BringToFront | SendToBack | ToggleLock | ResetPath
+    ) {
+        tools.flush_routes(ctx);
+    }
     match cmd {
         Command::SetTool(t) => tools.set_tool(t, ctx),
         Command::CycleRect => {
@@ -174,15 +186,23 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
         }
         Command::Paste => tools.request(UiRequest::ReadClipboard),
         Command::Duplicate => {
+            if tools.selected_elements(ctx.store).is_empty() {
+                return;
+            }
+            // Next: it cancels any gesture, and the copies' undo step must not be that.
+            tools.set_tool(Tool::Select, ctx);
             let ids: Vec<ElementId> = tools.selected_elements(ctx.store).iter().map(|e| e.id).collect();
             if ids.is_empty() {
                 return;
             }
             let client = tools.editor.client;
             let (new_ids, ops) = xtt_doc::ops::duplicate(&mut ctx.store.doc, client, &ids, pt(10.0, 10.0));
+            tools.editor.begin();
             tools.editor.apply_ops(ctx.store, ops);
-            tools.set_tool(Tool::Select, ctx);
-            tools.select(new_ids);
+            tools.select(new_ids.clone());
+            tools.routes.defer();
+            tools.release(ctx, &new_ids);
+            tools.commit_release(ctx);
         }
         Command::SelectAll => {
             let ids = ctx.store.doc.visible_sorted().into_iter().filter(|e| !e.locked).map(|e| e.id).collect();
@@ -240,14 +260,20 @@ pub(crate) fn exec(tools: &mut Tools, cmd: Command, ctx: &mut Ctx) {
                 ctx.camera.pan(-dx * 10.0, -dy * 10.0);
                 return;
             }
+            tools.flush_routes(ctx);
+            // The flush wrote arrows only, so `els` still holds.
             tools.editor.begin();
+            let ids: Vec<ElementId> = els.iter().map(|(id, _)| *id).collect();
+            tools.unbind_detached_arrows(ctx, &els);
             for (id, t) in els {
-                tools.editor.set(ctx.store, id, Field::Transform(Transform { x: t.x + dx, y: t.y + dy, ..t }));
+                arrows::carry(&mut tools.editor, ctx.store, id, Transform { x: t.x + dx, y: t.y + dy, ..t });
             }
-            tools.reroute_moved(ctx);
-            tools.editor.commit();
+            tools.routes.defer();
+            tools.release(ctx, &ids);
+            tools.commit_release(ctx);
             tools.touch();
         }
+        Command::ResetPath => arrows::reset_path(tools, ctx),
         Command::EditSelected => {
             if let [id] = tools.selection.as_slice() {
                 let id = *id;

@@ -75,7 +75,7 @@ impl H {
         let mut e = self.store.doc.get(id).unwrap().clone();
         e.routing = Routing::Straight;
         (e.transform, e.points) = geom::path_from_abs(&arrows::path_ends(&e).unwrap(), 0.0);
-        let (t, pts) = arrows::routed(&self.store, &e).unwrap_or((e.transform, e.points.clone()));
+        let (t, pts) = arrows::routed(&self.store, &e, arrows::RELEASE_OBSTACLE_LIMIT).unwrap_or((e.transform, e.points.clone()));
         let store = &mut self.store;
         self.tools.editor.derived(|ed| {
             ed.set(store, id, Field::Routing(Routing::Straight));
@@ -1186,7 +1186,7 @@ impl H {
         assert_eq!(e.transform.rotation, 0.0);
         let path = self.path(id);
         assert!(path.windows(2).all(|w| approx(w[0].x, w[1].x) || approx(w[0].y, w[1].y)), "{path:?}");
-        let (t, pts) = arrows::elbow(&self.store, &e).unwrap();
+        let (t, pts) = arrows::elbow(&self.store, &e, arrows::RELEASE_OBSTACLE_LIMIT).unwrap();
         let want: Vec<Point> = pts.iter().map(|p| pt(t.x + p.x, t.y + p.y)).collect();
         assert_eq!(path.len(), want.len(), "{path:?} != {want:?}");
         assert!(path.iter().zip(&want).all(|(a, b)| dist(*a, *b) < 1e-2), "{path:?} != {want:?}");
@@ -1385,7 +1385,8 @@ fn deleting_an_attached_shape_keeps_the_end_and_undo_reattaches() {
 fn dragging_an_elbow_arrow_alone_detaches_it_and_keeps_its_path() {
     let (mut h, _, _, arrow) = linked();
     let path = h.path(arrow);
-    h.click_select(&[arrow]);
+    // Unselected: on a selected arrow the drag would move the segment.
+    h.click_select(&[]);
     h.drag((50.0, 220.0), (70.0, 230.0), NONE);
     assert_eq!(h.ends(arrow), (None, None));
     let want: Vec<Point> = path.iter().map(|p| pt(p.x + 20.0, p.y + 10.0)).collect();
@@ -1394,13 +1395,15 @@ fn dragging_an_elbow_arrow_alone_detaches_it_and_keeps_its_path() {
 
 #[test]
 fn resizing_or_rotating_an_elbow_arrow_routes_it_again() {
-    // Alone: both ends detach and the free arrow is routed between its new ends.
+    // Without its shapes (a single arrow has no resize box, so with a box it isn't attached
+    // to): both ends detach and the free arrow is routed between its new ends.
     let (mut h, a, b, arrow) = linked();
     let before = h.el(arrow);
-    h.click_select(&[arrow]);
+    let far = h.rect(600.0, 400.0, 50.0, 50.0);
+    h.click_select(&[arrow, far]);
     h.drag_handle(Handle::SE, 60.0, 40.0);
     assert_eq!(h.ends(arrow), (None, None));
-    assert_eq!(h.path(arrow).last(), Some(&pt(360.0, 290.0)));
+    assert_ne!(h.path(arrow), geom::abs_points(&before));
     h.assert_elbow(arrow);
     h.cmd(Command::Undo);
     assert_eq!((h.path(arrow), h.ends(arrow)), (geom::abs_points(&before), (Some(a), Some(b))));
@@ -1435,7 +1438,7 @@ fn resizing_or_rotating_an_elbow_arrow_routes_it_again() {
 
     // Escape puts the bindings back too.
     h.cmd(Command::Undo);
-    h.click_select(&[arrow]);
+    h.click_select(&[arrow, other]);
     let p = h.tools.selection_frame(&h.store).unwrap().handle_pos(Handle::SE, 1.0);
     h.down(p.x, p.y, NONE);
     h.mv(p.x + 50.0, p.y + 50.0, NONE);
@@ -1760,3 +1763,74 @@ fn the_arrow_type_is_not_remembered_for_new_arrows() {
     let next = h.arrow(Tool::Arrow, &[(100.0, 500.0), (400.0, 700.0)]);
     assert_eq!(h.el(next).routing, Routing::Elbow);
 }
+
+#[test]
+fn switching_to_elbow_goes_around_a_shape() {
+    let mut h = H::new();
+    let id = h.arrow(Tool::Arrow, &[(100.0, 100.0), (600.0, 100.0)]);
+    h.click_select(&[id]);
+    h.choose(Routing::Straight);
+    h.rect(300.0, 50.0, 100.0, 100.0);
+    h.click_select(&[id]);
+    h.choose(Routing::Elbow);
+    let path = h.path(id);
+    assert!(path.len() > 2, "{path:?}");
+    h.assert_elbow(id);
+}
+
+#[test]
+fn duplicate_with_nothing_selected_keeps_the_tool() {
+    let mut h = H::new();
+    h.rect(0.0, 0.0, 50.0, 50.0);
+    for tool in [Tool::Rectangle, Tool::Hand] {
+        h.tool(tool);
+        h.tools.select(Vec::new());
+        h.cmd(Command::Duplicate);
+        assert_eq!(h.tools.tool, tool);
+    }
+}
+
+#[test]
+fn a_path_with_too_many_bends_to_save_is_written_without_them() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    h.tools.editor.begin();
+    let bends: Vec<Point> = (0..65).map(|i| pt(i as f32, i as f32)).collect();
+    let t = h.t_of(a);
+    arrows::write_path(&mut h.tools.editor, &mut h.store, a, t, vec![pt(0.0, 0.0), pt(1.0, 1.0)], bends);
+    h.tools.editor.commit();
+    assert!(h.store.doc.get(a).unwrap().waypoints.is_empty());
+    assert!(h.tools.take_ops().iter().all(|op| op.validate().is_ok()));
+}
+
+#[test]
+fn pasted_pins_and_shape_ids_the_server_would_refuse_are_dropped() {
+    let mut h = H::new();
+    let a = h.rect(0.0, 0.0, 50.0, 50.0);
+    h.tools.select(vec![a]);
+    let mut json: serde_json::Value = serde_json::from_str(&h.tools.copy_selection(&h.store).unwrap()).unwrap();
+    json["elements"][0]["anchors"] = serde_json::json!({ "start": { "x": 3.0, "y": 0.0 }, "end": null });
+    json["elements"][0]["shape"] = "Not An Id".into();
+    let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+    h.tools.paste(&mut ctx, &json.to_string());
+    let copy = h.store.doc.get(h.tools.selection[0]).unwrap();
+    assert_ne!(copy.id, a);
+    assert!(copy.anchors.start.is_none() && copy.shape.is_empty());
+    assert!(h.tools.take_ops().iter().all(|op| op.validate().is_ok()));
+}
+
+mod avoid;
+mod carry;
+mod dots;
+mod drop;
+mod ends;
+mod pins;
+mod follow;
+mod segment_drag;
+mod segments;
+mod shift;
+mod budget;
+mod reset;
+mod keys;
+mod keep;
+mod key_ends;

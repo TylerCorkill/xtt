@@ -37,6 +37,17 @@ use xtt_protocol::Rect;
 pub struct Overlay {
     /// Local selection: bounding boxes with handles.
     pub selection: Vec<SelectionBox>,
+    /// The horizontal and vertical segments of the selected elbow arrow (world space). Those
+    /// long enough on screen get a handle in the middle.
+    pub segments: Vec<[Point; 2]>,
+    /// The segment chosen with Tab: its handle is always drawn, filled with the accent.
+    pub chosen_segment: Option<[Point; 2]>,
+    /// The first and last point of the selected arrow (world space): each gets a handle.
+    pub ends: Option<[Point; 2]>,
+    /// Which of `ends` the keyboard is on: filled, with an outer ring.
+    pub focused_end: Option<usize>,
+    /// The shape an arrow end would attach to: outlined, with its attachment points.
+    pub attach: Option<AttachHint>,
     /// Marquee drag rectangle (world space).
     pub marquee: Option<Rect>,
     /// Element being drawn right now (not yet committed), rendered like a normal element.
@@ -54,6 +65,15 @@ pub struct Overlay {
     /// (additive) Canvas theme: accent, grid dots, default-ink remap. Scene.background is
     /// still passed by the app — use `Theme::background()` for the spec colors.
     pub theme: Theme,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachHint {
+    pub id: ElementId,
+    /// Show the attachment points (not only the outline).
+    pub dots: bool,
+    /// The one the end would snap to, in [`crate::tools::pins::DOT_ANCHORS`] order.
+    pub snap: Option<usize>,
 }
 
 #[derive(Clone, Debug)]

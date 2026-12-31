@@ -144,6 +144,50 @@ registration, production checklist) is `docs/AUTH.md`.
   `update_bound_arrows`, when an attached shape changes; only the client making the change
   routes, and the finished points are what gets stored and sent. The style panel's Arrow type
   switches existing arrows (`arrows::set_routing`).
+* Elbow arrows go around shapes and sticky notes (`arrows::clear_route`), found in rounds: start
+  with the obstacles within 32 units of the two end shapes, route, ask the store what the path
+  comes within 16 units of, add that and route again until nothing is new. The limit is 64
+  obstacles while a gesture is in progress (`DRAG_OBSTACLE_LIMIT`) and 256 when the change is
+  final (`RELEASE_OBSTACLE_LIMIT`: release, nudge, paste…), end shapes not counted. Past the
+  limit, or with no way through, the arrow is the plain elbow, which may cross shapes. Straight
+  arrows, arrows with waypoints and self-loops are never routed around anything. Undo, redo and
+  Escape put saved paths back without routing, unless someone else has since moved an attached
+  shape.
+* Dragging a segment saves the path's corners in `Waypoints` (board positions, start to end; empty
+  means automatic). Such a hand-placed arrow is never routed again: `tools/bends.rs` moves only the
+  end whose shape changed and slides the bend next to it, working from the path and shapes as the
+  gesture began, and adds in `Points` whatever corners it takes to leave the shape at a right angle.
+  Remote changes never trigger a write.
+* A path is written with one function (`arrows::write_path`): `Transform`, `Points` and `Waypoints`,
+  all three, in that order, with consecutive stamps, whenever any of them changes. Undo and redo
+  write them back in the same order, and all three or none (`edit.rs`, `write_groups`). The LWW
+  comparison then picks the same writer for each field, so two people's paths never mix: the later
+  write wins whole. If someone else writes a hand-placed path during your shape drag, their path is
+  the new start and that arrow leaves your undo step and your Escape restore.
+* A path is automatic again when its bends are cleared: by Reset path (`tools/arrows.rs`, routed
+  within the frame budget), or when a segment drag or keyboard move ends back on the automatic
+  route.
+* A pin (`Anchors`, fractions across the shape's unrotated box; `tools/pins.rs`) keeps its value
+  through resizes and rotations, so it keeps its proportion and turns with its shape. A group
+  resize or rotate, copy, paste and duplicate keep an attachment and its pin only along with the
+  shape. The outline and attachment points an arrow tool shows (`Tools::refresh_hint`) are overlay
+  state, redone each frame since a peer can move a shape under a still pointer.
+* The keyboard shapes a path too (`tools/keys.rs`): Tab chooses an end or a segment, which is view
+  state and never synced; each arrow key or Backspace is one `write_path` and one undo step (an
+  end's change shares `tools/ends.rs` with the drag). Enter on an end picks a shape, previewed
+  locally until Enter again. Tab on the focused
+  canvas is the one input a DOM listener hands to the tools at once instead of queuing it, because
+  `preventDefault` depends on the answer.
+* When both of an arrow's shapes move by the same amount (or the one it is attached to, if the
+  arrow is moving with it), the arrow is shifted whole instead: only its position changes, and on
+  release a shifted elbow arrow is routed again only if it came to rest across something.
+* Routing has a budget per frame (`tools/budget.rs`), counted in router search steps so that the
+  result doesn't depend on the computer. While shapes are moved, resized or rotated, at least one
+  arrow gets a full route each frame; one that doesn't fit the budget takes the plain elbow until
+  the gesture ends. On release, and on a nudge, the arrows attached to, crossed by or shifted
+  onto shapes are routed a frame's budget at a time inside the still-open undo step. Editing the
+  board, undo, redo and losing window focus finish them first; pan, zoom and peers' edits don't.
+  Closing the tab leaves the unfinished ones as plain elbows.
 * `camera.rs` is the shared world↔screen contract (CSS px; renderer applies DPR).
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,

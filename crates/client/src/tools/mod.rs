@@ -11,18 +11,24 @@
 //!   * `take_requests()` → one-shot UI requests (open text editor, clipboard, export, toast)
 
 pub mod arrows;
+mod bends;
+pub mod budget;
+pub mod keys;
 pub mod clipboard;
 pub mod commands;
 pub mod draw;
 pub mod edit;
+pub mod ends;
 pub mod geom;
+pub mod pins;
 pub mod router;
+pub mod segments;
 pub mod select;
 #[cfg(test)]
 mod tests;
 
 use crate::camera::Camera;
-use crate::render::{Overlay, SelectionBox};
+use crate::render::{AttachHint, Overlay, SelectionBox};
 use crate::store::Store;
 use edit::Editor;
 use geom::*;
@@ -297,6 +303,8 @@ pub enum UiRequest {
     ReadClipboard,
     ExportPng,
     Toast(String),
+    /// Say this to screen readers (`#sr-status`).
+    Announce(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -381,6 +389,8 @@ pub const DEFAULT_SHAPE_SIZE: f32 = 100.0;
 /// Screen-px constants shared with the renderer's overlay pass (see eng4 notes).
 pub const HANDLE_SIZE_PX: f32 = crate::render::style::HANDLE_PX;
 pub const HANDLE_HIT_PX: f32 = 7.0;
+/// Segments shorter than this on screen get no handle.
+pub const SEGMENT_HANDLE_MIN_PX: f32 = crate::render::style::SEGMENT_HANDLE_MIN_PX;
 pub const ROTATE_HANDLE_OFFSET_PX: f32 = crate::render::style::ROTATE_HANDLE_OFFSET_PX;
 /// Arrow endpoints within this many screen px of a shape bind to it.
 pub const BIND_DISTANCE_PX: f32 = 8.0;
@@ -401,6 +411,9 @@ pub enum Handle {
     SE,
     SW,
     Rotate,
+    /// An arrow's first and last point.
+    Start,
+    End,
 }
 
 impl Handle {
@@ -417,15 +430,17 @@ impl Handle {
             Handle::NW => (-1.0, -1.0),
             Handle::SE => (1.0, 1.0),
             Handle::SW => (-1.0, 1.0),
-            Handle::Rotate => (0.0, 0.0),
+            Handle::Rotate | Handle::Start | Handle::End => (0.0, 0.0),
         }
     }
     pub fn is_corner(self) -> bool {
         matches!(self, Handle::NE | Handle::NW | Handle::SE | Handle::SW)
     }
     fn cursor(self, rotation: f32) -> &'static str {
-        if self == Handle::Rotate {
-            return "grab";
+        match self {
+            Handle::Rotate => return "grab",
+            Handle::Start | Handle::End => return "move",
+            _ => {}
         }
         let (dx, dy) = self.dir();
         let a = dy.atan2(dx) + rotation;
@@ -450,6 +465,7 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Where a box handle is. An arrow's ends aren't on the frame.
     pub fn handle_pos(&self, h: Handle, zoom: f32) -> Point {
         let local = if h == Handle::Rotate {
             pt(0.0, -self.h / 2.0 - ROTATE_HANDLE_OFFSET_PX / zoom)
@@ -486,8 +502,21 @@ pub(crate) enum State {
     /// simplified copy for peers (`live`) and the final points on pointer-up. For arrows,
     /// `from` is the shapes under the drag's start, topmost first, each with whether the
     /// pointer has since left it: a shape never left takes neither end.
-    DrawPath { kind: ElementKind, id: ElementId, abs: Vec<Point>, from: Vec<(ElementId, bool)>, live: draw::LiveSync },
+    DrawPath {
+        kind: ElementKind,
+        id: ElementId,
+        abs: Vec<Point>,
+        from: Vec<(ElementId, bool)>,
+        live: draw::LiveSync,
+        /// Where the pointer went down, and the attachment point the start snapped to there.
+        press: Point,
+        pin: Option<Point>,
+    },
     Erasing { last: Point, hits: Vec<ElementId> },
+    /// Down on a segment of the selected arrow: a click, or a drag of that segment.
+    Segment(Box<segments::SegmentDrag>),
+    /// Down on an end of the selected arrow: a click, or a drag of that end.
+    DragEnd(Box<ends::EndDrag>),
     Pinch,
 }
 
@@ -513,12 +542,20 @@ pub struct Tools {
     pub style: Style,
     pub selection: Vec<ElementId>,
     pub editor: Editor,
+    /// Routing budget per frame, and the routes a release has yet to do.
+    pub routes: budget::Routes,
     pub editing: Option<TextEdit>,
+    /// The arrow segment or end chosen with Tab.
+    chosen: Option<keys::Chosen>,
+    /// The shapes on offer to the chosen end, after Enter.
+    pick: Option<keys::Pick>,
     pub show_grid: bool,
     pub(crate) state: State,
     pan: Option<Pan>,
     space_held: bool,
     hover: Option<ElementId>,
+    /// The shape an arrow end would attach to just now.
+    hint: Option<AttachHint>,
     last_click: Option<(f64, Point)>,
     pub(crate) last_pointer: Option<PointerInfo>,
     touches: Vec<(i32, Point)>,
@@ -542,12 +579,16 @@ impl Tools {
             style: Style::default(),
             selection: Vec::new(),
             editor: Editor::new(client),
+            routes: budget::Routes::default(),
             editing: None,
+            chosen: None,
+            pick: None,
             show_grid: false,
             state: State::Idle,
             pan: None,
             space_held: false,
             hover: None,
+            hint: None,
             last_click: None,
             last_pointer: None,
             touches: Vec::new(),
@@ -566,6 +607,19 @@ impl Tools {
 
     pub fn touch(&mut self) {
         self.version += 1;
+    }
+
+    pub(crate) fn announce(&mut self, msg: impl Into<String>) {
+        self.request(UiRequest::Announce(msg.into()));
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        matches!(self.state, State::Idle)
+    }
+
+    /// Whether Reset path applies to the selection.
+    pub fn can_reset_path(&self, store: &Store) -> bool {
+        arrows::resettable(self, store).next().is_some()
     }
 
     pub fn take_ops(&mut self) -> Vec<xtt_doc::Op> {
@@ -588,7 +642,7 @@ impl Tools {
     }
 
     pub fn is_dragging(&self) -> bool {
-        !matches!(self.state, State::Idle) || self.pan.is_some()
+        !matches!(self.state, State::Idle) || self.pan.is_some() || self.routes.pending()
     }
 
     pub fn cursor_world(&self) -> Option<Point> {
@@ -602,6 +656,7 @@ impl Tools {
         }
         self.cancel(ctx);
         self.tool = tool;
+        self.drop_chosen();
         match tool.group() {
             Some(ToolGroup::Rect) => self.rect_variant = tool,
             Some(ToolGroup::Arrow) => self.arrow_variant = tool,
@@ -611,18 +666,21 @@ impl Tools {
             self.selection.clear();
         }
         self.hover = None;
+        self.hint = None;
         self.touch();
     }
 
     pub fn select(&mut self, ids: Vec<ElementId>) {
         if ids != self.selection {
             self.selection = ids;
+            self.drop_chosen();
             self.touch();
         }
     }
 
     /// Drop selected ids that no longer exist (remote deletes). Call when store.version changes.
     pub fn prune(&mut self, store: &Store) {
+        self.sync_chosen(store);
         let before = self.selection.len();
         self.selection.retain(|id| store.doc.get_live(*id).is_some());
         if self.selection.len() != before {
@@ -647,9 +705,11 @@ impl Tools {
 
     /// Change a style field: updates the current style and the selection (one undo step).
     pub fn set_style(&mut self, ctx: &mut Ctx, field: Field) {
+        self.flush_routes(ctx);
         // Changes paths, and isn't remembered for new arrows (they are always elbow).
         if let Field::Routing(r) = field {
             arrows::set_routing(self, ctx, r);
+            self.sync_chosen(ctx.store);
             self.touch();
             return;
         }
@@ -679,6 +739,7 @@ impl Tools {
             self.reroute_moved(ctx);
             self.editor.commit();
         }
+        self.sync_chosen(ctx.store);
         self.touch();
     }
 
@@ -694,6 +755,8 @@ impl Tools {
         match &self.state {
             State::Moving { .. } => return Some("move"),
             State::Resizing { handle, frame, .. } => return Some(handle.cursor(frame.rot)),
+            State::Segment(d) => return Some(d.cursor()),
+            State::DragEnd(_) => return Some("move"),
             State::Rotating { .. } => return Some("grabbing"),
             State::Idle => {}
             _ => return None,
@@ -701,8 +764,18 @@ impl Tools {
         if self.tool == Tool::Select
             && let Some(p) = self.last_pointer
         {
-            if let Some((h, f)) = self.handle_at(store, camera, p.world) {
+            let segment = self.segment_at(store, camera, p.world, p.is_touch);
+            let handle = self.handle_at(store, camera, p.world, p.is_touch);
+            // An end wins over a segment handle in the same place.
+            let end = handle.is_some_and(|(h, _)| matches!(h, Handle::Start | Handle::End));
+            if let Some(s) = segment.filter(|s| s.dot && !end) {
+                return Some(s.cursor());
+            }
+            if let Some((h, f)) = handle {
                 return Some(h.cursor(f.rot));
+            }
+            if let Some(s) = segment {
+                return Some(s.cursor());
             }
             if self.hover.is_some() {
                 return Some("move");
@@ -728,7 +801,7 @@ impl Tools {
             state: std::mem::discriminant(&self.state),
             pointer: self.last_pointer.map(|p| p.world),
             selection: self.selection.len(),
-            can_undo: self.editor.can_undo(),
+            can_undo: self.can_undo(),
             can_redo: self.editor.can_redo(),
         }
     }
@@ -786,6 +859,7 @@ impl Tools {
                 self.pan = None;
                 self.touches.clear();
                 self.finish(ctx);
+                self.flush_routes(ctx);
                 self.touch();
                 false
             }
@@ -798,15 +872,85 @@ impl Tools {
     /// its undo step. For writes followed by `commit`, which `after_event` would miss.
     pub(crate) fn reroute_moved(&mut self, ctx: &mut Ctx) {
         let moved = self.editor.take_moved();
-        arrows::update_bound_arrows(self, ctx, &moved);
+        arrows::update_bound_arrows(self, ctx, &moved, &[]);
+    }
+
+    /// Finish a change that placed or reshaped `changed`, inside its undo step: route the
+    /// arrows attached to them with the release limit, and those they now cross around them.
+    /// Call with the gesture over and the selection set, before `commit`.
+    pub(crate) fn release(&mut self, ctx: &mut Ctx, changed: &[ElementId]) {
+        if !self.editor.tx_changed() {
+            return;
+        }
+        let mut moved = self.editor.take_moved();
+        moved.extend_from_slice(changed);
+        arrows::update_bound_arrows(self, ctx, &moved, &[]);
+        arrows::route_around_dropped(self, ctx, changed);
+    }
+
+    /// How many obstacles a route may go around just now.
+    pub(crate) fn obstacle_limit(&self) -> usize {
+        match self.state {
+            State::Moving { .. }
+            | State::Resizing { .. }
+            | State::Rotating { .. }
+            | State::DrawShape { .. }
+            | State::DrawPath { .. }
+            | State::DragEnd(_) => arrows::DRAG_OBSTACLE_LIMIT,
+            _ => arrows::RELEASE_OBSTACLE_LIMIT,
+        }
     }
 
     fn after_event(&mut self, ctx: &mut Ctx) {
+        if !self.in_reshaping_gesture() {
+            self.routes.end_gesture();
+        }
         let moved = self.editor.take_moved();
+        let restored = self.editor.take_restored();
         if !moved.is_empty() {
-            arrows::update_bound_arrows(self, ctx, &moved);
+            arrows::update_bound_arrows(self, ctx, &moved, &restored);
             self.editor.take_moved();
         }
+        self.sync_chosen(ctx.store);
+        self.refresh_hint(ctx.store, ctx.camera);
+    }
+
+    /// The shape an arrow end at `p` would attach to, if `allow` lets it, and the attachment
+    /// point it would snap to.
+    pub(crate) fn attach_at(
+        &self,
+        store: &Store,
+        p: Point,
+        zoom: f32,
+        touch: bool,
+        allow: impl Fn(ElementId) -> bool,
+    ) -> Option<AttachHint> {
+        let id = arrows::bind_target(store, p, BIND_DISTANCE_PX / zoom, None).filter(|id| allow(*id))?;
+        let snap = store.doc.get_live(id).and_then(|s| pins::dot_near(s.kind, &s.transform, p, zoom, touch));
+        Some(AttachHint { id, dots: true, snap })
+    }
+
+    pub(crate) fn set_hint(&mut self, hint: Option<AttachHint>) {
+        if self.hint != hint {
+            self.hint = hint;
+            self.touch();
+        }
+    }
+
+    /// Work out again what the pointer hovers over with an arrow tool: after an event, and
+    /// after the board has changed under a still pointer. A drag that draws or moves an end
+    /// sets its own.
+    pub fn refresh_hint(&mut self, store: &Store, camera: &Camera) {
+        let hint = match self.state {
+            State::DrawPath { kind: ElementKind::Arrow, .. } | State::DragEnd(_) => return,
+            State::Idle if self.tool.is_arrow() && self.pan.is_none() && !self.space_held && self.editing.is_none() => {
+                self.last_pointer.filter(|p| !p.is_touch).and_then(|p| {
+                    self.attach_at(store, camera.screen_to_world(p.screen), camera.zoom, false, |_| true)
+                })
+            }
+            _ => None,
+        };
+        self.set_hint(hint);
     }
 
     pub fn exec(&mut self, cmd: Command, ctx: &mut Ctx) {
@@ -831,6 +975,8 @@ impl Tools {
             // Clicking the canvas while editing: the textarea blur commits first.
             return;
         }
+        // Only Tab chooses: a press lets go.
+        self.drop_chosen();
         let pan_gesture = p.button == 1 || (p.button == 0 && (self.space_held || self.tool == Tool::Hand));
         if pan_gesture {
             self.pan = Some(Pan { last: p.screen });
@@ -840,6 +986,8 @@ impl Tools {
         if p.button != 0 || !matches!(self.state, State::Idle) {
             return;
         }
+        // Whatever starts now may edit the board (the hand tool has panned, above).
+        self.flush_routes(ctx);
         match self.tool {
             Tool::Select => self.select_down(p, ctx),
             Tool::Hand => {}
@@ -891,7 +1039,7 @@ impl Tools {
                     self.touch();
                 }
             }
-            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } => {
+            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } | State::Segment(_) | State::DragEnd(_) => {
                 self.select_drag(p, ctx)
             }
             State::DrawShape { .. } | State::DrawPath { .. } => self.draw_drag(p, ctx),
@@ -920,7 +1068,7 @@ impl Tools {
             return;
         }
         match self.state {
-            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } => {
+            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } | State::Segment(_) | State::DragEnd(_) => {
                 self.select_up(p, ctx)
             }
             State::DrawShape { .. } | State::DrawPath { .. } => self.draw_up(p, ctx),
@@ -968,9 +1116,15 @@ impl Tools {
             }
             return true;
         }
+        if self.pick_key(key, mods, repeat, ctx) {
+            return true;
+        }
         if key == "Escape" {
             if !matches!(self.state, State::Idle) {
                 self.cancel(ctx);
+            } else if self.chosen.is_some() {
+                self.drop_chosen();
+                self.announce("Arrow selected");
             } else if !self.selection.is_empty() {
                 self.select(Vec::new());
             } else if self.tool != Tool::Select {
@@ -984,6 +1138,12 @@ impl Tools {
         }
         if !matches!(self.state, State::Idle) {
             return false;
+        }
+        if key == "Tab" {
+            return !mods.cmd() && !mods.alt && self.tab(mods.shift, ctx);
+        }
+        if self.path_key(key, mods, repeat, ctx) {
+            return true;
         }
         if let Some(cmd) = command_for_key(key, code, mods) {
             if repeat && !cmd.repeatable() {
@@ -1022,22 +1182,18 @@ impl Tools {
     pub fn cancel(&mut self, ctx: &mut Ctx) {
         let state = std::mem::replace(&mut self.state, State::Idle);
         match state {
-            State::Moving { origins, .. } => {
-                for (id, t) in origins {
-                    self.editor.set(ctx.store, id, Field::Transform(t));
-                }
-                self.editor.discard();
+            State::Moving { .. } | State::Resizing { .. } | State::Rotating { .. } => {
+                self.editor.rollback(ctx.store);
+                // Here, not left to the next event: `set_tool` cancels without one.
+                self.after_event(ctx);
             }
-            State::Resizing { origins, .. } | State::Rotating { origins, .. } => {
-                for e in origins {
-                    self.editor.set(ctx.store, e.id, Field::Transform(e.transform));
-                    if is_path_kind(e.kind) {
-                        self.editor.set(ctx.store, e.id, Field::Points(e.points.clone()));
-                        self.editor.set(ctx.store, e.id, Field::Bindings(e.bindings));
-                    }
-                    self.editor.set(ctx.store, e.id, Field::FontSize(e.font_size));
-                }
-                self.editor.discard();
+            State::Segment(d) if d.dragging() => {
+                self.editor.rollback(ctx.store);
+                self.after_event(ctx);
+            }
+            State::DragEnd(d) if d.dragging() => {
+                self.editor.rollback(ctx.store);
+                self.after_event(ctx);
             }
             State::DrawShape { id: Some(id), .. } | State::DrawPath { id, .. } => {
                 self.editor.set(ctx.store, id, Field::Deleted(true));
@@ -1046,6 +1202,8 @@ impl Tools {
             State::Marquee { base, .. } => {
                 self.selection = base;
             }
+            // A release still routing owns the open transaction.
+            _ if self.routes.pending() => {}
             _ => self.editor.discard(),
         }
         self.touch();
@@ -1062,7 +1220,9 @@ impl Tools {
                     self.pointer_up(p, ctx);
                 }
                 self.state = State::Idle;
-                self.editor.commit();
+                if !self.routes.pending() {
+                    self.editor.commit();
+                }
             }
         }
     }
@@ -1108,17 +1268,21 @@ impl Tools {
         !els.is_empty() && els.iter().all(|e| !e.locked)
     }
 
-    /// Handle under the world point `p`, if any.
-    pub fn handle_at(&self, store: &Store, camera: &Camera, p: Point) -> Option<(Handle, Frame)> {
+    /// Handle under the world point `p`, if any. A single arrow has its two ends and no
+    /// others.
+    pub fn handle_at(&self, store: &Store, camera: &Camera, p: Point, touch: bool) -> Option<(Handle, Frame)> {
         if !self.handles_enabled(store) {
             return None;
         }
         let f = self.selection_frame(store)?;
+        if self.end_arrow(store).is_some() {
+            return self.end_at(store, camera, p, touch).map(|h| (h, f));
+        }
         let tol = HANDLE_HIT_PX / camera.zoom;
         let small = f.w.max(f.h) * camera.zoom < 4.0 * HANDLE_SIZE_PX;
         let single_line = {
             let els = self.selected_elements(store);
-            els.len() == 1 && matches!(els[0].kind, ElementKind::Line | ElementKind::Arrow)
+            els.len() == 1 && els[0].kind == ElementKind::Line
         };
         let mut handles: Vec<Handle> = Vec::new();
         handles.extend(Handle::RESIZE.iter().copied().filter(|h| h.is_corner()));
@@ -1157,13 +1321,19 @@ impl Tools {
             overlay.preview = Some(pv);
         }
         overlay.hover = None;
+        overlay.attach = self.hint;
+        overlay.segments.clear();
+        overlay.chosen_segment = None;
         overlay.show_grid = self.show_grid;
         overlay.editing_text = self.editing.as_ref().filter(|e| !e.is_new).map(|e| e.id);
         overlay.erasing.clear();
         overlay.erasing.extend_from_slice(self.erase_preview());
         let els = self.selected_elements(store);
         let handles = self.handles_enabled(store) && !matches!(self.state, State::Moving { .. });
-        if els.len() == 1 {
+        // One unlocked arrow has handles on its ends and no box.
+        let end_arrow = self.end_arrow(store);
+        overlay.ends = end_arrow.filter(|_| handles).and_then(arrows::path_ends);
+        if els.len() == 1 && end_arrow.is_none() {
             let t = &els[0].transform;
             overlay.selection.push(SelectionBox {
                 id: Some(els[0].id),
@@ -1185,6 +1355,20 @@ impl Tools {
                 overlay.selection.push(SelectionBox { id: None, rect: f.rect(), rotation: 0.0, show_handles: handles });
             }
         }
+        overlay.focused_end = match self.chosen() {
+            Some(keys::PathItem::End(end)) => overlay.ends.map(|_| end),
+            _ => None,
+        };
+        let picked = self.pick_preview(store);
+        if handles && picked.is_none() && let Some(arrow) = self.segment_arrow(store) {
+            let world = |p: &Point| arrow.local_to_world(*p);
+            let square = |w: &[Point]| {
+                let (a, b) = (world(&w[0]), world(&w[1]));
+                segments::orientation(a, b).map(|_| [a, b])
+            };
+            overlay.segments.extend(arrow.points.windows(2).filter_map(square));
+            overlay.chosen_segment = self.chosen_segment(store).map(|s| s.ends);
+        }
         if let (State::Marquee { start, .. }, Some(p)) = (&self.state, self.last_pointer) {
             overlay.marquee = Some(rect_from_points(*start, p.world));
         }
@@ -1193,6 +1377,12 @@ impl Tools {
         }
         if let State::Erasing { .. } = self.state {
             overlay.hover = None;
+        }
+        // Pick mode shows the arrow as it would be, to this user only.
+        if let Some((arrow, shape)) = picked {
+            overlay.attach = Some(AttachHint { id: shape, dots: false, snap: None });
+            overlay.ends = arrows::path_ends(&arrow);
+            overlay.preview = Some(arrow);
         }
     }
 
@@ -1259,6 +1449,7 @@ impl Tools {
     /// Commit the DOM editor's text. `measured` = text box size in *world* units
     /// (textarea scroll size / zoom). Empty text deletes a Text element.
     pub fn commit_text(&mut self, ctx: &mut Ctx, text: &str, measured: Option<Point>) {
+        self.flush_routes(ctx);
         let Some(edit) = self.editing.take() else { return };
         self.request(UiRequest::EndTextEdit);
         let text = text.trim_end_matches('\n');
@@ -1312,7 +1503,7 @@ impl Tools {
                     t.h = height_for_label(e, m.y).copysign(t.h);
                     t.y = cy - t.h / 2.0;
                     self.editor.set(ctx.store, edit.id, Field::Transform(t));
-                    self.reroute_moved(ctx);
+                    self.release(ctx, &[edit.id]);
                 }
                 self.editor.commit();
             }
@@ -1326,8 +1517,8 @@ impl Tools {
                     let mut t = e.transform;
                     t.h = m.y;
                     self.editor.set(ctx.store, edit.id, Field::Transform(t));
+                    self.release(ctx, &[edit.id]);
                 }
-                self.reroute_moved(ctx);
                 self.editor.commit();
             }
         }

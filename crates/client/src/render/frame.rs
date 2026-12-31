@@ -13,6 +13,7 @@
 //! that would otherwise be painted above it. Boards with little overlap render in ~3 draw calls
 //! for all elements + 3 for the overlay, regardless of element count.
 
+use crate::tools::pins;
 use super::paths::{self, Mesh, PathCache};
 use super::style::*;
 use super::text::text_sig;
@@ -558,6 +559,10 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
     if let Some(e) = ov.hover.and_then(|h| src.get(h)) {
         out.shapes.push(element_outline(e, zoom, with_alpha(accent, HOVER_ALPHA), HOVER_STROKE_PX, 1.0));
     }
+    let attach = ov.attach.and_then(|a| src.get(a.id).map(|e| (a, e)));
+    if let Some((_, e)) = attach {
+        out.shapes.push(element_outline(e, zoom, accent, ATTACH_STROKE_PX, 1.0));
+    }
     if let Some(m) = ov.marquee {
         let (x, y, w, h) = (m.x.min(m.x + m.w), m.y.min(m.y + m.h), m.w.abs(), m.h.abs());
         out.shapes.push(ShapeInstance {
@@ -613,6 +618,79 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
                 params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
                 kind: KIND_ELLIPSE,
                 fill: pal.handle_fill.0,
+                stroke: accent.0,
+                _pad: 0,
+            });
+        }
+    }
+
+    for [a, b] in &ov.segments {
+        // The slack is for float error at exactly the minimum length.
+        if (a.x - b.x).hypot(a.y - b.y) * zoom < SEGMENT_HANDLE_MIN_PX - 1e-3 {
+            continue;
+        }
+        let r = SEGMENT_HANDLE_PX * 0.5 / zoom;
+        out.shapes.push(ShapeInstance {
+            center: [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5],
+            half: [r, r],
+            params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
+            kind: KIND_ELLIPSE,
+            fill: pal.handle_fill.0,
+            stroke: accent.0,
+            _pad: 0,
+        });
+    }
+
+    if let Some([a, b]) = ov.chosen_segment {
+        let r = SEGMENT_HANDLE_PX * 0.5 / zoom;
+        out.shapes.push(ShapeInstance {
+            center: [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5],
+            half: [r, r],
+            params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
+            kind: KIND_ELLIPSE,
+            fill: accent.0,
+            stroke: accent.0,
+            _pad: 0,
+        });
+    }
+
+    // The selected arrow's end handles, above the segment handles: an end wins.
+    for (i, p) in ov.ends.iter().flatten().enumerate() {
+        let r = END_HANDLE_PX * 0.5 / zoom;
+        let focused = ov.focused_end == Some(i);
+        if focused {
+            let ring = END_RING_RADIUS_PX / zoom;
+            out.shapes.push(ShapeInstance {
+                center: [p.x, p.y],
+                half: [ring, ring],
+                params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
+                kind: KIND_ELLIPSE,
+                fill: [0; 4],
+                stroke: accent.0,
+                _pad: 0,
+            });
+        }
+        out.shapes.push(ShapeInstance {
+            center: [p.x, p.y],
+            half: [r, r],
+            params: [0.0, SELECTION_STROKE_PX / zoom, 0.0, 1.0],
+            kind: KIND_ELLIPSE,
+            fill: if focused { accent.0 } else { pal.handle_fill.0 },
+            stroke: accent.0,
+            _pad: 0,
+        });
+    }
+
+    // Above the handles: the end being dragged sits on the point it snaps to.
+    if let Some((a, e)) = attach.filter(|a| a.0.dots) {
+        let r = ATTACH_DOT_RADIUS_PX / zoom;
+        for (i, p) in pins::dots(e.kind, &e.transform, zoom).into_iter().flatten().enumerate() {
+            out.shapes.push(ShapeInstance {
+                center: [p.x, p.y],
+                half: [r, r],
+                params: [0.0, ATTACH_STROKE_PX / zoom, 0.0, 1.0],
+                kind: KIND_ELLIPSE,
+                fill: if a.snap == Some(i) { accent.0 } else { ov.theme.background().0 },
                 stroke: accent.0,
                 _pad: 0,
             });
@@ -946,6 +1024,39 @@ mod tests {
     }
 
     #[test]
+    fn segment_handles_are_constant_screen_size_and_skip_short_segments() {
+        let p = |x, y| Point { x, y };
+        let ov = Overlay { segments: vec![[p(0.0, 0.0), p(100.0, 0.0)], [p(100.0, 0.0), p(100.0, 8.0)]], ..Default::default() };
+        for (zoom, dots) in [(1.0, 1), (4.0, 2)] {
+            let cam = Camera { zoom, width: 800.0, height: 600.0, ..Default::default() };
+            let scene = Scene { camera: &cam, source: &SliceSource::new(&[]), overlay: &ov, background: Color([0; 4]) };
+            let mut f = FrameData::default();
+            build_frame(&scene, &mut PathCache::default(), &mut EstimateText, &mut f);
+            assert_eq!(f.overlay.shapes.len(), dots, "{zoom}");
+            let s = &f.overlay.shapes[0];
+            assert_eq!(s.center, [50.0, 0.0]);
+            assert_eq!(s.half, [SEGMENT_HANDLE_PX * 0.5 / zoom; 2]);
+            assert_eq!(s.kind, KIND_ELLIPSE);
+            assert_eq!(s.params[1], SELECTION_STROKE_PX / zoom);
+        }
+    }
+
+    #[test]
+    fn an_arrows_ends_are_two_circles_at_one_screen_size_and_no_box() {
+        let p = |x, y| Point { x, y };
+        let ov = Overlay { ends: Some([p(0.0, 0.0), p(100.0, 40.0)]), ..Default::default() };
+        for zoom in [1.0, 4.0] {
+            let cam = Camera { zoom, width: 800.0, height: 600.0, ..Default::default() };
+            let scene = Scene { camera: &cam, source: &SliceSource::new(&[]), overlay: &ov, background: Color([0; 4]) };
+            let mut f = FrameData::default();
+            build_frame(&scene, &mut PathCache::default(), &mut EstimateText, &mut f);
+            let circles: Vec<_> = f.overlay.shapes.iter().map(|s| (s.kind, s.center, s.half)).collect();
+            let half = [END_HANDLE_PX * 0.5 / zoom; 2];
+            assert_eq!(circles, [(KIND_ELLIPSE, [0.0, 0.0], half), (KIND_ELLIPSE, [100.0, 40.0], half)], "{zoom}");
+        }
+    }
+
+    #[test]
     fn grid_spacing_grows_when_zoomed_out() {
         let g1 = grid_instance(Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, 1.0, Color([0; 4]));
         let g2 = grid_instance(Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, 0.1, Color([0; 4]));
@@ -968,6 +1079,85 @@ mod tests {
         // arrow anchored at the cursor tip; the fill takes the peer color
         assert!(f.overlay.mesh.verts.iter().any(|v| v.color == [200, 0, 0, 255]));
         assert!(f.overlay.mesh.verts.iter().all(|v| v.pos[0] >= 3.0 && v.pos[1] >= 3.0));
+    }
+
+    #[test]
+    fn a_focused_end_is_filled_and_ringed_and_the_other_is_not() {
+        let p = |x, y| Point { x, y };
+        let ov = Overlay { ends: Some([p(0.0, 0.0), p(100.0, 0.0)]), focused_end: Some(1), ..Default::default() };
+        let f = build(&[], &ov);
+        let accent = Theme::Light.palette().accent.0;
+        let at = |x: f32| f.overlay.shapes.iter().filter(move |s| s.center == [x, 0.0]).collect::<Vec<_>>();
+        assert_eq!(at(0.0).len(), 1);
+        assert_ne!(at(0.0)[0].fill, accent);
+        let [ring, end] = at(100.0)[..] else { panic!("a ring and a handle") };
+        assert!(ring.half[0] > end.half[0] && ring.fill == [0; 4] && ring.stroke == accent);
+        assert_eq!(end.fill, accent);
+    }
+
+    fn attach_overlay(e: &Element, snap: Option<usize>, zoom: f32, theme: Theme) -> FrameData {
+        let attach = Some(crate::render::AttachHint { id: e.id, dots: true, snap });
+        let ov = Overlay { attach, theme, ..Default::default() };
+        let cam = Camera { zoom, width: 800.0, height: 600.0, ..Default::default() };
+        let els = [e];
+        let scene = Scene { camera: &cam, source: &SliceSource::new(&els), overlay: &ov, background: Color([0; 4]) };
+        let mut f = FrameData::default();
+        build_frame(&scene, &mut PathCache::default(), &mut EstimateText, &mut f);
+        f
+    }
+
+    fn dots(f: &FrameData) -> Vec<&ShapeInstance> {
+        // The first instance is the outline.
+        f.overlay.shapes.iter().skip(1).collect()
+    }
+
+    #[test]
+    fn four_attachment_points_sit_at_the_middles_of_each_shapes_outline() {
+        use ElementKind::*;
+        for kind in [Rectangle, RoundedRectangle, Ellipse, Diamond, Sticky] {
+            for rotation in [0.0, std::f32::consts::FRAC_PI_6] {
+                let mut e = el(kind, 100.0, 100.0);
+                e.transform = Transform { x: 100.0, y: 100.0, w: 200.0, h: 80.0, rotation };
+                let f = attach_overlay(&e, None, 1.0, Theme::Light);
+                let at: Vec<[f32; 2]> = dots(&f).iter().map(|s| s.center).collect();
+                let want = [[0.0, -40.0], [100.0, 0.0], [0.0, 40.0], [-100.0, 0.0]]
+                    .map(|[x, y]: [f32; 2]| rotate([200.0 + x, 140.0 + y], [200.0, 140.0], rotation));
+                assert_eq!(at.len(), 4, "{kind:?}");
+                for (got, want) in at.iter().zip(want) {
+                    assert!((got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3, "{kind:?} {got:?} {want:?}");
+                }
+                assert_eq!(f.overlay.shapes[0].stroke, Theme::Light.palette().accent.0, "outline");
+            }
+        }
+    }
+
+    #[test]
+    fn text_and_a_small_shape_get_the_outline_only() {
+        let text = el(ElementKind::Text, 0.0, 0.0);
+        assert_eq!(attach_overlay(&text, None, 1.0, Theme::Light).overlay.shapes.len(), 1);
+        let mut small = el(ElementKind::Rectangle, 0.0, 0.0);
+        small.transform = Transform { x: 0.0, y: 0.0, w: 100.0, h: 31.0, rotation: 0.0 };
+        assert_eq!(attach_overlay(&small, None, 1.0, Theme::Light).overlay.shapes.len(), 1);
+        assert_eq!(attach_overlay(&small, None, 2.0, Theme::Light).overlay.shapes.len(), 5);
+        assert!(build(&[small], &Overlay::default()).overlay.shapes.is_empty(), "nothing in range");
+    }
+
+    #[test]
+    fn attachment_points_keep_their_screen_size_and_theme_colors_and_fill_the_snap_target() {
+        let mut e = el(ElementKind::Rectangle, 0.0, 0.0);
+        e.transform = Transform { x: 0.0, y: 0.0, w: 100.0, h: 100.0, rotation: 0.0 };
+        for theme in [Theme::Light, Theme::Dark] {
+            for zoom in [1.0, 4.0] {
+                let f = attach_overlay(&e, Some(2), zoom, theme);
+                let accent = theme.palette().accent.0;
+                for (i, s) in dots(&f).iter().enumerate() {
+                    assert_eq!(s.half, [4.0 / zoom; 2]);
+                    assert_eq!(s.params[1], 1.5 / zoom);
+                    assert_eq!(s.stroke, accent);
+                    assert_eq!(s.fill, if i == 2 { accent } else { theme.background().0 }, "{i}");
+                }
+            }
+        }
     }
 
     #[test]

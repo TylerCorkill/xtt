@@ -659,6 +659,35 @@ async fn yield_now() {
 mod tests {
     use super::*;
 
+    /// Selecting an arrow only adds to the overlay: the content isn't rebuilt.
+    #[test]
+    fn selecting_an_arrow_keeps_the_content_key() {
+        use crate::store::Store;
+        use crate::tools::Tools;
+        use xtt_doc::{Color, ElementKind, Field, Point, Routing};
+
+        let mut store = Store::default();
+        let fields = vec![
+            Field::Points(vec![Point { x: 0.0, y: 0.0 }, Point { x: 100.0, y: 0.0 }]),
+            Field::Routing(Routing::Elbow),
+        ];
+        let op = xtt_doc::ops::create(&mut store.doc, 1, ElementKind::Arrow, fields);
+        store.apply(&op);
+        let mut tools = Tools::new(1);
+        let camera = Camera::default();
+        let mut overlay = Overlay::default();
+        let key = |store: &Store, camera: &Camera, overlay: &Overlay| {
+            content_key(&Scene { camera, source: store, overlay, background: Color([0; 4]) })
+        };
+        tools.fill_overlay(&store, &mut overlay);
+        let before = key(&store, &camera, &overlay);
+        tools.select(vec![op.id()]);
+        tools.fill_overlay(&store, &mut overlay);
+        assert_eq!(overlay.segments.len(), 1);
+        assert!(before.is_some());
+        assert_eq!(key(&store, &camera, &overlay), before);
+    }
+
     #[test]
     fn export_size_fits_limits() {
         let (w, h, s) = export_size(Rect { x: 0.0, y: 0.0, w: 1000.0, h: 500.0 }, 2.0, 8192);

@@ -45,7 +45,7 @@ presentational and may change without notice. **R** = Rust reads, **W** = Rust w
 | selector | dir | meaning |
 |---|---|---|
 | `#style-panel` | **W** `hidden` | Shown when the active tool draws something, or the selection is non-empty. |
-| `#style-panel [data-group="<g>"]` | **W** `hidden` | Groups: `stroke fill width dash routing arrowheads font opacity layers actions`. Hide groups that don't apply (e.g. `font` only for text/sticky, and for selected shapes, where it sizes the label; `fill` not for line/arrow/pen/text; `routing` and `arrowheads` only when the selection has an arrow). |
+| `#style-panel [data-group="<g>"]` | **W** `hidden` | Groups: `stroke fill width dash routing arrowheads path font opacity layers actions`. Hide groups that don't apply (e.g. `font` only for text/sticky, and for selected shapes, where it sizes the label; `fill` not for line/arrow/pen/text; `routing` and `arrowheads` only when the selection has an arrow). |
 | `button[data-style="stroke"][data-value="#rrggbbaa"]` | R click, **W** `aria-pressed` | Stroke color. Value = lowercase 8-digit hex = `Color([r,g,b,a])`. |
 | `button[data-style="fill"][data-value="#rrggbbaa"]` | same | Fill color; `#00000000` = transparent. For sticky selections this group shows sticky colors (see `data-sticky` below). |
 | `button[data-style="fill"][data-sticky]` | **W** `hidden` | Sticky-only fill swatches; Rust shows these (and hides non-sticky fill swatches, `[data-sticky="false"]`) when the tool/selection is sticky. |
@@ -53,6 +53,7 @@ presentational and may change without notice. **R** = Rust reads, **W** = Rust w
 | `button[data-style="dash"][data-value="solid\|dashed\|dotted"]` | same | `StrokeStyle`. |
 | `button[data-style="routing"][data-value="straight\|elbow"]` | R click, **W** `aria-pressed`, `disabled` | Arrow type ("Straight arrow", "Elbow arrow") of the selected arrows. Switching redraws the unlocked ones in one undo step: straight is a direct line between the two ends (4-unit gap at bound ends), elbow is routed. Mixed when the selected arrows differ, locked ones included. `straight` is `disabled` when every selected arrow is a self-loop (an elbow arrow with both ends on one shape), and self-loops stay elbow. Not shown for the arrow tool alone: new arrows are always elbow. |
 | `button[data-style="arrowheads"][data-value="none\|start\|end\|both"]` | same | `Arrowheads` of the selected arrows (other kinds in the selection are left alone). Mixed when the selected arrows differ. Not shown for the arrow tool alone: its variant decides new arrows' heads. |
+| `[data-group="path"] button[data-action="reset-path"]` | R click, **W** `hidden` (the group) | "Reset path", directly under the arrow options. Shown only while an unlocked elbow arrow with saved bends is selected. Clears the bends of every such arrow and routes them again, in one undo step. Focus then goes to the canvas, and `#sr-status` says "Path reset" (or "3 paths reset"). |
 | `button[data-style="font"][data-value="16\|20\|28\|36"]` | same | Font size S/M/L/XL. |
 | `input#style-opacity[data-style="opacity"]` | R `input`, **W** `value` | Range 0–100 (step 10). Rust divides by 100. |
 | (mixed values) | **W** | If the selection has mixed values for a property, set `aria-pressed="false"` on all swatches of that group. |
@@ -101,7 +102,7 @@ Rust doesn't touch these; none carries `data-action`. State comes from `GET /api
 |---|---|---|
 | `textarea#text-editor` | **W** | Hidden by default (`hidden`). Rust sets `hidden=false`, `style.left/top/width/height` (CSS px, top-left of the element on screen), `style.fontSize`, `style.color`, `style.transform` (rotation, `transform-origin` is centre), `style.textAlign`, then `focus()`. Commit on blur / Escape / ctrl+Enter; Enter inserts newline. `data-kind="text\|sticky\|label"`. A shape's label (`label`) is edited upright over the shape's label box: Rust sets `width` to the box width, `text-align: center`, and a `padding-top`, `height` and `transform: translateY(…)` that keep the text centred on the shape as it grows. All lengths are **screen px = world × zoom**: set `style.fontSize = font_size*zoom`, and for sticky `style.padding = 16*zoom` px (CSS default 16 px assumes zoom 1). Line-height is 1.25 to match the renderer. |
 | `#empty-state` | **W** `hidden` | Hint shown while the board has 0 elements. Rust hides it when count > 0. Visible by default. |
-| `#context-menu` | **W** `hidden`, `style.left/top` | `role="menu"`. Rust opens it on `contextmenu` (after hit-testing/selecting). JS closes it on Escape, outside pointerdown, or after any item click. Items: `button[role=menuitem][data-action]`; items with `data-requires="selection"` → Rust sets `disabled` when selection is empty. |
+| `#context-menu` | **W** `hidden`, `style.left/top` | `role="menu"`. Rust opens it on `contextmenu` (after hit-testing/selecting). JS closes it on Escape, outside pointerdown, or after any item click. Items: `button[role=menuitem][data-action]`; items with `data-requires="selection"` → Rust sets `disabled` when selection is empty. "Reset path" (`reset-path`, just above "Lock / unlock", no shortcut) is `hidden`, not disabled, when it can't apply. Arrow keys skip disabled and hidden items. |
 | `#cursor-layer` + `template#tpl-cursor` | **optional W** | DOM fallback for remote cursors if the canvas overlay isn't ready. `style="--peer;--peer-ink;transform:translate(x,y)"`, `.cursor-name` text. Preferred: renderer draws cursors (spec in §Collaboration). |
 
 ### Notices / failures
@@ -191,7 +192,7 @@ Rust may call these via `js_sys::Reflect` — e.g. `xtt.toast("Copied 3 elements
 ### Actions
 **Rust-owned** `data-action` values:
 `undo redo zoom-in zoom-out zoom-reset zoom-fit zoom-selection toggle-grid toggle-tool-lock delete duplicate
-copy cut paste select-all bring-forward send-backward bring-to-front send-to-back toggle-lock export-png`
+copy cut paste select-all bring-forward send-backward bring-to-front send-to-back toggle-lock export-png reset-path`
 (+ `data-tool`, `data-style`, `[data-client-id]` clicks).
 
 **JS-owned** (Rust ignores): `help share copy-link close-dialog edit-name random-name toggle-theme
@@ -245,14 +246,14 @@ mouse, keyboard and touch; collaboration is ambient (never modal); nothing block
 
 | Tool | Key | Alt | Behaviour |
 |---|---|---|---|
-| Select | V | 1 | Click selects, shift-click toggles, drag on empty canvas = marquee (touching items, like Excalidraw: fully-contained only; alt = touching). Drag selected = move; 8 handles resize (shift = keep aspect, alt = from centre); rotate handle above top edge (shift = 15° snaps). Double-click text/sticky → edit text; double-click a rectangle, rounded rectangle, ellipse or diamond (anywhere inside, filled or not) → edit its label; double-click empty → new text. Enter on a single selected element does the same. |
+| Select | V | 1 | Click selects, shift-click toggles, drag on empty canvas = marquee (touching items, like Excalidraw: fully-contained only; alt = touching). Drag selected = move; 8 handles resize (shift = keep aspect, alt = from centre); rotate handle above top edge (shift = 15° snaps). A single selected, unlocked arrow has a handle at each end instead (move cursor), so it can't be resized or rotated by a handle. Dragging an end moves that end with the pointer: onto anything an arrow binds to (within 8 screen px, text, locked elements and the inside of unfilled shapes included) it attaches there, over empty board it is left free and that side unbound. The other end stays attached, its tip perhaps turning to face the new position. An elbow arrow can have both ends on one shape (a self-loop); a straight arrow's dragged end is left free there. Saved bends are always kept, the one nearest the moved end sliding so its segment stays horizontal or vertical. Shift snaps a straight arrow to 15° steps about its other end. The drag is one undo step (losing focus keeps it); Escape or a second finger puts the arrow back; a click on a handle, or a drop leaving the arrow under 2 px long, changes nothing. Only its line and ends are the arrow: empty space inside its bounds acts as empty board (press, drag and right-click). A selected elbow arrow also has a handle on each segment, and the pointer over a segment shows the matching resize cursor. Dragging a segment moves it sideways (the pieces either side stretch; an end segment first gets a short piece so its end stays put) and saves the path's corners, so xtt no longer chooses the route. It stops 16 units from an attached shape, snaps to a parallel segment within 6 px and merges with it, and is one undo step; Escape or a second finger puts the path back. A drag released with the path back on the automatic route (the same segments, each within 6 px) clears the saved corners, so xtt chooses the route again ("Path is automatic again"). Reset path, and switching the arrow type, clear them too. To move a selected arrow by dragging, deselect it first, or use the arrow keys. Double-click text/sticky → edit text; double-click a rectangle, rounded rectangle, ellipse or diamond (anywhere inside, filled or not) → edit its label; double-click empty → new text. Enter on a single selected element does the same. |
 | Hand | H | — | Drag pans. Space (hold) temporarily = hand from any tool. Middle-mouse drag & wheel/trackpad pan always work; ctrl/⌘+wheel or pinch zooms around pointer. |
 | Rectangle | R | 2 | Shares a toolbar button with Rounded rectangle; hovering the button opens a menu of both. R / 2 picks the last variant used, and pressing it again while a variant is active switches to the next. Drag from corner; shift = square; alt = from centre. Click without drag → 100×100 default centred on click. |
 | Rounded rectangle | R R | 2 2 | as rectangle. Corner radius is a quarter of the short side, capped at 32 world units, so it scales with the shape. |
 | Ellipse | O | 3 | as rectangle (shift = circle). |
 | Diamond | D | 4 | as rectangle. |
 | Line | L | 5 | Drag start→end; shift snaps to 15°. Always straight, and attaches to nothing. |
-| Arrow | A | 6 | Drag start→end, end arrowhead. New arrows are elbow arrows: horizontal and vertical segments, updated while you drag, so shift does nothing. An end within 8 screen px of a shape binds to it (shape outline highlights in `--accent`) and the tip touches the outline. A shape the drag starts in takes neither end until the pointer has gone more than 8 screen px outside it, so dragging within a shape or container attaches nothing to it. Leaving a shape and releasing on it draws a self-loop from its top to its right side. Elbow arrows are routed again when an attached shape moves, resizes, rotates, grows or is deleted (that end then stays put). Dragging an arrow by itself detaches it and keeps its path; resizing or rotating it routes it again, upright, detaching each end whose shape isn't selected too. Arrows drawn before elbow routing stay straight and keep a 4-unit gap. Shares a toolbar button with Double arrow, like the rectangle variants: hovering opens a menu of both; A / 6 picks the last variant used, and again switches to the next. A selected arrow's heads (none, start, end or both) are set in the style panel's Arrowheads group. Its Arrow type group switches it between straight and elbow. |
+| Arrow | A | 6 | Drag start→end, end arrowhead. New arrows are elbow arrows: horizontal and vertical segments, updated while you drag, so shift does nothing. An end within 8 screen px of a shape binds to it and the tip touches the outline. **Outline and attachment points:** the shape an end would attach to (the topmost, whatever decides the binding) has a solid 1.5 px `--accent` outline, and a rectangle, rounded rectangle, ellipse, diamond or sticky note also shows four points, at the middle of its top, right, bottom and left, turned with it: radius 4 screen px, filled with `--canvas-bg`, 1.5 px `--accent` stroke, the one the end would snap to filled with `--accent`. They show while the Arrow or Double arrow tool hovers (mouse or pen; not while panning), while an arrow is drawn and while an end is dragged, never in ordinary selection, and go on release or Escape once the tool is back to Select. An end within 8 screen px of a point (20 for touch), but never more than a quarter of the shape's shorter side, jumps to it and pins exactly there, the start too, and this wins over Shift's angle. A shape under 32 screen px on its shorter side has the outline but no points. A shape the drag starts in takes neither end until the pointer has gone more than 8 screen px outside it, so dragging within a shape or container attaches nothing to it. Leaving a shape and releasing on it draws a self-loop from its top to its right side. Elbow arrows are routed again when an attached shape moves, resizes, rotates, grows or is deleted (that end then stays put). Dragging an arrow by itself detaches it and keeps its path; resizing or rotating it routes it again, upright, detaching each end whose shape isn't selected too. Elbow arrows go around shapes and sticky notes. Dropping a shape or sticky note on an elbow arrow re-routes it on release (also after a resize, rotate, draw, paste, duplicate, nudge or text growth), in the same undo step; selected and locked arrows, self-loops and arrows with no clear way around keep their path. A hand-placed path (one with saved bends) is never routed: moving, nudging, resizing, duplicating and pasting it carry the bends along, rotating it keeps every segment horizontal or vertical (to the nearest quarter turn), and when an attached shape changes only that end and the bend next to it move. Nudging an arrow without its shapes detaches it. Arrows drawn before elbow routing stay straight and keep a 4-unit gap. Shares a toolbar button with Double arrow, like the rectangle variants: hovering opens a menu of both; A / 6 picks the last variant used, and again switches to the next. Either end of a selected arrow can be dragged to another shape or to empty board (see Select). **Pins:** an end dropped on the outline of a rectangle, rounded rectangle, ellipse, diamond or sticky note is pinned there, both when drawing (the start where the pointer went down, and the end) and when dragging an end. The pin zone is 8 screen px outside the outline and 8 screen px inside it, but never deeper than a quarter of the shape's shorter side; the topmost shape wins. The pin is the nearest point of the outline, and stays at that spot as shapes move. Deeper inside, the end is attached without a pin and picks its side itself; other kinds (text among them) never pin. An elbow arrow leaves a pin horizontally or vertically, whichever is nearest the outline's way out there, rotation counted (a corner takes the average of its edges; a tie goes to the top or bottom), with its tip on the outline; saved bends are kept, gaining a corner if needed to leave that way. A straight arrow's pinned tip stands 4 units straight out from the pin, may cross its own shape, and its other, unpinned end aims at the pin. Dropping deeper inside or on empty board unpins; moving or nudging the arrow without its shapes clears attachment and pin together; deleting a shape leaves both stored. A pin keeps its proportion through a resize (growth from text too; on a rounded rectangle whose corner no longer reaches it, it is routed to where the line from the centre meets the outline) and turns with its shape. A group resize or rotate keeps an end attached and pinned only when its shape is selected too. Copy, paste and duplicate keep a pin only when the shape is copied with the arrow. Deleting a shape moves no end: an elbow arrow is routed again from there, a straight one keeps its points. A selected arrow's heads (none, start, end or both) are set in the style panel's Arrowheads group. Its Arrow type group switches it between straight and elbow. |
 | Double arrow | A A | 6 6 | as arrow, with a head at both ends. |
 | Pen | P | 7 | Freehand; stays active after each stroke. |
 | Text | T | 8 | Click places text editor; type; blur/Escape commits; empty text is discarded. Clicking text, a sticky or a shape edits its text or label instead. |
@@ -268,7 +269,7 @@ circle SVG cursor.
 | State | Visual |
 |---|---|
 | Hover element (select tool) | 1.5 px outline `--accent` at 50 % alpha (renderer). |
-| Selected | 1 px `--accent` box, 8 white square handles 8×8 px with 1 px accent border, round rotate handle 16 px above; multi = one group box (dashed). |
+| Selected | 1 px `--accent` box, 8 white square handles 8×8 px with 1 px accent border, round rotate handle 16 px above; multi = one group box (dashed). A single unlocked arrow has no box or those handles: a round 10 px handle (`handle_fill`, 1 px accent border) sits on its first and last point, at the same screen size at every zoom, hidden while the arrow moves. An end is found within 7 px (20 px for touch), but on a short arrow no further than a third of the space between the ends (never under 7 px); where both reach, the nearer wins, the last point on a tie. A locked arrow keeps the box, without handles. One unlocked, upright elbow arrow also gets a round 10 px handle (`handle_fill`, 1 px accent border) in the middle of each horizontal or vertical segment of 20 px or more. A segment is found anywhere along it, within 7 px (20 px for touch); an end handle wins over a segment's. |
 | Marquee | fill `--accent` 8 % alpha, border 1 px `--accent`. |
 | Remote selection | 2 px outline in peer colour, offset 3 px outside the element box, plus a 10 px name tag pill at top-left (peer colour bg, peer ink text). |
 | Toolbar button | rest: transparent; hover: `--surface-hover`; pressed (`aria-pressed=true`): `--accent-soft` bg + `--accent` icon; focus-visible: 2 px `--focus` ring, 2 px offset; disabled: 40 % opacity, no hover. |
@@ -345,6 +346,17 @@ Mod = ⌘ on macOS, Ctrl elsewhere.
 | Mod+A | Select all | Rust |
 | Escape | Deselect / cancel draw / exit text edit | Rust (JS for dialogs/menus) |
 | Arrow keys / Shift+Arrow | Nudge 1 / 10 px | Rust |
+| Tab / Shift+Tab | Next / previous arrow end or segment | Rust |
+| Arrow keys / Shift+Arrow (segment chosen) | Move segment 1 / 10 board units | Rust |
+| Backspace (segment chosen) | Reset segment | Rust |
+| Escape (segment chosen) | Let go of the segment; again: deselect | Rust |
+| Arrow keys / Shift+Arrow (end chosen) | Move a free end, or slide an attached one along its shape, by 1 / 10 board units | Rust |
+| Backspace (end chosen) | Pinned end: unpin. Attached end: detach. Free end: nothing | Rust |
+| Delete (end or segment chosen) | Delete the arrow | Rust |
+| Enter (end chosen) | Pick a shape to attach the end to | Rust |
+| Tab / Shift+Tab (picking) | Next / previous shape | Rust |
+| Enter (picking) | Attach the end | Rust |
+| Escape (picking) | Stop picking, changing nothing; again: let go of the end; again: deselect | Rust |
 | [ / ] | Send backward / Bring forward | Rust |
 | Mod+[ / Mod+] | Send to back / Bring to front | Rust |
 | Mod+= / Mod+− / Mod+0 | Zoom in / out / reset to 100 % | Rust (preventDefault browser zoom) |
@@ -357,6 +369,34 @@ Mod = ⌘ on macOS, Ctrl elsewhere.
 | ? (Shift+/) | Keyboard help dialog | JS |
 
 Single-letter shortcuts fire only with no modifiers and not while typing.
+
+**Arrow ends and segments.** With one unlocked arrow selected and the canvas focused, Tab
+chooses its start, then each segment in path order (upright elbow arrows only; zero-length pieces
+are skipped), then its end. Tab past the end, or Shift+Tab before the start, lets go and moves
+focus on as usual; with nothing chosen Shift+Tab leaves at once. Only Tab chooses; pressing on the canvas, losing focus, or changing the
+selection or tool lets go. The chosen segment's handle is filled with `--accent`, shown however
+short the segment is, and panned into view (no zoom) when off screen. Arrow keys move it
+sideways by 1 or 10 board units, one undo step per press; keys along it do nothing. Nothing is
+merged, so the same piece stays chosen, and a path moved exactly back onto the automatic route
+hands the arrow back to it. Backspace (the Mac "delete" key) removes the bends at the segment's
+two ends and rejoins the rest; Delete still deletes the arrow. After undo, redo or someone
+else's change, the choice stays only if the segment count and its direction are unchanged.
+`#sr-status` says "Segment 2 of 4, horizontal", "Segment 2 of 4 moved to y 235", "Segment 2
+reset, 3 segments", "Nothing to reset", "Segment can't move further", "Path is automatic again"
+or "Arrow selected".
+
+**A chosen end** is filled with `--accent` and ringed (so it differs by shape, not only colour),
+panned into view when off screen, and shows no attachment points. Arrow keys move a free end by 1
+or 10 board units, never attaching it. An attached end slides along its shape's outline the way
+pressed, pinned from then on; a long step stops at a corner, a key that fits two ways takes the
+closer and then clockwise, and a key that can't move it does nothing. On a shape that takes no pin
+they do nothing. Backspace unpins, then detaches, then does nothing; it never deletes the arrow.
+Enter offers the shapes in view, nearest first, without the one the end is on (and, for a straight
+arrow, the other end's): the shape is outlined, the arrow previewed for this user only, and Enter
+attaches with an automatic side. One undo step per key press; hand-placed bends stay. `#sr-status`
+says "Arrow start, attached to Rectangle" (with the shape's text), "Arrow end, free", "… 2 of 5",
+"End pinned. Right side, 25%", "Right side, 30%", "Moved right 10", "End unpinned", "Detached" or
+"No shapes in view".
 
 ## 8. Design tokens
 Colors are authored in **OKLCH** (issue #40). Nine hue ramps (neutral 262°, accent 284°, blue
