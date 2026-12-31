@@ -142,7 +142,8 @@ opened the restored boards. The `fly` commands have **not** been run.
 # Tracking
 
 xtt.me sends page views and events to Umami at `stats.corkill.io` when the image is built with
-`PUBLIC_UMAMI_WEBSITE_ID`, set in `fly.toml` under `[build.args]`.
+`PUBLIC_UMAMI_WEBSITE_ID`, set in `fly.toml` under `[build.args]`. Without that line the pages
+have no tracker and nothing is sent.
 
 ## Turning it off
 

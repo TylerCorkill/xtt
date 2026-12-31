@@ -105,17 +105,19 @@ async function visit(page: Page, path: string, from: string) {
 }
 
 test('the real tracker sends no board id or invite token', async ({ site: { page, sent } }) => {
+  // The board also sends events of its own (app-ready), whenever it gets there.
+  const named = (name?: string) => sent.filter((m) => m.body.payload.name === name);
   for (const [i, v] of VISITS.entries()) {
     await visit(page, v.path, v.from);
-    await expect.poll(() => sent.length, { message: `no view from ${v.path}` }).toBeGreaterThan(i);
+    await expect.poll(() => named().length, { message: `no view from ${v.path}` }).toBeGreaterThan(i);
   }
   await page.evaluate(() => (window as any).umami.track('live-check'));
-  await expect.poll(() => sent.length, { message: 'the event never arrived' }).toBeGreaterThan(VISITS.length);
+  await expect.poll(() => named('live-check').length, { message: 'the event never arrived' }).toBe(1);
   // Anything late, a second view or a repeat.
   await page.waitForTimeout(1000);
 
   for (const message of sent) expect(message.raw).not.toMatch(PRIVATE);
-  const got = sent.map(({ body: { type, payload } }) => ({
+  const got = [...named(), ...named('live-check')].map(({ body: { type, payload } }) => ({
     type, url: payload.url, referrer: payload.referrer, name: payload.name,
   }));
   const views = VISITS.map((v) => ({ type: 'event', url: v.url, referrer: v.referrer, name: undefined }));
