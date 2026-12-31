@@ -203,7 +203,11 @@ registration, production checklist) is `docs/AUTH.md`.
 * `render/` implements `Renderer` (trait in `render/mod.rs`): instanced SDF quads for
   rect/rounded rect/ellipse/diamond/sticky, `lyon` tessellation for lines/arrows/freehand, `glyphon` text,
   overlay pass for selection/handles/marquee/remote cursors.
-* A `Shape` with an unknown catalogue id (today, every id) draws as a rectangle and keeps its id.
+* A `Shape` with a known catalogue id is drawn from `ShapeDef::geometry` through the path
+  pipeline (`render/paths.rs`): fill the outline, stroke its edges and extra lines, fill details in
+  the stroke colour. Meshes are cached like other paths (the key includes the id), selection is by
+  the same outline (`store/hit.rs`), and labels sit in the entry's label area. An unknown or empty
+  id draws as a rectangle and keeps its id.
 * Text editing uses a positioned DOM `<textarea>` over the canvas (IME + accessibility for free).
 
 ## Build / run

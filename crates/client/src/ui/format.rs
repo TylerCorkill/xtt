@@ -2,7 +2,9 @@
 
 use crate::net::{ConnState, Denied};
 use crate::tools::Tool;
-use xtt_doc::{Arrowheads, Color, ElementKind, Field, Routing, StrokeStyle};
+use std::fmt::Write as _;
+use xtt_doc::shapes::ShapeDef;
+use xtt_doc::{Arrowheads, Color, Element, ElementKind, Field, Routing, StrokeStyle};
 
 /// `#rrggbbaa` / `#rrggbb` → Color.
 pub fn parse_hex_color(s: &str) -> Option<Color> {
@@ -62,6 +64,7 @@ pub fn tool_activity(tool: Option<&str>) -> Option<&'static str> {
         Tool::Text => "writing",
         Tool::Sticky => "adding stickies",
         Tool::Eraser => "erasing",
+        Tool::Shape => "drawing shapes",
     })
 }
 
@@ -216,6 +219,7 @@ pub fn tool_label(t: Tool) -> &'static str {
         Tool::RoundedRectangle => "Rounded rectangle",
         Tool::Arrow => "Arrow",
         Tool::DoubleArrow => "Double arrow",
+        Tool::Shape => "Shapes",
         _ => t.name(),
     }
 }
@@ -232,8 +236,38 @@ pub fn tool_kind(t: Tool) -> Option<ElementKind> {
         Tool::Pen => ElementKind::Freehand,
         Tool::Text => ElementKind::Text,
         Tool::Sticky => ElementKind::Sticky,
+        Tool::Shape => ElementKind::Shape,
         _ => return None,
     })
+}
+
+/// Spoken name of an element: a library shape's catalogue name, else its kind.
+pub fn element_label(e: &Element) -> &'static str {
+    xtt_doc::shapes::of(e).map_or_else(|| kind_label(e.kind), |d| d.name)
+}
+
+/// SVG `viewBox` and path data of a library shape's menu picture, at its catalogue size:
+/// the stroked outline and the extra lines, and (filled) its details.
+pub fn shape_icon(def: &ShapeDef) -> (String, String, String) {
+    let bx = xtt_doc::shapes::Rect { x: 0.0, y: 0.0, w: def.width, h: def.height };
+    let d = |paths: &[xtt_doc::shapes::Path]| {
+        let mut out = String::new();
+        for path in paths {
+            for (i, p) in path.points.iter().enumerate() {
+                let _ = write!(out, "{}{} {}", if i == 0 { 'M' } else { 'L' }, num_value(p.x), num_value(p.y));
+            }
+            if path.closed {
+                out.push('Z');
+            }
+        }
+        out
+    };
+    let pad = 4.0;
+    let view = format!("{} {} {} {}", -pad, -pad, def.width + 2.0 * pad, def.height + 2.0 * pad);
+    match def.geometry(bx, 0.5) {
+        Some(g) => (view, d(g.stroked()) + &d(&g.lines), d(&g.details)),
+        None => (view, String::new(), String::new()),
+    }
 }
 
 pub fn kind_label(k: ElementKind) -> &'static str {

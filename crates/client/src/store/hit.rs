@@ -2,6 +2,7 @@
 
 use xtt_doc::geom::drawn_points;
 use xtt_doc::geom::{arrowhead_pad, dist_to_ellipse, dist_to_polyline, label_box, point_in_polygon, round_rect_radius, sd_round_box};
+use xtt_doc::shapes::{self, Path, Rect, ShapeDef};
 use xtt_doc::{Arrowhead, Element, ElementKind, Point};
 
 fn span(a: f32, len: f32) -> (f32, f32) {
@@ -25,6 +26,8 @@ fn dist_to_box_outline(p: Point, x0: f32, x1: f32, y0: f32, y1: f32) -> f32 {
 /// * Rectangle / RoundedRectangle / Ellipse / Diamond: filled shapes hit anywhere inside; unfilled shapes
 ///   only within `tolerance + stroke_width/2` of the outline.
 /// * Line / Arrow / Freehand: distance to the polyline (arrowheads get a little extra reach).
+/// * Library shapes: filled ones anywhere inside the outline's contours, and everyone within
+///   reach of the outline or the extra lines (see [`hit_shape`]).
 /// * Text / Sticky: anywhere inside the box (expanded by `tolerance`).
 /// * A shape's label: anywhere inside its [`label_box`], even when the shape has no fill.
 pub fn hit_element(e: &Element, p: Point, tolerance: f32) -> bool {
@@ -54,6 +57,9 @@ fn hit_with_fill(e: &Element, p: Point, tolerance: f32, filled: bool) -> bool {
     let (y0, y1) = span(0.0, t.h);
     let reach = tolerance.max(0.0) + e.stroke_width.max(0.0) / 2.0;
     let in_box = |pad: f32| l.x >= x0 - pad && l.x <= x1 + pad && l.y >= y0 - pad && l.y <= y1 + pad;
+    if let Some(def) = shapes::of(e) {
+        return in_box(reach) && hit_shape(def, e, l, tolerance, reach, filled);
+    }
     match e.kind {
         ElementKind::Rectangle | ElementKind::Shape => {
             (filled && in_box(0.0)) || dist_to_box_outline(l, x0, x1, y0, y1) <= reach
@@ -99,6 +105,33 @@ fn hit_with_fill(e: &Element, p: Point, tolerance: f32, filled: bool) -> bool {
         }
         ElementKind::Text | ElementKind::Sticky => in_box(tolerance.max(0.0)),
     }
+}
+
+/// Is `p` within `reach` of one of `paths`?
+fn near(paths: &[Path], p: Point, reach: f32) -> bool {
+    paths.iter().any(|path| {
+        let closing = match (path.closed, path.points.first(), path.points.last()) {
+            (true, Some(&a), Some(&b)) => xtt_doc::geom::dist_to_segment(p, b, a),
+            _ => f32::INFINITY,
+        };
+        dist_to_polyline(p, &path.points).min(closing) <= reach
+    })
+}
+
+/// Is the local point `l` on the library shape `def`? Several contours are hit as their union,
+/// and the edges between them count as outline. Details are filled in the stroke colour, so
+/// they are hit like a filled shape whether or not the shape is filled. Curves are flattened
+/// no coarser than 0.25 world units or a quarter of the tolerance.
+fn hit_shape(def: &ShapeDef, e: &Element, l: Point, tolerance: f32, reach: f32, filled: bool) -> bool {
+    let flat = if tolerance > 0.0 { (tolerance / 4.0).min(0.25) } else { 0.25 };
+    let bx = Rect { x: 0.0, y: 0.0, w: e.transform.w, h: e.transform.h };
+    let Some(g) = def.geometry(bx, flat) else { return false };
+    let inside = |paths: &[Path]| paths.iter().any(|c| point_in_polygon(l, &c.points));
+    (filled && inside(&g.outline))
+        || inside(&g.details)
+        || near(&g.outline, l, reach)
+        || near(&g.lines, l, reach)
+        || near(&g.details, l, reach)
 }
 
 #[cfg(test)]

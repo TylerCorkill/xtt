@@ -13,8 +13,10 @@ use lyon::tessellation::{
     StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use crate::idmap::IdMap;
-use xtt_doc::geom::{corners, drawn_points};
+use xtt_doc::geom::{corners, drawn_points, rotate};
+use xtt_doc::shapes::{self, Geometry, Rect, ShapeDef};
 use xtt_doc::{Arrowhead, Color, Element, ElementId, ElementKind, Point, Routing, StrokeStyle};
 
 #[repr(C)]
@@ -436,9 +438,105 @@ fn cap_arc(c: Point, start: Point, r: f32, segs: usize) -> Vec<Point> {
         .collect()
 }
 
-/// Tessellate a Line / Arrow / Freehand element in world space.
+// ---------------------------------------------------------------------------------------------
+// Library shapes
+// ---------------------------------------------------------------------------------------------
+
+/// The catalogue paths of a library shape, its box grown by `grow` on every side, turned
+/// about the box centre into world space.
+fn world_geometry(def: &ShapeDef, el: &Element, grow: f32, tol: f32) -> Option<Geometry> {
+    let t = &el.transform;
+    let c = el.center();
+    let (w, h) = (t.w.abs() + 2.0 * grow, t.h.abs() + 2.0 * grow);
+    let mut g = def.geometry(Rect { x: c.x - w * 0.5, y: c.y - h * 0.5, w, h }, tol)?;
+    if t.rotation != 0.0 {
+        let paths = g.outline.iter_mut().chain(g.edges.iter_mut().flatten()).chain(&mut g.lines).chain(&mut g.details);
+        for p in paths.flat_map(|path| &mut path.points) {
+            *p = rotate(*p, c, t.rotation);
+        }
+    }
+    Some(g)
+}
+
+/// Fill closed contours that don't overlap, as one path (non-zero).
+fn fill_contours(mesh: &mut Mesh, contours: &[shapes::Path], color: [u8; 4], tol: f32) {
+    if color[3] == 0 || contours.iter().all(|c| c.points.len() < 3) {
+        return;
+    }
+    let mut b = Path::builder();
+    for c in contours.iter().filter(|c| c.points.len() >= 3) {
+        b.begin(point(c.points[0].x, c.points[0].y));
+        for p in &c.points[1..] {
+            b.line_to(point(p.x, p.y));
+        }
+        b.end(true);
+    }
+    let path = b.build();
+    let mut buf = mesh.buffers();
+    FILLER.with_borrow_mut(|t| {
+        let _ = t.tessellate_path(
+            &path,
+            &FillOptions::tolerance(tol).with_fill_rule(FillRule::NonZero),
+            &mut BuffersBuilder::new(&mut buf, |v: FillVertex| PathVertex { pos: v.position().to_array(), color }),
+        );
+    });
+    mesh.restore(buf);
+}
+
+/// Stroke one catalogue path with the element's dash style. Around a closed contour the dashes
+/// or dots are fitted so that a whole number of them goes round.
+fn stroke_contour(mesh: &mut Mesh, path: &shapes::Path, style: StrokeStyle, width: f32, color: [u8; 4], tol: f32) {
+    if !path.closed {
+        styled_stroke(mesh, &path.points, style, width, color, tol);
+        return;
+    }
+    if style == StrokeStyle::Solid {
+        stroke_polyline(mesh, &path.points, true, width, LineCap::Round, color, tol);
+        return;
+    }
+    let mut ring = path.points.clone();
+    ring.extend(path.points.first());
+    let len: f32 = ring.windows(2).map(|w| dist(w[0], w[1])).sum();
+    if len <= 0.0 || !len.is_finite() {
+        return;
+    }
+    if style == StrokeStyle::Dashed {
+        let (d, g) = style::dash_pattern(width);
+        let k = len / ((len / (d + g)).round().max(1.0) * (d + g));
+        for seg in dash_polyline(&ring, d * k, g * k) {
+            stroke_polyline(mesh, &seg, false, width, LineCap::Butt, color, tol);
+        }
+    } else {
+        let n = (len / style::dot_spacing(width)).round().max(1.0);
+        // The last dot would sit on the first.
+        for c in dots_along(&ring, len / n).into_iter().take(n as usize) {
+            stroke_polyline(mesh, &[c], false, width, LineCap::Round, color, tol);
+        }
+    }
+}
+
+/// A library shape: fill the outline, stroke it (or the part the entry strokes), stroke the
+/// extra lines, then fill the details in the stroke colour. A stroke width of 0 strokes nothing.
+fn tessellate_shape(mesh: &mut Mesh, def: &ShapeDef, el: &Element, tol: f32, theme: Theme) {
+    let Some(g) = world_geometry(def, el, 0.0, tol) else { return };
+    let stroke = with_opacity(theme.color(el.stroke_color), el.opacity);
+    fill_contours(mesh, &g.outline, with_opacity(theme.color(el.fill_color), el.opacity), tol);
+    let sw = el.stroke_width;
+    if sw > 0.0 {
+        for path in g.stroked().iter().chain(&g.lines) {
+            stroke_contour(mesh, path, el.stroke_style, sw, stroke, tol);
+        }
+    }
+    fill_contours(mesh, &g.details, stroke, tol);
+}
+
+/// Tessellate a Line / Arrow / Freehand element, or a library shape, in world space.
 pub fn tessellate_element(el: &Element, tol: f32, theme: Theme) -> Mesh {
     let mut mesh = Mesh::default();
+    if let Some(def) = shapes::of(el) {
+        tessellate_shape(&mut mesh, def, el, tol, theme);
+        return mesh;
+    }
     let pts = world_points(el);
     if pts.is_empty() {
         return mesh;
@@ -518,6 +616,10 @@ pub fn geometry_key(el: &Element, theme: Theme) -> u64 {
     h.add(u32::from_le_bytes(el.stroke_color.0) as u64);
     h.add(u32::from_le_bytes(el.fill_color.0) as u64);
     h.add(el.stroke_style as u64);
+    h.add(el.shape.len() as u64);
+    for b in el.shape.bytes() {
+        h.add(b as u64);
+    }
     h.add(el.routing as u64);
     h.add((el.arrowheads.start as u64) << 8 | el.arrowheads.end as u64);
     h.add(theme as u64);
@@ -605,6 +707,15 @@ pub struct PathCache {
     /// Elements drawn this frame with a mesh from another zoom bucket, waiting for the budget.
     pub pending: u32,
     cursor: Option<(Mesh, Mesh)>,
+    /// Hover and selection outlines of library shapes, by element and colour.
+    outlines: HashMap<(ElementId, [u8; 4]), Outline>,
+}
+
+struct Outline {
+    key: u64,
+    mesh: Mesh,
+    /// Drawn since [`PathCache::begin_outlines`].
+    used: bool,
 }
 
 impl PathCache {
@@ -717,6 +828,52 @@ impl PathCache {
         }
         e.last_used = frame;
         &e.mesh
+    }
+
+    /// Start an overlay: outlines not drawn before [`Self::end_outlines`] are dropped.
+    pub fn begin_outlines(&mut self) {
+        self.outlines.values_mut().for_each(|o| o.used = false);
+    }
+
+    pub fn end_outlines(&mut self) {
+        self.outlines.retain(|_, o| o.used);
+    }
+
+    /// The outline of the library shape `el` for its box grown by `grow`, `width` wide,
+    /// without the extra lines (unless there is nothing else). Kept while it is drawn, apart
+    /// from the element's own mesh.
+    #[allow(clippy::too_many_arguments)]
+    pub fn outline(
+        &mut self,
+        def: &ShapeDef,
+        el: &Element,
+        grow: f32,
+        width: f32,
+        color: [u8; 4],
+        tol_bucket: i32,
+    ) -> &Mesh {
+        let mut h = Fx(0x0517_1b3d);
+        let t = &el.transform;
+        for v in [t.x, t.y, t.w, t.h, t.rotation, grow, width] {
+            h.f(v);
+        }
+        for b in def.id.bytes() {
+            h.add(b as u64);
+        }
+        h.add(tol_bucket as u64);
+        let o = self.outlines.entry((el.id, color)).or_insert_with(|| Outline { key: !h.0, mesh: Mesh::default(), used: true });
+        o.used = true;
+        if o.key != h.0 {
+            o.key = h.0;
+            o.mesh = Mesh::default();
+            let tol = tol_of_bucket(tol_bucket);
+            if let Some(g) = world_geometry(def, el, grow, tol) {
+                for path in if g.outline.is_empty() { &g.lines } else { &g.outline } {
+                    stroke_polyline(&mut o.mesh, &path.points, path.closed, width, LineCap::Round, color, tol);
+                }
+            }
+        }
+        &o.mesh
     }
 
     /// Remote-cursor arrow in CSS px with its tip at the origin: (white outline, fill). The fill

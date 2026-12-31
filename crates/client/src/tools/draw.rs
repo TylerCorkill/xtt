@@ -115,6 +115,16 @@ impl Tools {
         xtt_doc::zindex::between(store.doc.top_z(), None)
     }
 
+    /// The box of a `kind` placed by a click at `c`: a library shape at its catalogue size.
+    pub(crate) fn default_box(&self, kind: ElementKind, c: Point) -> Transform {
+        let (w, h) = match kind {
+            ElementKind::Sticky => (STICKY_SIZE, STICKY_SIZE),
+            ElementKind::Shape => self.library_size(),
+            _ => (DEFAULT_SHAPE_SIZE, DEFAULT_SHAPE_SIZE),
+        };
+        Transform { x: c.x - w / 2.0, y: c.y - h / 2.0, w, h, rotation: 0.0 }
+    }
+
     fn base_fields(&self, store: &Store, kind: ElementKind) -> Vec<Field> {
         let mut f = self.style.fields(kind);
         f.push(Field::Z(Self::new_z(store)));
@@ -122,7 +132,7 @@ impl Tools {
     }
 
     /// Initial fields for a box-like element of `kind` placed at `t`.
-    fn shape_fields(&self, store: &Store, kind: ElementKind, t: Transform) -> Vec<Field> {
+    pub(crate) fn shape_fields(&self, store: &Store, kind: ElementKind, t: Transform) -> Vec<Field> {
         let mut fields = self.base_fields(store, kind);
         if kind == ElementKind::Sticky {
             let fill = if is_sticky_color(self.style.fill_color) { self.style.fill_color } else { STICKY_FILL };
@@ -131,6 +141,9 @@ impl Tools {
             fields.push(Field::StrokeWidth(0.0));
             fields.push(Field::StrokeColor(Color::BLACK));
             fields.push(Field::Text(String::new()));
+        }
+        if kind == ElementKind::Shape {
+            self.library_fields(&mut fields);
         }
         fields.push(Field::Transform(t));
         fields
@@ -258,15 +271,13 @@ impl Tools {
                 let id = match id {
                     // Click without drag → default-size element centred on the click (DESIGN.md §3).
                     Some(id) if !ctx.store.doc.get(id).is_some_and(|e| !small(e)) => {
-                        let s = if kind == ElementKind::Sticky { STICKY_SIZE } else { DEFAULT_SHAPE_SIZE };
-                        let t = Transform { x: start.x - s / 2.0, y: start.y - s / 2.0, w: s, h: s, rotation: 0.0 };
+                        let t = self.default_box(kind, start);
                         self.editor.set(ctx.store, id, Field::Transform(t));
                         id
                     }
                     Some(id) => id,
                     None => {
-                        let s = if kind == ElementKind::Sticky { STICKY_SIZE } else { DEFAULT_SHAPE_SIZE };
-                        let t = Transform { x: start.x - s / 2.0, y: start.y - s / 2.0, w: s, h: s, rotation: 0.0 };
+                        let t = self.default_box(kind, start);
                         let nid = ElementId::new();
                         let fields = self.shape_fields(ctx.store, kind, t);
                         self.editor.begin();

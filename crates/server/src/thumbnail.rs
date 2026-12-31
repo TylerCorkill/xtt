@@ -17,6 +17,7 @@
 //! Fidelity is deliberately rough: freehand strokes are polylines without pressure, text
 //! doesn't wrap, and elements too small to see at thumbnail scale are skipped.
 
+use xtt_doc::shapes::Label;
 use std::fmt::Write;
 use xtt_doc::geom::{corners, drawn_points};
 use xtt_doc::{Arrowhead, Color, Element, ElementKind, Point, Routing, StrokeStyle};
@@ -96,7 +97,15 @@ impl Fit {
     fn new<'a>(elements: impl Iterator<Item = &'a Element>) -> Option<Self> {
         let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         for e in elements {
-            let (a, b) = e.bounds();
+            let (mut a, mut b) = e.bounds();
+            // A label below a library shape is outside the shape's own bounds.
+            if !e.text.is_empty()
+                && xtt_doc::shapes::of(e).is_some_and(|d| d.label == Label::Below)
+                && let Some((o, sz)) = xtt_doc::geom::label_box(e)
+            {
+                a = Point { x: a.x.min(o.x), y: a.y.min(o.y) };
+                b = Point { x: b.x.max(o.x + sz.x), y: b.y.max(o.y + sz.y) };
+            }
             if ![a.x, a.y, b.x, b.y].iter().all(|v| v.is_finite()) {
                 continue;
             }
@@ -321,7 +330,9 @@ fn element(out: &mut String, e: &Element, fit: &Fit) -> bool {
             write!(out, r#" opacity="{}""#, n(e.opacity.max(0.0))).unwrap();
         }
         out.push('>');
-        if text(out, e, fit, (o.x, o.y, sz.x, sz.y), Ink::Label) {
+        let top_left = xtt_doc::shapes::of(e).is_some_and(|d| matches!(d.label, Label::TopLeft(_)));
+        let ink = if top_left { Ink::Text } else { Ink::Label };
+        if text(out, e, fit, (o.x, o.y, sz.x, sz.y), ink) {
             out.push_str("</g>");
         } else {
             out.truncate(mark);
@@ -463,6 +474,21 @@ mod tests {
         let mut e = Element::new(ElementId::new(), kind);
         e.transform = Transform { x, y, w, h, rotation: 0.0 };
         e
+    }
+
+    #[test]
+    fn a_label_below_a_library_shape_is_in_the_picture() {
+        let mut e = el(ElementKind::Shape, 0.0, 0.0, 1000.0, 700.0);
+        e.shape = "test.below".into();
+        let elements = [e.clone()];
+        let plain = Fit::new(elements.iter()).unwrap();
+        e.text = "one\ntwo\nthree\nfour".into();
+        let elements = [e.clone()];
+        let fit = Fit::new(elements.iter()).unwrap();
+        let (o, sz) = xtt_doc::geom::label_box(&e).unwrap();
+        assert!(fit.s < plain.s);
+        assert!((o.y + sz.y) * fit.s + fit.dy <= HEIGHT && o.x * fit.s + fit.dx >= 0.0);
+        assert!(render(&elements).unwrap().contains(">four<"));
     }
 
     #[test]

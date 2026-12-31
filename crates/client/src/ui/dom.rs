@@ -6,10 +6,11 @@ use super::format::*;
 use super::Mixed;
 use crate::camera::Camera;
 use crate::net::Denied;
-use crate::tools::{Style, TextEdit, Tool, ToolGroup};
+use crate::tools::{LabelAnchor, Style, TextEdit, Tool, ToolGroup};
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlTextAreaElement};
+use xtt_doc::shapes::ShapeDef;
 use xtt_doc::{ClientId, Color, ElementKind, Point};
 
 pub fn window() -> web_sys::Window {
@@ -97,6 +98,8 @@ pub struct View<'a> {
     pub rect_variant: Tool,
     /// Arrow variant the shared toolbar button shows (`Tools::arrow_variant`).
     pub arrow_variant: Tool,
+    /// Catalogue id of the shape the Shapes menu last picked (`Tools::library_shape`).
+    pub library_shape: &'static str,
     pub tool_lock: bool,
     pub style: Style,
     pub mixed: Mixed,
@@ -162,6 +165,7 @@ struct EditorPos {
     rotation: f32,
     kind: ElementKind,
     color: Color,
+    anchor: LabelAnchor,
 }
 
 fn px(v: f32) -> String {
@@ -199,7 +203,9 @@ pub struct Ui {
     opacity: Option<HtmlInputElement>,
     el: HashMap<&'static str, Element>,
     // diff caches
-    last_tool: Option<(Tool, Tool, Tool)>,
+    last_tool: Option<(Tool, Tool, Tool, &'static str)>,
+    /// `#shape-menu` items, one per catalogue shape.
+    shape_items: Vec<(Element, &'static str)>,
     last_style: Option<StyleKey>,
     last_cursor: Option<Option<&'static str>>,
     reflected: Reflected,
@@ -233,6 +239,7 @@ impl Ui {
                 }
             }
         }
+        let shape_items = build_shape_menu(&doc);
         let swatches = query_all(&doc, "#style-panel button[data-style]")
             .into_iter()
             .filter_map(|e| {
@@ -269,6 +276,7 @@ impl Ui {
             tool_buttons,
             group_buttons,
             group_items,
+            shape_items,
             swatches,
             groups,
             el,
@@ -385,7 +393,7 @@ impl Ui {
 
     /// Reflect app state into the DOM (diffed).
     pub fn sync(&mut self, v: &View) {
-        let key = (v.tool, v.rect_variant, v.arrow_variant);
+        let key = (v.tool, v.rect_variant, v.arrow_variant, v.library_shape);
         if self.last_tool != Some(key) {
             for (b, t) in &self.tool_buttons {
                 set_attr(b, "aria-pressed", if *t == v.tool { "true" } else { "false" });
@@ -405,6 +413,10 @@ impl Ui {
             }
             for (b, g, t) in &self.group_items {
                 set_attr(b, "aria-checked", if *t == variant(*g) { "true" } else { "false" });
+            }
+            for (b, id) in &self.shape_items {
+                let armed = v.tool == Tool::Shape && *id == v.library_shape;
+                set_attr(b, "aria-checked", if armed { "true" } else { "false" });
             }
             set_attr(&self.body, "data-tool", v.tool.name());
             self.last_tool = Some(key);
@@ -626,6 +638,7 @@ impl Ui {
             rotation: edit.rotation,
             kind: edit.kind,
             color: edit.color,
+            anchor: edit.anchor,
         };
         let prev = self.editor_pos.replace(pos.clone());
         let camera_only = match &prev {
@@ -649,12 +662,18 @@ impl Ui {
             // A shape's label: the label box's width, centred both ways (`autosize_label`).
             // The renderer draws labels upright, so there's no rotation; zooming lays it out again.
             let _ = ta.set_attribute("data-box-h", &(edit.size.y * z).to_string());
+            let _ = if edit.anchor == LabelAnchor::Centre {
+                ta.remove_attribute("data-top")
+            } else {
+                ta.set_attribute("data-top", "")
+            };
             let _ = s.set_property("width", &px(edit.size.x * z));
             let _ = s.set_property("min-height", "");
             let _ = s.set_property("padding", "0px");
             let _ = s.set_property("box-sizing", "border-box");
             let _ = s.set_property("white-space", "pre-wrap");
-            let _ = s.set_property("text-align", "center");
+            let align = if edit.anchor == LabelAnchor::TopLeft { "left" } else { "center" };
+            let _ = s.set_property("text-align", align);
             let _ = s.set_property("color", &self.ink_css(edit.color));
             autosize_label(&ta);
             return;
@@ -772,6 +791,54 @@ fn editor_kind(kind: ElementKind) -> &'static str {
     }
 }
 
+/// Fill `#shape-menu` with the catalogue's shapes, names and pictures, and enable the Shapes
+/// button.
+fn build_shape_menu(doc: &Document) -> Vec<(Element, &'static str)> {
+    const SVG: &str = "http://www.w3.org/2000/svg";
+    let Some(menu) = doc.get_element_by_id("shape-menu") else { return Vec::new() };
+    let mut items = Vec::new();
+    let add = |def: &'static ShapeDef| -> Result<Element, JsValue> {
+        let item = doc.create_element("button")?;
+        for (name, value) in [
+            ("type", "button"),
+            ("class", "tool shape-item"),
+            ("role", "menuitemradio"),
+            ("aria-checked", "false"),
+            ("tabindex", "-1"),
+            ("data-shape", def.id),
+        ] {
+            item.set_attribute(name, value)?;
+        }
+        let (view, stroked, filled) = shape_icon(def);
+        let svg = doc.create_element_ns(Some(SVG), "svg")?;
+        svg.set_attribute("viewBox", &view)?;
+        svg.set_attribute("aria-hidden", "true")?;
+        for (class, d) in [("shape-stroke", stroked), ("shape-fill", filled)] {
+            if !d.is_empty() {
+                let path = doc.create_element_ns(Some(SVG), "path")?;
+                path.set_attribute("class", class)?;
+                path.set_attribute("d", &d)?;
+                svg.append_child(&path)?;
+            }
+        }
+        item.append_child(&svg)?;
+        let label = doc.create_element("span")?;
+        label.set_text_content(Some(def.name));
+        item.append_child(&label)?;
+        menu.append_child(&item)?;
+        Ok(item)
+    };
+    for def in xtt_doc::shapes::all() {
+        if let Ok(item) = add(def) {
+            items.push((item, def.id));
+        }
+    }
+    if let Some(b) = doc.get_element_by_id("btn-shapes") {
+        set_disabled(&b, false);
+    }
+    items
+}
+
 /// Fit the text editor to its content, by its `data-kind` (the `input` listener calls this).
 pub fn autosize_editor(ta: &HtmlTextAreaElement) {
     match ta.get_attribute("data-kind").as_deref() {
@@ -792,9 +859,13 @@ pub fn autosize_label(ta: &HtmlTextAreaElement) -> f32 {
     let _ = s.set_property("height", "1px");
     let content = ta.scroll_height() as f32;
     let h = box_h.max(content);
-    let _ = s.set_property("padding-top", &px((h - content) * 0.5));
+    // A top-anchored label starts at the top of its box and grows down.
+    let top = ta.has_attribute("data-top");
+    let pad = if top { 0.0 } else { (h - content) * 0.5 };
+    let _ = s.set_property("padding-top", &px(pad));
     let _ = s.set_property("height", &px(h));
-    let _ = s.set_property("transform", &format!("translateY({})", px((box_h - h) * 0.5)));
+    let shift = if top { 0.0 } else { (box_h - h) * 0.5 };
+    let _ = s.set_property("transform", &format!("translateY({})", px(shift)));
     content
 }
 

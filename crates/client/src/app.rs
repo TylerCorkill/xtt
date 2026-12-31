@@ -21,6 +21,8 @@ pub enum AppEvent {
     Command(crate::tools::Command),
     SetTool(crate::tools::Tool),
     Style(xtt_doc::Field),
+    /// A Shapes menu item: arm the shape, or `place` it in the middle of the view.
+    PickShape { id: String, place: bool },
     Paste(String),
     /// Text editor lost focus / Escape / ctrl+Enter.
     CommitText,
@@ -513,8 +515,17 @@ mod imp {
             let q = q.clone();
             listen::<web_sys::MouseEvent>(&doc, "click", None, move |e| {
                 let Some(t) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+                // A Shapes menu item. A click the keyboard made (no click count) places it.
+                if let Ok(Some(b)) = t.closest("button[data-shape]") {
+                    if let Some(id) = b.get_attribute("data-shape") {
+                        push(&q, AppEvent::PickShape { id, place: e.detail() == 0 });
+                    }
+                    return;
+                }
                 if let Ok(Some(b)) = t.closest("button[data-tool]") {
-                    if let Some(tool) = b.get_attribute("data-tool").and_then(|n| Tool::from_name(&n)) {
+                    // The Shapes button only opens its menu.
+                    let tool = b.get_attribute("data-tool").and_then(|n| Tool::from_name(&n));
+                    if let Some(tool) = tool.filter(|t| *t != Tool::Shape) {
                         push(&q, AppEvent::SetTool(tool));
                     }
                     return;
@@ -943,6 +954,21 @@ mod imp {
                     let (tools, mut ctx) = self.ctx();
                     tools.set_tool(tool, &mut ctx);
                 }
+                AppEvent::PickShape { id, place } => {
+                    if self.tools.editing.is_some() {
+                        self.commit_text();
+                    }
+                    let Some(def) = xtt_doc::shapes::get(&id) else { return };
+                    let (tools, mut ctx) = self.ctx();
+                    if place {
+                        tools.place_shape(def, &mut ctx);
+                        // Announced by the placement, every time: not again by `sync_ui`.
+                        self.last_selection_len = self.tools.selection.len();
+                        let _ = self.canvas.focus();
+                    } else {
+                        tools.arm_shape(def, &mut ctx);
+                    }
+                }
                 AppEvent::Style(field) => {
                     let (tools, mut ctx) = self.ctx();
                     tools.set_style(&mut ctx, field);
@@ -1104,8 +1130,8 @@ mod imp {
             }
             let has_selection = !sel.is_empty();
             let sel_len = sel.len();
-            let one_kind = match sel.as_slice() {
-                [one] => Some(one.kind),
+            let one_label = match sel.as_slice() {
+                [one] => Some(format::element_label(one)),
                 _ => None,
             };
             let element_count = self.store.live_count();
@@ -1114,6 +1140,7 @@ mod imp {
                 tool: self.tools.tool,
                 rect_variant: self.tools.rect_variant,
                 arrow_variant: self.tools.arrow_variant,
+                library_shape: self.tools.library_shape,
                 tool_lock: self.tools.tool_lock,
                 style,
                 mixed,
@@ -1135,9 +1162,9 @@ mod imp {
             self.ui.sync(&view);
             if sel_len != self.last_selection_len {
                 self.last_selection_len = sel_len;
-                let announce = match (sel_len, one_kind) {
+                let announce = match (sel_len, one_label) {
                     (0, _) => None,
-                    (_, Some(k)) => Some(format!("{} selected", format::kind_label(k))),
+                    (_, Some(label)) => Some(format!("{label} selected")),
                     (n, None) => Some(format!("{n} elements selected")),
                 };
                 if let Some(a) = announce {

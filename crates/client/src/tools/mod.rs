@@ -22,6 +22,7 @@ pub mod ends;
 pub mod geom;
 pub mod pins;
 pub mod router;
+pub mod library;
 pub mod segments;
 pub mod select;
 #[cfg(test)]
@@ -33,6 +34,7 @@ use crate::store::Store;
 use edit::Editor;
 use geom::*;
 use xtt_doc::geom::{height_for_label, label_box};
+use xtt_doc::shapes::Label;
 use xtt_doc::{Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
@@ -55,6 +57,8 @@ pub enum Tool {
     Text,
     Sticky,
     Eraser,
+    /// Draws the library shape `Tools::library_shape`, picked from the Shapes menu.
+    Shape,
 }
 
 /// Tools that share one toolbar button (`data-tool-group`), a hover menu and a cycling key.
@@ -85,9 +89,9 @@ impl ToolGroup {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 13] = [
+    pub const ALL: [Tool; 14] = [
         Tool::Select, Tool::Hand, Tool::Rectangle, Tool::RoundedRectangle, Tool::Ellipse, Tool::Diamond,
-        Tool::Line, Tool::Arrow, Tool::DoubleArrow, Tool::Pen, Tool::Text, Tool::Sticky, Tool::Eraser,
+        Tool::Line, Tool::Arrow, Tool::DoubleArrow, Tool::Pen, Tool::Text, Tool::Sticky, Tool::Eraser, Tool::Shape,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -104,6 +108,7 @@ impl Tool {
             Tool::Text => "text",
             Tool::Sticky => "sticky",
             Tool::Eraser => "eraser",
+            Tool::Shape => "shape",
         }
     }
     /// The rectangle variants that share one toolbar button and the R / 2 key, in cycle order.
@@ -144,6 +149,7 @@ impl Tool {
             Tool::Ellipse => Some(ElementKind::Ellipse),
             Tool::Diamond => Some(ElementKind::Diamond),
             Tool::Sticky => Some(ElementKind::Sticky),
+            Tool::Shape => Some(ElementKind::Shape),
             _ => None,
         }
     }
@@ -262,6 +268,7 @@ pub struct UiKey {
     tool: Tool,
     rect_variant: Tool,
     arrow_variant: Tool,
+    library_shape: &'static str,
     tool_lock: bool,
     show_grid: bool,
     style: Style,
@@ -272,6 +279,18 @@ pub struct UiKey {
     selection: usize,
     can_undo: bool,
     can_redo: bool,
+}
+
+/// Where the text editor's lines sit in its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LabelAnchor {
+    /// Centred both ways, growing evenly above and below.
+    #[default]
+    Centre,
+    /// Left-aligned from the top.
+    TopLeft,
+    /// Centred across, from the top (a label below its shape).
+    Top,
 }
 
 /// Text editing session; the UI positions `#text-editor` from this + the camera.
@@ -289,6 +308,8 @@ pub struct TextEdit {
     pub font_size: f32,
     pub color: Color,
     pub text: String,
+    /// Shape labels only.
+    pub anchor: LabelAnchor,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -537,6 +558,8 @@ pub struct Tools {
     pub rect_variant: Tool,
     /// Last arrow variant used: what the shared toolbar button shows and A / 6 picks.
     pub arrow_variant: Tool,
+    /// Catalogue id of the shape [`Tool::Shape`] draws (empty until one is picked).
+    pub library_shape: &'static str,
     /// Keep the drawing tool active after creating an element.
     pub tool_lock: bool,
     pub style: Style,
@@ -575,6 +598,7 @@ impl Tools {
             tool: Tool::Select,
             rect_variant: Tool::Rectangle,
             arrow_variant: Tool::Arrow,
+            library_shape: "",
             tool_lock: false,
             style: Style::default(),
             selection: Vec::new(),
@@ -793,6 +817,7 @@ impl Tools {
             tool: self.tool,
             rect_variant: self.rect_variant,
             arrow_variant: self.arrow_variant,
+            library_shape: self.library_shape,
             tool_lock: self.tool_lock,
             show_grid: self.show_grid,
             style: self.style,
@@ -991,7 +1016,7 @@ impl Tools {
         match self.tool {
             Tool::Select => self.select_down(p, ctx),
             Tool::Hand => {}
-            Tool::Rectangle | Tool::RoundedRectangle | Tool::Ellipse | Tool::Diamond | Tool::Sticky => {
+            Tool::Rectangle | Tool::RoundedRectangle | Tool::Ellipse | Tool::Diamond | Tool::Sticky | Tool::Shape => {
                 let kind = self.tool.shape_kind().expect("shape tool");
                 self.state = State::DrawShape { kind, start: self.snap(p.world), start_screen: p.screen, id: None };
             }
@@ -1408,7 +1433,7 @@ impl Tools {
         store
             .doc
             .get_live(id)
-            .is_some_and(|e| !e.locked && (matches!(e.kind, ElementKind::Text | ElementKind::Sticky) || e.kind.has_label()))
+            .is_some_and(|e| !e.locked && (matches!(e.kind, ElementKind::Text | ElementKind::Sticky) || label_box(e).is_some()))
     }
 
     /// Start editing an existing text/sticky element, or a shape's label.
@@ -1429,6 +1454,11 @@ impl Tools {
                 font_size: e.font_size,
                 color: e.stroke_color,
                 text: e.text.clone(),
+                anchor: match xtt_doc::shapes::of(e).map(|d| d.label) {
+                    Some(Label::TopLeft(_)) => LabelAnchor::TopLeft,
+                    Some(Label::Below) => LabelAnchor::Top,
+                    _ => LabelAnchor::Centre,
+                },
             });
             return;
         }
@@ -1443,6 +1473,7 @@ impl Tools {
             font_size: e.font_size,
             color: e.stroke_color,
             text: e.text.clone(),
+            anchor: LabelAnchor::Centre,
         });
     }
 
@@ -1497,6 +1528,8 @@ impl Tools {
                 if let (Some(m), Some(e)) = (measured, ctx.store.doc.get(edit.id))
                     && !blank
                     && m.y > edit.size.y + 0.5
+                    // A label below a library shape never resizes it.
+                    && height_for_label(e, m.y) > e.transform.h.abs()
                 {
                     let mut t = e.transform;
                     let cy = t.y + t.h / 2.0;

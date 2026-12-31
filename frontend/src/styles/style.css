@@ -200,7 +200,7 @@ body[data-tool="hand"] #board { cursor: grab; }
 body[data-panning="true"] #board { cursor: grabbing; }
 body[data-tool="rectangle"] #board, body[data-tool="rounded-rectangle"] #board, body[data-tool="ellipse"] #board, body[data-tool="diamond"] #board,
 body[data-tool="line"] #board, body[data-tool="arrow"] #board, body[data-tool="double-arrow"] #board, body[data-tool="sticky"] #board,
-body[data-tool="pen"] #board { cursor: crosshair; }
+body[data-tool="pen"] #board, body[data-tool="shape"] #board { cursor: crosshair; }
 body[data-tool="text"] #board { cursor: text; }
 body[data-tool="eraser"] #board {
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='10' cy='10' r='7' fill='white' fill-opacity='.6' stroke='%231e1e1e' stroke-width='1.5'/%3E%3C/svg%3E") 10 10, crosshair;
@@ -260,6 +260,19 @@ body[data-boot="loading"] #board, body:not([data-boot]) #board {
 .tool-menu .tool[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); }
 .tool-menu .tool[aria-checked="true"] .icon { stroke-width: 2; }
 .tool-menu .tool:focus-visible { outline-offset: -2px; }
+
+/* Library shapes (#shape-menu): three columns, each a picture over its name. */
+.menu.shape-menu { display: grid; grid-template-columns: repeat(3, 92px); gap: 2px; min-width: 0; padding: 4px; overflow-y: auto; }
+.shape-menu .shape-item {
+  display: flex; flex-direction: column; justify-content: flex-start; align-items: center; gap: 4px;
+  width: auto; height: auto; min-height: var(--btn); padding: 6px 2px;
+  font-size: var(--fs-xs); line-height: 1.2; text-align: center;
+}
+.shape-item svg { width: 56px; height: 36px; flex: none; }
+.shape-item .shape-stroke { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.shape-item .shape-fill { fill: currentColor; }
+.shape-menu .shape-item[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); }
+.shape-menu .shape-item:focus-visible { outline-offset: -2px; }
 
 .tool, .icon-btn {
   position: relative; flex: none;
