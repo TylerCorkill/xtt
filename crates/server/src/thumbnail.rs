@@ -1173,7 +1173,9 @@ mod tests {
     /// text is in it.
     #[test]
     fn a_compositions_label_is_clear_of_its_lines_heads_and_shapes() {
-        let layouts: [(&[(f32, f32)], (f32, f32)); 2] = [
+        // Each layout: the arrow's path, and where the second rectangle is.
+        type Layout<'a> = (&'a [(f32, f32)], (f32, f32));
+        let layouts: [Layout; 2] = [
             (&[(400.0, 190.0), (525.0, 190.0), (525.0, 230.0), (650.0, 230.0)], (650.0, 190.0)),
             (&[(350.0, 230.0), (350.0, 460.0), (450.0, 460.0)], (450.0, 420.0)),
         ];
