@@ -1136,3 +1136,95 @@ fn new_box_shapes_get_the_default_fill_and_no_fill_sticks() {
     let next = h.rect(200.0, 600.0, 50.0, 50.0);
     assert_eq!(h.store.doc.get(next).unwrap().fill_color, xtt_doc::Color::TRANSPARENT);
 }
+
+/// A `Shape` made by some other client: this one has no tool for it.
+fn unknown_shape(h: &mut H, x: f32, y: f32) -> ElementId {
+    let fields = vec![
+        Field::Transform(Transform { x, y, w: 200.0, h: 100.0, rotation: 0.0 }),
+        Field::Shape("test.unknown".into()),
+    ];
+    let op = xtt_doc::ops::create(&mut h.store.doc, OTHER, ElementKind::Shape, fields);
+    h.store.apply(&op);
+    op.id()
+}
+
+/// The element is still an unknown shape with its id.
+fn assert_unknown_shape(h: &H, id: ElementId) {
+    let e = h.store.doc.get(id).unwrap();
+    assert_eq!((e.kind, e.shape.as_str()), (ElementKind::Shape, "test.unknown"));
+}
+
+#[test]
+fn unknown_shape_gets_the_rectangle_default_fill() {
+    let style = Style::default();
+    assert_eq!(style.fields(ElementKind::Shape), style.fields(ElementKind::Rectangle));
+}
+
+#[test]
+fn unknown_shape_selects_moves_resizes_rotates_and_duplicates() {
+    let mut h = H::new();
+    let id = unknown_shape(&mut h, 100.0, 100.0);
+    // Hit like an unfilled rectangle: the sharp corner and edges, not the middle.
+    assert_eq!(h.store.hit_test(pt(100.0, 100.0), 1.0), Some(id));
+    assert_eq!(h.store.hit_test(pt(200.0, 150.0), 1.0), None);
+    h.drag((100.0, 150.0), (150.0, 150.0), NONE);
+    assert_eq!(h.tools.selection, vec![id]);
+    assert_eq!((h.t_of(id).x, h.t_of(id).y), (150.0, 100.0));
+    assert_unknown_shape(&h, id);
+    h.drag((350.0, 200.0), (450.0, 220.0), NONE);
+    assert!(approx(h.t_of(id).w, 300.0) && approx(h.t_of(id).h, 120.0), "{:?}", h.t_of(id));
+    assert_unknown_shape(&h, id);
+    h.down(300.0, 100.0 - ROTATE_HANDLE_OFFSET_PX, NONE);
+    h.mv(600.0, 160.0, NONE);
+    h.up(600.0, 160.0, NONE);
+    assert!(h.t_of(id).rotation > 1.0);
+    assert_unknown_shape(&h, id);
+    h.cmd(Command::Duplicate);
+    let copy = h.tools.selection[0];
+    assert_ne!(copy, id);
+    assert_unknown_shape(&h, copy);
+    assert_unknown_shape(&h, id);
+}
+
+#[test]
+fn arrow_binds_to_unknown_shape_as_to_a_rectangle() {
+    let mut h = H::new();
+    let a = unknown_shape(&mut h, 0.0, 0.0);
+    let b = h.rect(400.0, 0.0, 100.0, 100.0);
+    h.tool(Tool::Arrow);
+    h.drag((100.0, 50.0), (450.0, 50.0), NONE);
+    let arrow = h.tools.selection[0];
+    let e = h.store.doc.get(arrow).unwrap();
+    assert_eq!((e.bindings.start, e.bindings.end), (Some(a), Some(b)));
+    assert!(approx(geom::abs_points(e)[0].x, 200.0 + arrows::BIND_GAP), "{:?}", geom::abs_points(e));
+    assert_unknown_shape(&h, a);
+}
+
+#[test]
+fn unknown_shape_labels_copies_pastes_deletes_and_undoes() {
+    let mut h = H::new();
+    let id = unknown_shape(&mut h, 100.0, 100.0);
+    h.dbl(200.0, 150.0);
+    let edit = h.tools.editing.clone().expect("editing the label");
+    assert_eq!((edit.id, edit.kind, edit.is_new), (id, ElementKind::Shape, false));
+    h.commit("Hello", Some(pt(40.0, 25.0)));
+    assert_eq!(h.store.doc.get(id).unwrap().text, "Hello");
+    assert_unknown_shape(&h, id);
+    h.tools.select(vec![id]);
+    let json = h.tools.copy_selection(&h.store).unwrap();
+    {
+        let mut ctx = Ctx { store: &mut h.store, camera: &mut h.cam };
+        h.tools.paste(&mut ctx, &json);
+    }
+    let pasted = h.tools.selection[0];
+    assert_ne!(pasted, id);
+    assert_unknown_shape(&h, pasted);
+    assert_eq!(h.store.doc.get(pasted).unwrap().text, "Hello");
+    h.tools.select(vec![id]);
+    h.cmd(Command::Delete);
+    assert!(!h.store.doc.get(id).unwrap().is_live());
+    h.cmd(Command::Undo);
+    assert!(h.store.doc.get(id).unwrap().is_live());
+    assert_unknown_shape(&h, id);
+}
+

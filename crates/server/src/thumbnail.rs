@@ -578,4 +578,21 @@ mod tests {
         assert_eq!(n(f32::NAN), "0");
         assert_eq!(n(10.5), "10.5");
     }
+
+    #[test]
+    fn unknown_shape_draws_as_a_rectangle() {
+        for id in ["test.unknown", ""] {
+            for text in ["", "in a box"] {
+                let mut r = el(ElementKind::Rectangle, 0.0, 0.0, 200.0, 100.0);
+                r.text = text.into();
+                r.fill_color = Color([255, 0, 0, 128]);
+                let mut s = r.clone();
+                s.kind = ElementKind::Shape;
+                s.shape = id.into();
+                let svg = render(&[s]).unwrap();
+                assert_eq!(svg, render(&[r]).unwrap());
+                assert_eq!(svg.matches("<text").count(), usize::from(!text.is_empty()));
+            }
+        }
+    }
 }

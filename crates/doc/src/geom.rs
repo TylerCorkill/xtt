@@ -112,7 +112,14 @@ pub const LABEL_PADDING: f32 = 8.0;
 impl ElementKind {
     /// Shapes that can hold a text label (stored in the element's `text` field).
     pub fn has_label(self) -> bool {
-        matches!(self, ElementKind::Rectangle | ElementKind::RoundedRectangle | ElementKind::Ellipse | ElementKind::Diamond)
+        matches!(
+            self,
+            ElementKind::Rectangle
+                | ElementKind::RoundedRectangle
+                | ElementKind::Ellipse
+                | ElementKind::Diamond
+                | ElementKind::Shape
+        )
     }
 }
 
