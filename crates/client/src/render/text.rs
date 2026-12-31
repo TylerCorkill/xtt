@@ -175,6 +175,7 @@ impl TextSink for TextLayout {
         let align = match t.align {
             Align::Left => None,
             Align::Center => Some(glyphon::cosmic_text::Align::Center),
+            Align::Right => Some(glyphon::cosmic_text::Align::Right),
         };
         b.set_text(text, &Attrs::new().family(Family::Name(FONT_FAMILY)), Shaping::Advanced, align);
         b.shape_until_scroll(false);
@@ -407,6 +408,32 @@ mod tests {
         assert!(w > 30.0 && w < 80.0, "{w}");
         assert_eq!(l.measure("hello", 20.0), w);
         assert!(l.measure("hello!", 20.0) > w);
+    }
+
+    /// `xtt-doc` sizes arrow labels without font metrics: its estimate must hold the text.
+    #[test]
+    fn arrow_label_estimates_are_never_smaller_than_the_text() {
+        use xtt_doc::{ElementId, ElementKind, Point};
+        let mut l = TextLayout::new();
+        let ascii: String = (' '..='~').collect();
+        for text in [
+            "1..*", "yes", "«use»", "WWWWWWWWWWWWWWWWWWWWWWWW", "MMMM @@@@ %%%%", "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+            "the quick brown fox jumps over the lazy dog and keeps on running", "first\nsecond\n\nfourth", "ÆŒ Åéîõü → ≤ …—",
+            ascii.as_str(),
+        ] {
+            let mut e = xtt_doc::Element::new(ElementId::new(), ElementKind::Arrow);
+            e.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 300.0, y: 0.0 }];
+            e.text = text.into();
+            let label = xtt_doc::geom::arrow_label(&e).unwrap();
+            for line in &label.lines {
+                let w = l.measure(line, 20.0);
+                assert!(w <= label.size.x, "{line:?}: {w} > {}", label.size.x);
+            }
+            // Shaped as the renderer does it, nothing wraps again.
+            let joined = label.lines.join("\n");
+            l.update(&[(item(1, &joined, Some(label.size.x)), joined.as_str())]);
+            assert!(l.height(1).unwrap() <= label.size.y + 0.01, "{text:?}");
+        }
     }
 
     #[test]
