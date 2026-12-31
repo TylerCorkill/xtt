@@ -128,12 +128,26 @@ pub fn elbow(store: &Store, arrow: &Element, limit: usize) -> Option<(Transform,
     Some(path_from_abs(&path, 0.0))
 }
 
-/// Write a route: Transform and Points together whenever either changes.
-pub(crate) fn write_route(ed: &mut Editor, store: &mut Store, id: ElementId, t: Transform, pts: Vec<Point>) {
-    if store.doc.get(id).is_some_and(|a| a.transform != t || a.points != pts) {
+/// Write an arrow's path: Transform, Points and Waypoints, all three with consecutive stamps
+/// whenever any of them changes, so that one writer's whole path wins.
+pub(crate) fn write_path(
+    ed: &mut Editor,
+    store: &mut Store,
+    id: ElementId,
+    t: Transform,
+    pts: Vec<Point>,
+    waypoints: Vec<Point>,
+) {
+    if store.doc.get(id).is_some_and(|a| a.transform != t || a.points != pts || a.waypoints != waypoints) {
         ed.set_forced(store, id, Field::Transform(t));
         ed.set_forced(store, id, Field::Points(pts));
+        ed.set_forced(store, id, Field::Waypoints(waypoints));
     }
+}
+
+/// Write an automatic route, which has no waypoints.
+pub(crate) fn write_route(ed: &mut Editor, store: &mut Store, id: ElementId, t: Transform, pts: Vec<Point>) {
+    write_path(ed, store, id, t, pts, Vec::new());
 }
 
 /// An elbow arrow with both ends on one live shape: it loops, so it can't be made straight.
@@ -168,9 +182,7 @@ pub(crate) fn set_routing(tools: &mut Tools, ctx: &mut Ctx, routing: Routing) {
         };
         let Some((t, pts)) = path else { continue };
         tools.editor.set(ctx.store, arrow.id, Field::Routing(routing));
-        tools.editor.set(ctx.store, arrow.id, Field::Waypoints(Vec::new()));
-        tools.editor.set(ctx.store, arrow.id, Field::Transform(t));
-        tools.editor.set(ctx.store, arrow.id, Field::Points(pts));
+        write_route(&mut tools.editor, ctx.store, arrow.id, t, pts);
     }
     tools.reroute_moved(ctx);
     tools.editor.commit();
@@ -305,7 +317,7 @@ pub fn update_bound_arrows(tools: &mut Tools, ctx: &mut Ctx, moved: &[ElementId]
                     settle_shifted(ed, store, arrow.id);
                 }
             } else if let Some((t, pts)) = routed(store, &arrow, limit) {
-                write_route(ed, store, arrow.id, t, pts);
+                write_path(ed, store, arrow.id, t, pts, arrow.waypoints);
             }
         }
     });
@@ -355,5 +367,5 @@ pub(crate) fn reshape_elbow(
     (arrow.transform, arrow.points) = path_from_abs(&ends, 0.0);
     let Some((t, pts)) = elbow(ctx.store, &arrow, DRAG_OBSTACLE_LIMIT) else { return };
     tools.editor.set(ctx.store, origin.id, Field::Bindings(arrow.bindings));
-    write_route(&mut tools.editor, ctx.store, origin.id, t, pts);
+    write_path(&mut tools.editor, ctx.store, origin.id, t, pts, arrow.waypoints);
 }

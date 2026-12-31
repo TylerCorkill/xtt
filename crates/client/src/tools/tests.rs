@@ -1385,7 +1385,8 @@ fn deleting_an_attached_shape_keeps_the_end_and_undo_reattaches() {
 fn dragging_an_elbow_arrow_alone_detaches_it_and_keeps_its_path() {
     let (mut h, _, _, arrow) = linked();
     let path = h.path(arrow);
-    h.click_select(&[arrow]);
+    // Unselected: on a selected arrow the drag would move the segment.
+    h.click_select(&[]);
     h.drag((50.0, 220.0), (70.0, 230.0), NONE);
     assert_eq!(h.ends(arrow), (None, None));
     let want: Vec<Point> = path.iter().map(|p| pt(p.x + 20.0, p.y + 10.0)).collect();
@@ -1777,5 +1778,6 @@ fn switching_to_elbow_goes_around_a_shape() {
 
 mod avoid;
 mod drop;
+mod segment_drag;
 mod segments;
 mod shift;

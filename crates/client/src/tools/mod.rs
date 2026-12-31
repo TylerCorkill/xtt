@@ -11,6 +11,7 @@
 //!   * `take_requests()` → one-shot UI requests (open text editor, clipboard, export, toast)
 
 pub mod arrows;
+mod bends;
 pub mod clipboard;
 pub mod commands;
 pub mod draw;
@@ -491,6 +492,8 @@ pub(crate) enum State {
     /// pointer has since left it: a shape never left takes neither end.
     DrawPath { kind: ElementKind, id: ElementId, abs: Vec<Point>, from: Vec<(ElementId, bool)>, live: draw::LiveSync },
     Erasing { last: Point, hits: Vec<ElementId> },
+    /// Down on a segment of the selected arrow: a click, or a drag of that segment.
+    Segment(Box<segments::SegmentDrag>),
     Pinch,
 }
 
@@ -697,6 +700,7 @@ impl Tools {
         match &self.state {
             State::Moving { .. } => return Some("move"),
             State::Resizing { handle, frame, .. } => return Some(handle.cursor(frame.rot)),
+            State::Segment(d) => return Some(d.cursor()),
             State::Rotating { .. } => return Some("grabbing"),
             State::Idle => {}
             _ => return None,
@@ -927,7 +931,7 @@ impl Tools {
                     self.touch();
                 }
             }
-            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } => {
+            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } | State::Segment(_) => {
                 self.select_drag(p, ctx)
             }
             State::DrawShape { .. } | State::DrawPath { .. } => self.draw_drag(p, ctx),
@@ -956,7 +960,7 @@ impl Tools {
             return;
         }
         match self.state {
-            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } => {
+            State::Pressing { .. } | State::Moving { .. } | State::Marquee { .. } | State::Resizing { .. } | State::Rotating { .. } | State::Segment(_) => {
                 self.select_up(p, ctx)
             }
             State::DrawShape { .. } | State::DrawPath { .. } => self.draw_up(p, ctx),
@@ -1061,6 +1065,10 @@ impl Tools {
             State::Moving { .. } | State::Resizing { .. } | State::Rotating { .. } => {
                 self.editor.rollback(ctx.store);
                 // Here, not left to the next event: `set_tool` cancels without one.
+                self.after_event(ctx);
+            }
+            State::Segment(d) if d.dragging() => {
+                self.editor.rollback(ctx.store);
                 self.after_event(ctx);
             }
             State::DrawShape { id: Some(id), .. } | State::DrawPath { id, .. } => {

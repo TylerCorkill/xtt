@@ -24,11 +24,19 @@ impl Tools {
                         return;
                     }
                 }
-                None => {
+                None if self.segment_at(ctx.store, ctx.camera, p.world, p.is_touch).is_none() => {
                     self.new_text_at(p.world);
                     return;
                 }
+                None => {}
             }
+        }
+
+        if let Some(segment) = self.segment_at(ctx.store, ctx.camera, p.world, p.is_touch)
+            && (segment.dot || self.handle_at(ctx.store, ctx.camera, p.world).is_none())
+        {
+            self.segment_down(segment, p, ctx.store);
+            return;
         }
 
         if let Some((handle, frame)) = self.handle_at(ctx.store, ctx.camera, p.world) {
@@ -45,6 +53,12 @@ impl Tools {
             return;
         }
 
+        self.press(p, ctx);
+    }
+
+    /// The part of a press that picks and selects elements, or starts a marquee.
+    pub(crate) fn press(&mut self, p: PointerInfo, ctx: &mut Ctx) {
+        let tol = HIT_TOLERANCE_PX / ctx.camera.zoom;
         let hit = self.hit(ctx.store, p.world, tol);
         let mut select_on_up = None;
         match hit {
@@ -151,6 +165,10 @@ impl Tools {
                 rotate_elements(self, ctx, &frame, &origins, delta);
                 State::Rotating { frame, start_angle, origins }
             }
+            State::Segment(mut drag) => {
+                self.segment_drag(&mut drag, p, ctx);
+                State::Segment(drag)
+            }
             other => other,
         };
     }
@@ -195,12 +213,13 @@ impl Tools {
         }
     }
 
-    pub(crate) fn select_up(&mut self, _p: PointerInfo, ctx: &mut Ctx) {
+    pub(crate) fn select_up(&mut self, p: PointerInfo, ctx: &mut Ctx) {
         let state = std::mem::replace(&mut self.state, State::Idle);
         match state {
             State::Pressing { select_on_up: Some(id), .. } => {
                 self.selection = vec![id];
             }
+            State::Segment(drag) => self.segment_up(drag, p, ctx),
             State::Moving { origins, .. } => {
                 let changed: Vec<ElementId> = origins.into_iter().map(|(id, _)| id).collect();
                 self.release(ctx, &changed);
@@ -226,7 +245,8 @@ impl Tools {
         if self.editor.tx_changed()
             && let Some((t, pts)) = arrow.and_then(|a| arrows::elbow(ctx.store, a, arrows::RELEASE_OBSTACLE_LIMIT))
         {
-            arrows::write_route(&mut self.editor, ctx.store, id, t, pts);
+            let waypoints = arrow.map_or_else(Vec::new, |a| a.waypoints.clone());
+            arrows::write_path(&mut self.editor, ctx.store, id, t, pts, waypoints);
         }
     }
 

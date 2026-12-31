@@ -127,6 +127,11 @@ impl Editor {
         self.tx.as_ref().is_some_and(|tx| !tx.changes.is_empty())
     }
 
+    /// Whether the open transaction would leave everything as it found it.
+    pub fn tx_is_noop(&self) -> bool {
+        self.tx.as_ref().is_none_or(|tx| tx.changes.iter().all(|c| c.before == c.after))
+    }
+
     /// The value `tag` of `id` had before the open transaction first wrote it. `None` when
     /// it hasn't, and for elements the transaction created.
     pub fn tx_before(&self, id: ElementId, tag: FieldTag) -> Option<&Field> {
@@ -238,7 +243,7 @@ impl Editor {
         let stamp = op.stamp();
         store.apply(&op);
         self.outbox.push(op);
-        if matches!(tag, FieldTag::Transform | FieldTag::Points | FieldTag::Deleted) {
+        if is_path_tag(tag) || tag == FieldTag::Deleted {
             self.moved.push(id);
         }
         if !record {
@@ -322,39 +327,41 @@ impl Editor {
         // Elements whose path came back, and those where part of it was someone else's.
         let mut paths = HashSet::new();
         let mut partial = HashSet::new();
-        let iter: Box<dyn Iterator<Item = &FieldChange>> =
-            if undo { Box::new(entry.changes.iter().rev()) } else { Box::new(entry.changes.iter()) };
-        for ch in iter {
+        for group in write_groups(store, entry, undo) {
             // Elements can vanish under us (snapshot resync after a Nack rolled back
             // their Create, or a placeholder never materialised): skip those changes.
-            let Some(el) = store.doc.get(ch.id).filter(|e| !e.is_placeholder()) else { continue };
-            let tag = ch.before.tag();
-            let path = matches!(tag, FieldTag::Transform | FieldTag::Points);
+            let id = entry.changes[group[0]].id;
+            let Some(el) = store.doc.get(id).filter(|e| !e.is_placeholder()) else { continue };
             // Never clobber a newer write by someone else.
-            if let Some(cur) = el.stamps.get(tag)
-                && cur.client != self.client
-                && *cur > ch.stamp
-            {
-                if path {
-                    partial.insert(ch.id);
+            let superseded = group.iter().any(|&i| {
+                let ch = &entry.changes[i];
+                el.stamps.get(ch.before.tag()).is_some_and(|cur| cur.client != self.client && *cur > ch.stamp)
+            });
+            if superseded {
+                if is_path_tag(entry.changes[group[0]].before.tag()) {
+                    partial.insert(id);
                 }
                 continue;
             }
-            let value = if undo { ch.before.clone() } else { ch.after.clone() };
-            if path || value == Field::Deleted(false) {
-                paths.insert(ch.id);
+            for i in group {
+                let ch = &entry.changes[i];
+                let tag = ch.before.tag();
+                let value = if undo { ch.before.clone() } else { ch.after.clone() };
+                if is_path_tag(tag) || value == Field::Deleted(false) {
+                    paths.insert(id);
+                }
+                let op = xtt_doc::ops::set(&mut store.doc, self.client, id, value);
+                let stamp = op.stamp();
+                store.apply(&op);
+                self.outbox.push(op);
+                if is_path_tag(tag) || tag == FieldTag::Deleted {
+                    self.moved.push(id);
+                }
+                if !touched.contains(&id) {
+                    touched.push(id);
+                }
+                applied.push(FieldChange { stamp, ..ch.clone() });
             }
-            let op = xtt_doc::ops::set(&mut store.doc, self.client, ch.id, value);
-            let stamp = op.stamp();
-            store.apply(&op);
-            self.outbox.push(op);
-            if path || tag == FieldTag::Deleted {
-                self.moved.push(ch.id);
-            }
-            if !touched.contains(&ch.id) {
-                touched.push(ch.id);
-            }
-            applied.push(FieldChange { stamp, ..ch.clone() });
         }
         if cancelling {
             self.restored.extend(partial.iter().map(|&id| (id, true)));
@@ -375,6 +382,42 @@ impl Editor {
         }
         (applied, touched)
     }
+}
+
+/// The fields that make up a path.
+fn is_path_tag(tag: FieldTag) -> bool {
+    matches!(tag, FieldTag::Transform | FieldTag::Points | FieldTag::Waypoints)
+}
+
+/// The changes of `entry` in the order to write them back (backwards for an undo), as groups
+/// that are written together or not at all. An arrow's path fields are one group, in the
+/// order every path write uses: two people's stamps then compare the same way for each field.
+fn write_groups(store: &Store, entry: &Entry, undo: bool) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::with_capacity(entry.changes.len());
+    let mut arrows: HashMap<ElementId, usize> = HashMap::new();
+    for n in 0..entry.changes.len() {
+        let i = if undo { entry.changes.len() - 1 - n } else { n };
+        let ch = &entry.changes[i];
+        let arrow = is_path_tag(ch.before.tag())
+            && store.doc.get(ch.id).is_some_and(|e| e.kind == ElementKind::Arrow);
+        match arrows.get(&ch.id) {
+            Some(&g) if arrow => groups[g].push(i),
+            _ => {
+                if arrow {
+                    arrows.insert(ch.id, groups.len());
+                }
+                groups.push(vec![i]);
+            }
+        }
+    }
+    for &g in arrows.values() {
+        groups[g].sort_by_key(|&i| match entry.changes[i].before.tag() {
+            FieldTag::Transform => 0,
+            FieldTag::Points => 1,
+            _ => 2,
+        });
+    }
+    groups
 }
 
 /// `el`'s current value of `field`'s tag equals `field`, without copying the current value.
