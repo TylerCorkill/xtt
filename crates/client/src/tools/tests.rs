@@ -1624,3 +1624,139 @@ fn eraser_hits_the_curve_of_an_elbow_arrow() {
     h.up(mid.x, mid.y, NONE);
     assert!(!h.store.doc.get(id).unwrap().is_live());
 }
+
+// ───────────────────────── Straight / Elbow ─────────────────────────
+
+impl H {
+    fn choose(&mut self, routing: Routing) {
+        let mut ctx = Ctx { store: &mut self.store, camera: &mut self.cam };
+        self.tools.set_style(&mut ctx, Field::Routing(routing));
+    }
+    /// A straight arrow with no bends, its points on the two on-screen ends given.
+    fn assert_straight(&self, id: ElementId) -> [Point; 2] {
+        let e = self.el(id);
+        assert_eq!((e.routing, e.points.len(), e.transform.rotation), (Routing::Straight, 2, 0.0), "{e:?}");
+        arrows::path_ends(&e).unwrap()
+    }
+}
+
+#[test]
+fn switching_an_attached_arrow_each_way() {
+    let (mut h, a, b, arrow) = linked();
+    h.click_select(&[arrow]);
+    let elbow = h.el(arrow);
+    h.choose(Routing::Straight);
+    let [from, to] = h.assert_straight(arrow);
+    // Both ends aimed at the other shape again, 4 units off each outline.
+    assert!((from.x - (h.t_of(a).x + h.t_of(a).w)).abs() <= arrows::BIND_GAP + 0.5, "{from:?}");
+    assert!((h.t_of(b).x - to.x).abs() <= arrows::BIND_GAP + 0.5, "{to:?}");
+    assert_eq!(h.ends(arrow), (Some(a), Some(b)));
+    h.choose(Routing::Elbow);
+    h.assert_elbow(arrow);
+    assert_eq!(h.el(arrow).points, elbow.points);
+    assert_eq!(h.el(arrow).transform, elbow.transform);
+}
+
+#[test]
+fn a_free_ended_arrow_keeps_its_ends() {
+    let mut h = H::new();
+    let id = h.arrow(Tool::Arrow, &[(100.0, 100.0), (400.0, 300.0)]);
+    h.click_select(&[id]);
+    let ends = arrows::path_ends(&h.el(id)).unwrap();
+    h.choose(Routing::Straight);
+    assert_eq!(h.assert_straight(id), ends);
+    h.choose(Routing::Elbow);
+    h.assert_elbow(id);
+    assert_eq!(arrows::path_ends(&h.el(id)).unwrap(), ends);
+}
+
+#[test]
+fn a_rotated_arrow_is_switched_from_its_on_screen_ends() {
+    let mut h = H::new();
+    let id = h.arrow(Tool::Arrow, &[(100.0, 100.0), (400.0, 100.0)]);
+    h.click_select(&[id]);
+    h.straighten(id);
+    let turned = Transform { rotation: std::f32::consts::FRAC_PI_2, ..h.t_of(id) };
+    h.tools.editor.set(&mut h.store, id, Field::Transform(turned));
+    let ends = arrows::path_ends(&h.el(id)).unwrap();
+    assert!((ends[0].x - ends[1].x).abs() < 1e-3, "upright on screen: {ends:?}");
+    h.choose(Routing::Elbow);
+    h.assert_elbow(id);
+    assert_eq!(h.t_of(id).rotation, 0.0);
+    for (got, want) in arrows::path_ends(&h.el(id)).unwrap().into_iter().zip(ends) {
+        assert!(approx(got.x, want.x) && approx(got.y, want.y), "{got:?} {want:?}");
+    }
+}
+
+#[test]
+fn a_mixed_selection_changes_only_its_arrows_in_one_undo_step() {
+    let (mut h, a, b, arrow) = linked();
+    let other = h.arrow(Tool::Arrow, &[(100.0, 500.0), (400.0, 600.0)]);
+    h.click_select(&[other]);
+    h.choose(Routing::Straight);
+    h.click_select(&[a, b, arrow, other]);
+    h.tools.take_ops();
+    let before = [a, b, arrow, other].map(|id| h.el(id));
+    h.choose(Routing::Straight);
+    let ops = h.tools.take_ops();
+    assert!(!ops.is_empty() && ops.iter().all(|o| o.id() == arrow), "only the elbow arrow: {ops:?}");
+    h.assert_straight(arrow);
+    // One undo restores the old routing and points.
+    h.cmd(Command::Undo);
+    for old in before {
+        let now = h.el(old.id);
+        assert_eq!((now.routing, now.transform, &now.points), (old.routing, old.transform, &old.points));
+    }
+}
+
+#[test]
+fn a_locked_arrow_keeps_its_routing() {
+    let (mut h, _, _, arrow) = linked();
+    let other = h.arrow(Tool::Arrow, &[(100.0, 500.0), (400.0, 600.0)]);
+    h.tools.editor.set(&mut h.store, arrow, Field::Locked(true));
+    h.click_select(&[arrow, other]);
+    let locked = h.el(arrow);
+    h.choose(Routing::Straight);
+    h.assert_straight(other);
+    assert_eq!(h.el(arrow).routing, Routing::Elbow);
+    assert_eq!(h.el(arrow).points, locked.points);
+}
+
+#[test]
+fn a_self_loop_stays_elbow_while_other_arrows_switch() {
+    let mut h = H::new();
+    let a = h.rect(100.0, 100.0, 200.0, 200.0);
+    let looped = h.arrow(Tool::Arrow, &[(200.0, 100.0), (500.0, 40.0), (300.0, 200.0)]);
+    assert_eq!(h.ends(looped), (Some(a), Some(a)));
+    assert!(arrows::is_self_loop(&h.store, &h.el(looped)));
+    let other = h.arrow(Tool::Arrow, &[(500.0, 500.0), (700.0, 600.0)]);
+    h.click_select(&[looped, other]);
+    let before = h.el(looped);
+    h.choose(Routing::Straight);
+    h.assert_straight(other);
+    assert_eq!((h.el(looped).routing, h.el(looped).points), (Routing::Elbow, before.points));
+}
+
+#[test]
+fn choosing_the_routing_an_arrow_already_has_does_nothing() {
+    let (mut h, _, _, arrow) = linked();
+    h.click_select(&[arrow]);
+    h.cmd(Command::Undo);
+    h.cmd(Command::Redo);
+    h.tools.take_ops();
+    h.choose(Routing::Elbow);
+    assert!(h.tools.take_ops().is_empty());
+    // No step of its own: one undo still takes back the drawing.
+    h.cmd(Command::Undo);
+    assert!(h.store.doc.get_live(arrow).is_none());
+}
+
+#[test]
+fn the_arrow_type_is_not_remembered_for_new_arrows() {
+    let mut h = H::new();
+    let first = h.arrow(Tool::Arrow, &[(100.0, 100.0), (400.0, 300.0)]);
+    h.click_select(&[first]);
+    h.choose(Routing::Straight);
+    let next = h.arrow(Tool::Arrow, &[(100.0, 500.0), (400.0, 700.0)]);
+    assert_eq!(h.el(next).routing, Routing::Elbow);
+}

@@ -59,6 +59,45 @@ pub fn elbow(store: &Store, arrow: &Element) -> Option<(Transform, Vec<Point>)> 
     Some(path_from_abs(&route(start, finish, same_shape), 0.0))
 }
 
+/// An elbow arrow with both ends on one live shape: it loops, so it can't be made straight.
+pub fn is_self_loop(store: &Store, e: &Element) -> bool {
+    is_elbow(e) && e.bindings.start == e.bindings.end && live(store, e.bindings.start).is_some()
+}
+
+/// Switch the selected, unlocked arrows to `routing` and draw their paths again, as one undo
+/// step. Arrows that already have it are left alone, and so are self-loops.
+pub(crate) fn set_routing(tools: &mut Tools, ctx: &mut Ctx, routing: Routing) {
+    let changing: Vec<Element> = tools
+        .selected_elements(ctx.store)
+        .into_iter()
+        .filter(|e| e.kind == ElementKind::Arrow && !e.locked && e.routing != routing)
+        .filter(|e| !is_self_loop(ctx.store, e))
+        .cloned()
+        .collect();
+    if changing.is_empty() {
+        return;
+    }
+    tools.editor.begin();
+    for mut arrow in changing {
+        arrow.routing = routing;
+        let path = match routing {
+            Routing::Elbow => elbow(ctx.store, &arrow),
+            // The two on-screen ends, then bound ones aimed again with the gap.
+            Routing::Straight => path_ends(&arrow).map(|ends| {
+                (arrow.transform, arrow.points) = path_from_abs(&ends, 0.0);
+                routed(ctx.store, &arrow).unwrap_or((arrow.transform, arrow.points.clone()))
+            }),
+        };
+        let Some((t, pts)) = path else { continue };
+        tools.editor.set(ctx.store, arrow.id, Field::Routing(routing));
+        tools.editor.set(ctx.store, arrow.id, Field::Waypoints(Vec::new()));
+        tools.editor.set(ctx.store, arrow.id, Field::Transform(t));
+        tools.editor.set(ctx.store, arrow.id, Field::Points(pts));
+    }
+    tools.reroute_moved(ctx);
+    tools.editor.commit();
+}
+
 /// Geometry for `arrow` with endpoints snapped to its bound shapes' outlines.
 /// None when the arrow has no live bindings.
 pub fn routed(store: &Store, arrow: &Element) -> Option<(Transform, Vec<Point>)> {

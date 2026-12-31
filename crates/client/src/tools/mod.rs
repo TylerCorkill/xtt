@@ -27,7 +27,7 @@ use crate::store::Store;
 use edit::Editor;
 use geom::*;
 use xtt_doc::geom::{height_for_label, label_box};
-use xtt_doc::{Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, StrokeStyle, Transform};
+use xtt_doc::{Arrowheads, ClientId, Color, Element, ElementId, ElementKind, Field, Point, Routing, StrokeStyle, Transform};
 use xtt_protocol::Rect;
 
 pub use commands::{Command, command_for_key};
@@ -310,6 +310,8 @@ pub struct Style {
     /// Shown for selected arrows only: new arrows take their heads from the arrow tool
     /// ([`Tool::arrowheads`]), not from here.
     pub arrowheads: Arrowheads,
+    /// Shown for selected arrows only: new arrows are always elbow.
+    pub routing: Routing,
 }
 
 impl Default for Style {
@@ -322,6 +324,7 @@ impl Default for Style {
             opacity: 1.0,
             font_size: 20.0,
             arrowheads: Arrowheads::default(),
+            routing: Routing::default(),
         }
     }
 }
@@ -336,6 +339,7 @@ impl Style {
             opacity: e.opacity,
             font_size: e.font_size,
             arrowheads: e.arrowheads,
+            routing: e.routing,
         }
     }
     /// Initial style fields for a new element of `kind`. The default fill is for box shapes
@@ -643,6 +647,12 @@ impl Tools {
 
     /// Change a style field: updates the current style and the selection (one undo step).
     pub fn set_style(&mut self, ctx: &mut Ctx, field: Field) {
+        // Changes paths, and isn't remembered for new arrows (they are always elbow).
+        if let Field::Routing(r) = field {
+            arrows::set_routing(self, ctx, r);
+            self.touch();
+            return;
+        }
         self.style.apply(&field);
         let arrows_only = matches!(field, Field::Arrowheads(_));
         let ids: Vec<ElementId> = self

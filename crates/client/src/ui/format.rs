@@ -2,7 +2,7 @@
 
 use crate::net::{ConnState, Denied};
 use crate::tools::Tool;
-use xtt_doc::{Arrowheads, Color, ElementKind, Field, StrokeStyle};
+use xtt_doc::{Arrowheads, Color, ElementKind, Field, Routing, StrokeStyle};
 
 /// `#rrggbbaa` / `#rrggbb` → Color.
 pub fn parse_hex_color(s: &str) -> Option<Color> {
@@ -124,6 +124,11 @@ pub fn style_field(style: &str, value: &str) -> Option<Field> {
         }),
         "font" => Field::FontSize(value.parse().ok()?),
         "opacity" => Field::Opacity((value.parse::<f32>().ok()? / 100.0).clamp(0.0, 1.0)),
+        "routing" => Field::Routing(match value {
+            "straight" => Routing::Straight,
+            "elbow" => Routing::Elbow,
+            _ => return None,
+        }),
         "arrowheads" => Field::Arrowheads(match value {
             "none" => Arrowheads::NONE,
             "start" => Arrowheads::START,
@@ -145,6 +150,14 @@ pub fn arrowheads_value(a: Arrowheads) -> &'static str {
     }
 }
 
+/// `data-value` of the arrow type segment showing `r`.
+pub fn routing_value(r: Routing) -> &'static str {
+    match r {
+        Routing::Straight => "straight",
+        Routing::Elbow => "elbow",
+    }
+}
+
 pub fn dash_value(s: StrokeStyle) -> &'static str {
     match s {
         StrokeStyle::Solid => "solid",
@@ -160,7 +173,8 @@ pub fn num_value(v: f32) -> String {
 
 /// Style-panel groups relevant to these element kinds (DESIGN.md: `font` only for
 /// text/sticky and selected shapes, for their label; `fill` not for line/arrow/pen/text). `layers`/`actions` need a selection, and
-/// so does `arrowheads` (selected arrows; the arrow tool's variant decides new arrows' heads).
+/// so do `routing` and `arrowheads` (selected arrows; new arrows are elbow, and the arrow
+/// tool's variant decides their heads).
 pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static str> {
     let mut g = Vec::new();
     let all = |f: fn(ElementKind) -> bool| !kinds.is_empty() && kinds.iter().all(|k| f(*k));
@@ -180,6 +194,7 @@ pub fn style_groups(kinds: &[ElementKind], has_selection: bool) -> Vec<&'static 
         g.push("dash");
     }
     if has_selection && any(|k| k == ElementKind::Arrow) {
+        g.push("routing");
         g.push("arrowheads");
     }
     // Selected shapes size their label (drawing a shape doesn't need the control).
@@ -262,6 +277,55 @@ mod tests {
         assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true).contains(&"arrowheads"));
         assert!(!style_groups(&[ElementKind::Arrow], false).contains(&"arrowheads"));
         assert!(!style_groups(&[ElementKind::Line], true).contains(&"arrowheads"));
+    }
+
+    #[test]
+    fn routing_style() {
+        for (v, r) in [("straight", Routing::Straight), ("elbow", Routing::Elbow)] {
+            assert_eq!(style_field("routing", v), Some(Field::Routing(r)));
+            assert_eq!(routing_value(r), v);
+        }
+        assert_eq!(style_field("routing", "curved"), None);
+        // Only for a selection that has an arrow: not for the arrow tool alone.
+        assert!(style_groups(&[ElementKind::Arrow], true).contains(&"routing"));
+        assert!(style_groups(&[ElementKind::Rectangle, ElementKind::Arrow], true).contains(&"routing"));
+        assert!(!style_groups(&[ElementKind::Arrow], false).contains(&"routing"));
+        assert!(!style_groups(&[ElementKind::Line], true).contains(&"routing"));
+    }
+
+    #[test]
+    fn routing_panel_states() {
+        use crate::store::Store;
+        use crate::tools::Style;
+        use crate::ui::{selection_style, straight_disabled};
+        use xtt_doc::{Bindings, Document, Element, ops};
+
+        let mut store = Store::default();
+        let mut d = Document::new();
+        let mut make = |kind, fields| {
+            let op = ops::create(&mut d, 1, kind, fields);
+            store.apply(&op);
+            op.id()
+        };
+        let rect = make(ElementKind::Rectangle, vec![]);
+        let straight = make(ElementKind::Arrow, vec![]);
+        let elbow = make(ElementKind::Arrow, vec![Field::Routing(Routing::Elbow)]);
+        let on_rect = Field::Bindings(Bindings { start: Some(rect), end: Some(rect) });
+        let looped = make(ElementKind::Arrow, vec![on_rect.clone(), Field::Routing(Routing::Elbow)]);
+        // Straight already, with both ends on one shape: not a self-loop.
+        let flat = make(ElementKind::Arrow, vec![on_rect]);
+        let els = |ids: &[_]| ids.iter().map(|&id| store.doc.get_live(id).unwrap()).collect::<Vec<&Element>>();
+
+        let (s, m) = selection_style(&els(&[rect, elbow]), Style::default());
+        assert_eq!((s.routing, m.routing), (Routing::Elbow, false), "the first arrow's, other kinds ignored");
+        assert!(selection_style(&els(&[straight, elbow]), Style::default()).1.routing);
+        assert_eq!(selection_style(&els(&[straight]), Style::default()).0.routing, Routing::Straight);
+
+        assert!(straight_disabled(&store, &els(&[looped])));
+        assert!(straight_disabled(&store, &els(&[rect, looped])));
+        for ids in [vec![looped, elbow], vec![looped, straight], vec![flat], vec![elbow], vec![rect], vec![]] {
+            assert!(!straight_disabled(&store, &els(&ids)), "{ids:?}");
+        }
     }
 
     #[test]

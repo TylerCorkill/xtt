@@ -9,7 +9,8 @@ pub mod format;
 #[cfg(target_arch = "wasm32")]
 pub mod dom;
 
-use crate::tools::Style;
+use crate::store::Store;
+use crate::tools::{Style, arrows};
 use xtt_doc::Element;
 
 /// Which style properties differ across the selection (→ no swatch pressed).
@@ -22,6 +23,13 @@ pub struct Mixed {
     pub font: bool,
     pub opacity: bool,
     pub arrowheads: bool,
+    pub routing: bool,
+}
+
+/// Whether the Straight button is disabled: there are selected arrows, all self-loops.
+pub fn straight_disabled(store: &Store, els: &[&Element]) -> bool {
+    let mut arrows = els.iter().filter(|e| e.kind == xtt_doc::ElementKind::Arrow).peekable();
+    arrows.peek().is_some() && arrows.all(|e| arrows::is_self_loop(store, e))
 }
 
 /// Style shown by the panel for a selection: first element's values + mixed flags.
@@ -29,11 +37,15 @@ pub fn selection_style(els: &[&Element], fallback: Style) -> (Style, Mixed) {
     let Some(first) = els.first() else { return (fallback, Mixed::default()) };
     let mut s = Style::from_element(first);
     let mut m = Mixed::default();
-    // Arrowheads: the first arrow's, mixed only among arrows.
+    // Arrowheads and routing: the first arrow's, mixed only among arrows.
     let mut arrows = els.iter().filter(|e| e.kind == xtt_doc::ElementKind::Arrow);
     if let Some(a) = arrows.next() {
         s.arrowheads = a.arrowheads;
-        m.arrowheads = arrows.any(|e| e.arrowheads != a.arrowheads);
+        s.routing = a.routing;
+        for e in arrows {
+            m.arrowheads |= e.arrowheads != a.arrowheads;
+            m.routing |= e.routing != a.routing;
+        }
     }
     for e in &els[1..] {
         m.stroke |= e.stroke_color != s.stroke_color;
