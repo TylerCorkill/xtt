@@ -11,6 +11,7 @@
 
 mod flowchart;
 mod geometry;
+mod hardware;
 mod search;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -28,7 +29,7 @@ pub const LABEL_BELOW_WIDTH: f32 = 160.0;
 /// Every pack, in the order menus and search list them. When a pack is added, it keeps the
 /// mock's order: flowchart, UML, databases, systems and cloud, networks and security,
 /// hardware, theory, process and wireframe.
-pub const PACKS: &[Pack] = &[flowchart::PACK];
+pub const PACKS: &[Pack] = &[flowchart::PACK, hardware::PACK];
 
 /// A group of shapes.
 #[derive(Debug)]
@@ -100,7 +101,8 @@ pub struct ShapeDef {
     pub width: f32,
     pub height: f32,
     /// Closed contours that don't overlap; the shape is their union. Filled, stroked (unless
-    /// `edges` says otherwise), hit and attached to. Empty: the shape is only `lines`.
+    /// `edges` says otherwise), hit and attached to. Empty: the shape is only `lines`, and its
+    /// whole box is hit and attached to.
     pub outline: &'static [Seg],
     /// What is stroked of an outline that is filled but not fully stroked. `None`: all of it.
     pub edges: Option<&'static [Seg]>,

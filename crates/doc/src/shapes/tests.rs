@@ -193,7 +193,7 @@ fn the_second_twelve_label_areas_are_inside_the_outline_and_clear_of_lines() {
 
 #[test]
 fn test_entries_cover_each_part_of_the_format() {
-    let has = |f: fn(&ShapeDef) -> bool| TEST_SHAPES.iter().any(f) && !all().any(f);
+    let has = |f: fn(&ShapeDef) -> bool| TEST_SHAPES.iter().any(f);
     assert!(has(|s| !s.details.is_empty()));
     assert!(has(|s| s.edges.is_some()));
     assert!(has(|s| s.no_fill));

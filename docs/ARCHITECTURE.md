@@ -41,6 +41,15 @@ and its line in `shapes::PACKS`, in the order given there. The tests in `shapes/
 over every entry. Ids are permanent once released. Entries that exist only for tests are in
 `shapes/testing.rs` (feature `testing`).
 
+Settings for entries that don't follow the general rules:
+* **Points only** (`pins_only`, such as the logic gates): arrows attach only at `pins`. An end
+  dropped on, inside or near the shape is pinned to the nearest one, and an unpinned end leaves
+  from one too. A point may be off the outline, at the end of an extra line (a lead).
+* **No label** (`Label::None`): no editor opens, and the style panel hides Font size when every
+  selected element is such a shape.
+* **No outline** (an empty `outline`, such as ground and power): the shape is only lines, so
+  nothing is filled, and its whole box is what is clicked and attached to.
+
 ### Shape catalogue size
 Brotli bytes of the board page's assets (`index.html` and the `/_astro/` files it loads) after
 `make dist`, with the flowchart pack as is and with its `SHAPES` emptied (measured 30 December

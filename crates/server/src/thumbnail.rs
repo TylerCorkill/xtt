@@ -835,7 +835,8 @@ mod tests {
                 let g = def.geometry(Rect::from(&e.transform), fit.world(0.5)).unwrap();
                 let svg = render(std::slice::from_ref(&e)).unwrap();
                 let outline = format!(r##"<path d="{}" fill="#ff0000" class="i""##, d_of(&g.outline));
-                assert!(svg.contains(&outline), "{} {w} {h}: {svg}", def.id);
+                // A shape made only of lines, such as Ground, has nothing to fill.
+                assert!(g.outline.is_empty() || svg.contains(&outline), "{} {w} {h}: {svg}", def.id);
                 if !g.lines.is_empty() {
                     let lines = format!(r#"<path d="{}" fill="none" class="i""#, d_of(&g.lines));
                     assert!(svg.contains(&lines), "{}: {svg}", def.id);
@@ -888,6 +889,21 @@ mod tests {
         // Filled whole and unstroked, then the two edges alone.
         assert!(svg.contains(r##"Z" fill="#ff0000"/><path d="M"##), "{svg}");
         assert_eq!(svg.matches(r#"class="i""#).count(), 1, "{svg}");
+    }
+
+    #[test]
+    fn a_shape_with_only_lines_has_no_fill_and_a_gate_takes_no_label() {
+        let mut e = library("hw.ground", 48.0, 48.0);
+        e.fill_color = Color([255, 0, 0, 255]);
+        let svg = render(&[e]).unwrap();
+        assert!(!svg.contains("#ff0000") && svg.contains(r#"fill="none""#), "{svg}");
+        let mut e = library("hw.and", 96.0, 64.0);
+        e.fill_color = Color([255, 0, 0, 255]);
+        e.text = "typed".into();
+        let svg = render(&[e]).unwrap();
+        // The body filled, the leads not, and no text.
+        assert_eq!(svg.matches("#ff0000").count(), 1, "{svg}");
+        assert!(svg.contains(r#"fill="none""#) && !svg.contains("typed"), "{svg}");
     }
 
     #[test]

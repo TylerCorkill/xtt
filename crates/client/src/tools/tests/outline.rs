@@ -134,7 +134,10 @@ fn an_elbow_arrow_ends_on_an_attachment_point_of_every_shape() {
             let path = route(end, end, true);
             assert_on_a_point(&path, 0, &e);
             assert_on_a_point(&path, 1, &e);
-            assert_ne!(path[0], path[path.len() - 1], "{}", d.id);
+            // With one point, such as Ground, a loop has nowhere else to come back to.
+            if d.pins.len() != 1 {
+                assert_ne!(path[0], path[path.len() - 1], "{}", d.id);
+            }
         }
     }
 }

@@ -1906,6 +1906,7 @@ mod ends;
 mod finish;
 mod pins;
 mod follow;
+mod hardware;
 mod segment_drag;
 mod segments;
 mod shift;
