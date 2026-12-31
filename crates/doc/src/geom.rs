@@ -559,6 +559,9 @@ pub fn label_box(el: &Element) -> Option<(Point, Point)> {
         if def.sections.is_some() {
             return Some(sections_box(el));
         }
+        if let Some(cells) = def.cells {
+            return cells_box(def, cells, el);
+        }
         return shape_label_box(def, el);
     }
     let t = &el.transform;
@@ -690,6 +693,19 @@ fn sections_box(el: &Element) -> (Point, Point) {
     let size = Point { x: (t.w.abs() - 2.0 * pad).max(1.0), y: (t.h.abs() - 2.0 * SECTION_PAD).max(1.0) };
     let origin = Point { x: t.x.min(t.x + t.w) + pad, y: t.y.min(t.y + t.h) + SECTION_PAD };
     (origin, size)
+}
+
+/// [`label_box`] of a shape with cells, where its text is edited: upright, centred on the
+/// cells and as wide as the shape.
+fn cells_box(def: &ShapeDef, cells: shapes::Cells, el: &Element) -> Option<(Point, Point)> {
+    let t = Rect::from(&el.transform);
+    let a = Rect { y: cells.area.y, h: cells.area.h, x: 0.0, w: def.width };
+    let k = t.h.abs() / def.height;
+    let area = Rect { x: t.x.min(t.x + t.w), y: t.y.min(t.y + t.h) + a.y * k, w: t.w.abs(), h: a.h * k };
+    [area.x, area.y, area.w, area.h]
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| upright(el, area, Point { x: area.w.max(1.0), y: area.h.max(1.0) }))
 }
 
 /// Width at which an arrow's label wraps (world units, whatever the font size).
@@ -992,7 +1008,8 @@ fn shape_label_box(def: &ShapeDef, el: &Element) -> Option<(Point, Point)> {
         }
         Label::Centred(_) | Label::TopLeft(_) => {
             let area = def.label_area(Rect::from(t))?;
-            let inset = 2.0 * LABEL_PADDING + sw;
+            // A tight area takes no padding at all.
+            let inset = if def.band == Band::Tight { 0.0 } else { 2.0 * LABEL_PADDING + sw };
             // A band has no padding above or below its one line.
             let inset_y = if def.band == Band::None { inset } else { 0.0 };
             let size = Point { x: (area.w - inset).max(1.0), y: (area.h - inset_y).max(1.0) };
@@ -1057,6 +1074,9 @@ pub fn height_for_label(el: &Element, label_h: f32) -> f32 {
     if let Some(def) = shapes::of(el) {
         if def.sections.is_some() {
             return label_h + 2.0 * SECTION_PAD;
+        }
+        if def.cells.is_some() {
+            return el.transform.h.abs();
         }
         let area_h = label_h + 2.0 * LABEL_PADDING + el.stroke_width.max(0.0);
         let sized = if def.own_label_sizing || def.band != Band::None { None } else { def.height_for_area(area_h) };

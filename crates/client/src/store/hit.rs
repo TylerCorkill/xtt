@@ -113,7 +113,10 @@ impl<'a> HitTest<'a> {
             if shapes::is_frame(e) {
                 return title_area(e);
             }
-            let shown = !e.text.is_empty() && (e.kind != ElementKind::Arrow || !e.text.trim().is_empty());
+            // A shape with cells is hit by what it draws, not by where its text is edited.
+            let shown = !e.text.is_empty()
+                && (e.kind != ElementKind::Arrow || !e.text.trim().is_empty())
+                && shapes::of(e).is_none_or(|d| d.cells.is_none());
             if shown { label_box(e) } else { None }
         });
         label.is_some_and(|b| in_rect(b, p))
@@ -130,8 +133,8 @@ impl<'a> HitTest<'a> {
         if let Some(def) = shapes::of(e) {
             // A heavy line reaches half a stroke further.
             let heavy = if def.heavy.is_empty() { 0.0 } else { e.stroke_width.max(0.0) / 2.0 };
-            // A shape with no outline is its box.
-            if def.outline.is_empty() {
+            // A shape with no outline, or one that isn't drawn, is its box.
+            if def.outline.is_empty() || def.unseen_outline {
                 return in_box(reach);
             }
             if !in_box(reach + heavy) {
@@ -210,7 +213,7 @@ fn near(paths: &[Path], p: Point, reach: f32) -> bool {
 /// world units or a quarter of the tolerance.
 fn shape_geometry(def: &ShapeDef, e: &Element, tolerance: f32) -> Option<Geometry> {
     let flat = if tolerance > 0.0 { (tolerance / 4.0).min(0.25) } else { 0.25 };
-    def.geometry(Rect { x: 0.0, y: 0.0, w: e.transform.w, h: e.transform.h }, flat)
+    def.geometry_with(Rect { x: 0.0, y: 0.0, w: e.transform.w, h: e.transform.h }, flat, &e.text)
 }
 
 /// Is the local point `l` on the library shape with paths `g`? Several contours are hit as their union,
@@ -218,8 +221,9 @@ fn shape_geometry(def: &ShapeDef, e: &Element, tolerance: f32) -> Option<Geometr
 /// they are hit like a filled shape whether or not the shape is filled.
 fn hit_shape(g: &Geometry, l: Point, reach: f32, filled: bool) -> bool {
     let inside = |paths: &[Path]| paths.iter().any(|c| point_in_polygon(l, &c.points));
-    (filled && inside(&g.outline))
+    (filled && (inside(&g.outline) || inside(&g.boxes)))
         || inside(&g.details)
+        || near(&g.boxes, l, reach)
         || near(&g.outline, l, reach)
         || near(&g.lines, l, reach)
         || near(&g.details, l, reach)

@@ -19,6 +19,7 @@ mod catalogue_tests;
 #[cfg(test)]
 mod library_tests;
 pub mod paths;
+mod cells;
 mod sections;
 pub mod style;
 pub mod text;

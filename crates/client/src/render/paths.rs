@@ -510,13 +510,14 @@ fn world_geometry(def: &ShapeDef, el: &Element, grow: f32, tol: f32) -> Option<G
     let held = !def.fixed_x.is_empty() || !def.fixed_y.is_empty();
     let by = if held { 0.0 } else { grow };
     let (w, h) = (t.w.abs() + 2.0 * by, t.h.abs() + 2.0 * by);
-    let mut g = def.geometry(Rect { x: c.x - w * 0.5, y: c.y - h * 0.5, w, h }, tol)?;
+    let mut g = def.geometry_with(Rect { x: c.x - w * 0.5, y: c.y - h * 0.5, w, h }, tol, &el.text)?;
     if held && grow != 0.0 {
         g.outline.iter_mut().for_each(|path| grow_path(path, grow));
     }
     if t.rotation != 0.0 {
         let paths = g.outline.iter_mut().chain(g.edges.iter_mut().flatten()).chain(&mut g.lines);
-        let paths = paths.chain(&mut g.heavy).chain(&mut g.details);
+        let paths = paths.chain(&mut g.heavy).chain(&mut g.details).chain(&mut g.boxes);
+        let paths = paths.chain(g.letters.iter_mut().flat_map(|l| &mut l.paths));
         for p in paths.flat_map(|path| &mut path.points) {
             *p = rotate(*p, c, t.rotation);
         }
@@ -601,10 +602,14 @@ fn stroke_contour(mesh: &mut Mesh, path: &shapes::Path, style: StrokeStyle, widt
 fn tessellate_shape(mesh: &mut Mesh, def: &ShapeDef, el: &Element, tol: f32, theme: Theme) {
     let Some(g) = world_geometry(def, el, 0.0, tol) else { return };
     let stroke = with_opacity(theme.color(el.stroke_color), el.opacity);
-    fill_contours(mesh, &g.outline, with_opacity(theme.color(el.fill_color), el.opacity), tol);
+    let fill = with_opacity(theme.color(el.fill_color), el.opacity);
+    if !def.unseen_outline {
+        fill_contours(mesh, &g.outline, fill, tol);
+    }
+    fill_contours(mesh, &g.boxes, fill, tol);
     let sw = el.stroke_width;
     if sw > 0.0 {
-        for path in g.stroked().iter().chain(&g.lines) {
+        for path in g.stroked().iter().chain(&g.boxes).chain(&g.lines) {
             stroke_contour(mesh, path, el.stroke_style, sw, stroke, tol);
         }
         for path in &g.heavy {
@@ -612,6 +617,13 @@ fn tessellate_shape(mesh: &mut Mesh, def: &ShapeDef, el: &Element, tol: f32, the
         }
     }
     fill_contours(mesh, &g.details, stroke, tol);
+    // Letters are part of the drawing: always solid, with a pen of their own.
+    for letters in &g.letters {
+        let color = if letters.muted { with_opacity(theme.palette().muted, el.opacity) } else { stroke };
+        for path in &letters.paths {
+            stroke_contour(mesh, path, StrokeStyle::Solid, letters.width, color, tol);
+        }
+    }
 }
 
 /// A shape's divider from `a` to `b`, in its outline's colour, width and line style.

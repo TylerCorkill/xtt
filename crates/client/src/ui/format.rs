@@ -295,8 +295,12 @@ pub fn shape_icon(def: &ShapeDef) -> (String, String, String) {
     };
     let pad = 4.0;
     let view = format!("{} {} {} {}", -pad, -pad, def.width + 2.0 * pad, def.height + 2.0 * pad);
-    match def.geometry(bx, 0.5) {
-        Some(g) => (view, d(g.stroked()) + &d(&g.lines) + &d(&g.heavy) + &section_lines(def), d(&g.details)),
+    match def.geometry_with(bx, 0.5, def.starting_text) {
+        Some(g) => {
+            let letters: String = g.letters.iter().map(|l| d(&l.paths)).collect();
+            let lines = d(g.stroked()) + &d(&g.lines) + &d(&g.heavy) + &d(&g.boxes) + &letters;
+            (view, lines + &section_lines(def), d(&g.details))
+        }
         None => (view, String::new(), String::new()),
     }
 }

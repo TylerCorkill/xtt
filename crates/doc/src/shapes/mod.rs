@@ -9,18 +9,23 @@
 //! A pack is one file holding a `pub const PACK: Pack` and one line in [`PACKS`].
 //! Ids are saved in boards, so a released id is permanent.
 
+mod cells;
 mod fixed;
 mod flowchart;
 mod geometry;
 mod hardware;
+mod letters;
 mod search;
+mod theory;
 mod uml;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
 mod tests;
 
+pub use cells::{Cell, CellLayout, CellRule, CellValue, Cells, MAX_CELLS, MAX_CHAIN, MAX_COLUMNS, cell_values};
 pub use geometry::{Attachment, Geometry, MIN_TOLERANCE, Path, Rect};
+pub use letters::{BAR, Letter, Lettering};
 pub use search::search;
 
 use crate::geom::LabelAlign;
@@ -32,7 +37,7 @@ pub const LABEL_BELOW_WIDTH: f32 = 160.0;
 /// Every pack, in the order menus and search list them. When a pack is added, it keeps the
 /// mock's order: flowchart, UML, databases, systems and cloud, networks and security,
 /// hardware, theory, process and wireframe.
-pub const PACKS: &[Pack] = &[flowchart::PACK, uml::PACK, hardware::PACK];
+pub const PACKS: &[Pack] = &[flowchart::PACK, uml::PACK, hardware::PACK, theory::PACK];
 
 /// A group of shapes.
 #[derive(Debug)]
@@ -123,8 +128,8 @@ pub enum Band {
     /// double-click elsewhere inside acts as on empty board. It selects the shape when
     /// clicked, filled or not.
     Title,
-    /// Text as in [`Band::Fixed`], in an area that stretches with the box: a label area too
-    /// small to wrap in, such as a bus's shaft.
+    /// One line in an area that stretches with the box and takes no padding: a label area too
+    /// small to wrap in, such as a bus's shaft. A longer label runs on, centred.
     Tight,
 }
 
@@ -184,6 +189,18 @@ pub struct ShapeDef {
     /// Underline every line of the label or, with `sections`, the last line of the first
     /// section.
     pub underline: bool,
+    /// The font size a new element starts with; 0 for the current style's.
+    pub starting_size: f32,
+    /// Text that is part of the drawing, drawn as lines.
+    pub letters: &'static [Letter],
+    /// `details` are dots: they keep their proportions, scaling by the smaller of the two
+    /// resize factors.
+    pub round_details: bool,
+    /// The outline is only what arrows attach to: it is neither filled nor stroked, and the
+    /// whole box is hit.
+    pub unseen_outline: bool,
+    /// The text fills cells, one line each.
+    pub cells: Option<Cells>,
     /// A container, such as a cloud region or a trust boundary. Elbow arrows run through it,
     /// their ends attach to it only near its outline, and only its title area edits its
     /// label ([`crate::title::title_area`]).
@@ -216,6 +233,11 @@ impl ShapeDef {
         sections: None,
         starting_text: "",
         underline: false,
+        starting_size: 0.0,
+        letters: &[],
+        round_details: false,
+        unseen_outline: false,
+        cells: None,
         frame: false,
     };
 }

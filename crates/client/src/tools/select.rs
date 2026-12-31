@@ -294,6 +294,7 @@ impl Tools {
             color: self.style.stroke_color,
             text: String::new(),
             one_line: false,
+            cells: false,
             align: CENTRED,
             sections: false,
         });

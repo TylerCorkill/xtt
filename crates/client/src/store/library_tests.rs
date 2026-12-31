@@ -43,7 +43,7 @@ fn dist(paths: &[Path], q: Point) -> f32 {
 #[test]
 fn every_outline_is_hit_within_reach_and_missed_beyond() {
     let reach = TOL + 1.0;
-    for def in shapes::all().chain(testing::SHAPES).filter(|d| !d.outline.is_empty()) {
+    for def in shapes::all().chain(testing::SHAPES).filter(|d| !d.outline.is_empty() && !d.unseen_outline) {
         for rotation in [0.0, std::f32::consts::FRAC_PI_6] {
             let e = shape(def, rotation);
             let full = filled(e.clone());

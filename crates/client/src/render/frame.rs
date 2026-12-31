@@ -15,6 +15,7 @@
 
 use crate::tools::pins;
 use super::paths::{self, Mesh, PathCache};
+use super::cells;
 use super::sections;
 use super::style::*;
 use super::text::text_sig;
@@ -28,6 +29,9 @@ use xtt_doc::geom::{LabelAlign, arrow_label, label_box, one_line, outside_label_
 use xtt_doc::shapes::{self, Band, Label};
 use xtt_doc::{Color, Element, ElementId, ElementKind, StrokeStyle};
 use xtt_protocol::Rect;
+
+/// A tight area's label is centred in a box this wide either side of the area's middle.
+const UNWRAPPED: f32 = 5.0e4;
 
 pub const KIND_RECT: u32 = 0;
 pub const KIND_ELLIPSE: u32 = 1;
@@ -263,8 +267,8 @@ fn top_anchored(el: &Element) -> Option<Label> {
 /// Estimated world extent of a shape's label: its [`label_box`], grown (as the renderer
 /// places the text: about the centre, or downwards) to the estimated height of the wrapped text.
 pub fn label_rect(el: &Element) -> Option<Rect> {
-    // Text in sections is cut off at the box.
-    if shapes::has_sections(el) {
+    // Text in sections or cells is cut off inside the box.
+    if shapes::has_sections(el) || shapes::of(el).is_some_and(|d| d.cells.is_some()) {
         let t = &el.transform;
         return Some(Rect { x: t.x.min(t.x + t.w), y: t.y.min(t.y + t.h), w: t.w.abs(), h: t.h.abs() });
     }
@@ -272,8 +276,14 @@ pub fn label_rect(el: &Element) -> Option<Rect> {
         return None;
     }
     let (o, s) = label_box(el)?;
+    let band = shapes::of(el).map_or(Band::None, |d| d.band);
+    // A tight area's one line runs on past it, centred.
+    if band == Band::Tight {
+        let w = s.x.max(estimate_width(&one_line(&el.text), el.font_size.max(0.1)));
+        return Some(Rect { x: o.x + (s.x - w) / 2.0, y: o.y, w, h: s.y });
+    }
     // An arrow's box already fits its wrapped lines; a band's one line is cut to its box.
-    if el.kind == ElementKind::Arrow || shapes::of(el).is_some_and(|d| d.band != Band::None) {
+    if el.kind == ElementKind::Arrow || band != Band::None {
         return Some(Rect { x: o.x, y: o.y, w: s.x, h: s.y });
     }
     let fs = el.font_size.max(0.1);
@@ -506,6 +516,7 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
     let key = el.id.0.as_u128();
     let def = shapes::of(el);
     let band = def.is_some_and(|d| d.band != Band::None);
+    let tight = def.is_some_and(|d| d.band == Band::Tight);
     let mut line = None;
     let (x, y, wrap, align, vcenter, color) = match el.kind {
         ElementKind::Text => {
@@ -527,8 +538,10 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
                 None if def.is_some_and(|d| d.label_left) => (Align::Left, Some(s.y)),
                 None => (Align::Center, Some(s.y)),
             };
-            line = band.then_some(s.x);
-            (o.x, o.y, (!band).then_some(s.x), align, vcenter, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
+            line = (band && !tight).then_some(s.x);
+            // A tight area's line is never cut or wrapped: it is centred in a very wide box.
+            let (x, wrap) = if tight { (o.x + s.x / 2.0 - UNWRAPPED, Some(2.0 * UNWRAPPED)) } else { (o.x, (!band).then_some(s.x)) };
+            (x, o.y, wrap, align, vcenter, paths::with_opacity(theme.color(el.stroke_color), el.opacity))
         }
     };
     let sig = text_sig(&el.text, version, el.font_size, wrap, align);
@@ -536,8 +549,9 @@ fn text_item(el: &Element, version: u64, theme: Theme) -> Option<TextItem> {
 }
 
 /// The string shaped for `el`'s [`text_item`].
-fn drawn_text<'a>(el: &'a Element, item: &TextItem) -> Cow<'a, str> {
-    if item.line.is_some() { Cow::Owned(one_line(&el.text)) } else { Cow::Borrowed(&el.text) }
+fn drawn_text<'a>(el: &'a Element) -> Cow<'a, str> {
+    let band = shapes::of(el).is_some_and(|d| d.band != Band::None);
+    if band { Cow::Owned(one_line(&el.text)) } else { Cow::Borrowed(&el.text) }
 }
 
 /// Build the element part of a frame from the elements whose visual bounds meet `cull`.
@@ -639,8 +653,10 @@ pub fn build_content(
             {
                 if shapes::has_sections(e) {
                     sections::texts(e, v, theme, text, &mut out.texts, &mut out.mesh);
+                } else if shapes::of(e).is_some_and(|d| d.cells.is_some()) {
+                    cells::texts(e, v, theme, text, &mut out.texts);
                 } else if let Some(t) = text_item(e, v, theme) {
-                    let drawn = drawn_text(e, &t);
+                    let drawn = drawn_text(e);
                     text.shape(&t, &drawn);
                     sections::underline_label(e, &t, &drawn, text, &mut out.mesh);
                     out.texts.push(t);
@@ -679,7 +695,7 @@ pub fn build_overlay(scene: &Scene, cache: &mut PathCache, text: &mut dyn TextSi
             }
             Pipe::Text => {
                 if let Some(t) = text_item(p, 0, ov.theme) {
-                    text.shape(&t, &drawn_text(p, &t));
+                    text.shape(&t, &drawn_text(p));
                     out.texts.push(t);
                 }
             }

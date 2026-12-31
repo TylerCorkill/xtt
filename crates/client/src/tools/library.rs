@@ -100,6 +100,10 @@ fn library_fields(def: &ShapeDef, fields: &mut Vec<Field>) {
     if !def.starting_text.is_empty() {
         fields.push(Field::Text(def.starting_text.into()));
     }
+    if def.starting_size > 0.0 {
+        fields.retain(|f| !matches!(f, Field::FontSize(_)));
+        fields.push(Field::FontSize(def.starting_size));
+    }
     if def.no_fill {
         fields.retain(|f| !matches!(f, Field::FillColor(_)));
         fields.push(Field::FillColor(Color::TRANSPARENT));

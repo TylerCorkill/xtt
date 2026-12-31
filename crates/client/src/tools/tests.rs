@@ -1908,6 +1908,7 @@ mod finish;
 mod pins;
 mod follow;
 mod hardware;
+mod theory;
 mod segment_drag;
 mod segments;
 mod shift;

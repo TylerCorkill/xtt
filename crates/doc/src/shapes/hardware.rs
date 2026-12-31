@@ -4,7 +4,7 @@
 //! their pins, except the bus.
 
 use super::Seg::{self, Arc, Close, Cubic, Line, Move};
-use super::{Band, Label, Pack, Pin, Rect, ShapeDef, Side};
+use super::{BAR, Band, CellRule, Cells, Label, Letter, Pack, Pin, Rect, ShapeDef, Side};
 
 pub const PACK: Pack = Pack { id: "hw", name: "Hardware", shapes: SHAPES };
 
@@ -22,6 +22,10 @@ const fn right(x: f32, y: f32) -> Pin {
 
 const fn centred(x: f32, y: f32, w: f32, h: f32) -> Label {
     Label::Centred(Rect { x, y, w, h })
+}
+
+const fn letter(glyph: char, x: f32, y: f32, size: f32) -> Letter {
+    Letter { glyph, x, y, size }
 }
 
 /// A gate: 96 x 64, no label, arrows at its pins only. The inputs and output are given by
@@ -239,6 +243,7 @@ const SHAPES: &[ShapeDef] = &[
         ],
         pins: &[left(0.0, 26.0), left(0.0, 66.0), right(88.0, 46.0), pin(42.0, 104.0, Side::Bottom)],
         pins_only: true,
+        letters: &[letter('0', 27.0, 30.0, 12.0), letter('1', 27.0, 70.0, 12.0), letter('M', 50.0, 50.0, 13.0)],
         ..ShapeDef::DEFAULT
     },
     ShapeDef {
@@ -260,6 +265,7 @@ const SHAPES: &[ShapeDef] = &[
         ],
         pins: &[left(0.0, 46.0), right(88.0, 26.0), right(88.0, 66.0), pin(46.0, 104.0, Side::Bottom)],
         pins_only: true,
+        letters: &[letter('0', 61.0, 30.0, 12.0), letter('1', 61.0, 70.0, 12.0), letter('D', 38.0, 50.0, 13.0)],
         ..ShapeDef::DEFAULT
     },
     ShapeDef {
@@ -284,6 +290,8 @@ const SHAPES: &[ShapeDef] = &[
             Line(104.0, 86.0),
         ],
         label: centred(18.0, 0.0, 68.0, 100.0),
+        starting_text: "2:4",
+        starting_size: 14.0,
         pins: &[
             left(0.0, 32.0),
             left(0.0, 68.0),
@@ -318,6 +326,42 @@ const SHAPES: &[ShapeDef] = &[
         ],
         pins: &[left(0.0, 24.0), left(0.0, 64.0), right(112.0, 24.0), right(112.0, 64.0)],
         pins_only: true,
+        letters: &[
+            letter('D', 30.0, 28.5, 13.0),
+            letter('Q', 82.0, 28.5, 13.0),
+            letter('Q', 82.0, 68.5, 13.0),
+            letter(BAR, 82.0, 68.5, 13.0),
+        ],
+        ..ShapeDef::DEFAULT
+    },
+    ShapeDef {
+        id: "hw.register",
+        name: "Register",
+        words: "bits",
+        width: 152.0,
+        height: 44.0,
+        outline: &[
+            Move(2.0, 0.0),
+            Line(150.0, 0.0),
+            Arc(2.0, 2.0, false, true, 152.0, 2.0),
+            Line(152.0, 42.0),
+            Arc(2.0, 2.0, false, true, 150.0, 44.0),
+            Line(2.0, 44.0),
+            Arc(2.0, 2.0, false, true, 0.0, 42.0),
+            Line(0.0, 2.0),
+            Arc(2.0, 2.0, false, true, 2.0, 0.0),
+            Close,
+        ],
+        // The strip under the cells, with the clock's wedge.
+        lines: &[Move(0.0, 32.0), Line(152.0, 32.0), Move(70.0, 44.0), Line(76.0, 34.0), Line(82.0, 44.0)],
+        label: centred(0.0, 0.0, 152.0, 32.0),
+        cells: Some(Cells {
+            area: Rect { x: 0.0, y: 0.0, w: 152.0, h: 32.0 },
+            rule: CellRule::Across { boxes: false, index: None },
+        }),
+        starting_text: "0\n1\n1\n0\n1\n0\n0\n1",
+        starting_size: 12.0,
+        pins: &[pin(76.0, 0.0, Side::Top), right(152.0, 22.0), pin(76.0, 44.0, Side::Bottom), left(0.0, 22.0)],
         ..ShapeDef::DEFAULT
     },
     ShapeDef {
@@ -337,6 +381,7 @@ const SHAPES: &[ShapeDef] = &[
         ],
         pins: &[left(0.0, 24.0), left(0.0, 64.0), right(104.0, 44.0)],
         pins_only: true,
+        letters: &[letter('A', 29.0, 28.5, 12.0), letter('B', 29.0, 68.5, 12.0), letter('Σ', 58.0, 52.0, 22.0)],
         ..ShapeDef::DEFAULT
     },
     ShapeDef {
@@ -357,8 +402,25 @@ const SHAPES: &[ShapeDef] = &[
         ],
         // Right of the notch.
         label: centred(16.0, 28.0, 64.0, 52.0),
+        starting_text: "ALU",
+        starting_size: 14.0,
         pins: &[left(0.0, 21.0), left(0.0, 87.0), right(80.0, 54.0), pin(40.0, 14.0, Side::Top)],
         pins_only: true,
+        ..ShapeDef::DEFAULT
+    },
+    ShapeDef {
+        id: "hw.memory",
+        name: "Memory",
+        words: "ram rom address",
+        width: 112.0,
+        height: 100.0,
+        outline: body!(0.0, 112.0, 100.0),
+        lines: &[Move(34.0, 0.0), Line(34.0, 100.0)],
+        label: centred(0.0, 0.0, 112.0, 100.0),
+        cells: Some(Cells { area: Rect { x: 0.0, y: 0.0, w: 112.0, h: 100.0 }, rule: CellRule::Memory { split: 34.0 } }),
+        starting_text: "00 7F 45 4C\n04 02 01 01\n08\n0C\n10",
+        starting_size: 11.0,
+        pins: &[pin(56.0, 0.0, Side::Top), right(112.0, 50.0), pin(56.0, 100.0, Side::Bottom), left(0.0, 50.0)],
         ..ShapeDef::DEFAULT
     },
     ShapeDef {
@@ -383,6 +445,8 @@ const SHAPES: &[ShapeDef] = &[
         // The shaft: too tight to wrap or to grow to fit, so one line.
         label: centred(20.0, 10.0, 112.0, 20.0),
         band: Band::Tight,
+        starting_text: "32",
+        starting_size: 14.0,
         pins: &[pin(76.0, 10.0, Side::Top), right(152.0, 20.0), pin(76.0, 30.0, Side::Bottom), left(0.0, 20.0)],
         ..ShapeDef::DEFAULT
     },
@@ -417,6 +481,8 @@ const SHAPES: &[ShapeDef] = &[
         // Under the square.
         label: centred(0.0, 72.0, 72.0, 24.0),
         label_outside_outline: true,
+        starting_text: "clk",
+        starting_size: 14.0,
         band: Band::Tight,
         pins: &[right(72.0, 36.0)],
         pins_only: true,
@@ -452,6 +518,8 @@ const SHAPES: &[ShapeDef] = &[
         // Above the bar.
         label: centred(0.0, 0.0, 48.0, 20.0),
         label_outside_outline: true,
+        starting_text: "VCC",
+        starting_size: 12.0,
         band: Band::Tight,
         pins: &[pin(24.0, 48.0, Side::Bottom)],
         pins_only: true,
@@ -460,12 +528,12 @@ const SHAPES: &[ShapeDef] = &[
 ];
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// The mock's `d` attribute as the catalogue writes a path. Knows the commands the
     /// "Hardware" board uses; arcs have no axis rotation.
-    fn svg(d: &str) -> Vec<Seg> {
+    pub(in super::super) fn svg(d: &str) -> Vec<Seg> {
         let mut spaced = String::new();
         for c in d.chars() {
             if c.is_ascii_alphabetic() {
@@ -535,7 +603,7 @@ mod tests {
         assert_eq!(s.lines, svg(lines), "{id} lines");
         let got: Vec<_> = s.pins.iter().map(|p| (p.x, p.y, p.side)).collect();
         assert_eq!(got, points, "{id}");
-        assert_eq!(s.pins_only, id != "hw.bus", "{id}");
+        assert_eq!(s.pins_only, !["hw.bus", "hw.register", "hw.memory"].contains(&id), "{id}");
         assert!(s.edges.is_none() && s.details.is_empty() && !s.no_fill && !s.dashed, "{id}");
     }
 
@@ -653,14 +721,60 @@ mod tests {
     }
 
     #[test]
+    fn register_and_memory_match_the_mock_and_the_table() {
+        check(
+            "hw.register",
+            "Register",
+            (152.0, 44.0),
+            "M2 0h148a2 2 0 0 1 2 2v40a2 2 0 0 1 -2 2h-148a2 2 0 0 1 -2 -2v-40a2 2 0 0 1 2 -2Z",
+            // The cells' dividers come from the text.
+            "M0 32L152 32M70 44L76 34L82 44",
+            &[(76.0, 0.0, T), (152.0, 22.0, R), (76.0, 44.0, B), (0.0, 22.0, L)],
+        );
+        check(
+            "hw.memory",
+            "Memory",
+            (112.0, 100.0),
+            "M2 0h108a2 2 0 0 1 2 2v96a2 2 0 0 1 -2 2h-108a2 2 0 0 1 -2 -2v-96a2 2 0 0 1 2 -2Z",
+            "M34 0L34 100",
+            &[(56.0, 0.0, T), (112.0, 50.0, R), (56.0, 100.0, B), (0.0, 50.0, L)],
+        );
+    }
+
+    #[test]
+    fn fixed_letters_and_starting_text_are_the_mocks() {
+        let find = |id: &str| SHAPES.iter().find(|s| s.id == format!("hw.{id}")).unwrap();
+        let letters = |id: &str| -> Vec<(char, f32, f32, f32)> {
+            find(id).letters.iter().map(|l| (l.glyph, l.x, l.y, l.size)).collect()
+        };
+        assert_eq!(letters("multiplexer"), [('0', 27.0, 30.0, 12.0), ('1', 27.0, 70.0, 12.0), ('M', 50.0, 50.0, 13.0)]);
+        assert_eq!(letters("demultiplexer"), [('0', 61.0, 30.0, 12.0), ('1', 61.0, 70.0, 12.0), ('D', 38.0, 50.0, 13.0)]);
+        assert_eq!(
+            letters("flip-flop"),
+            [('D', 30.0, 28.5, 13.0), ('Q', 82.0, 28.5, 13.0), ('Q', 82.0, 68.5, 13.0), (BAR, 82.0, 68.5, 13.0)]
+        );
+        assert_eq!(letters("adder"), [('A', 29.0, 28.5, 12.0), ('B', 29.0, 68.5, 12.0), ('Σ', 58.0, 52.0, 22.0)]);
+        for (id, text, size) in
+            [("decoder", "2:4", 14.0), ("alu", "ALU", 14.0), ("bus", "32", 14.0), ("clock", "clk", 14.0), ("power", "VCC", 12.0)]
+        {
+            assert_eq!((find(id).starting_text, find(id).starting_size), (text, size), "{id}");
+        }
+    }
+
+    #[test]
     fn the_pack_is_in_the_mocks_order() {
         let ids = [
             "and", "or", "not", "nand", "nor", "xor", "xnor", "buffer", "multiplexer", "demultiplexer", "decoder",
-            "flip-flop", "adder", "alu", "bus", "clock", "ground", "power",
+            "flip-flop", "register", "adder", "alu", "memory", "bus", "clock", "ground", "power",
         ];
         assert_eq!(SHAPES.iter().map(|s| s.id).collect::<Vec<_>>(), ids.map(|id| format!("hw.{id}")));
         // Those with no label, and where the others put theirs.
-        let labels = [("decoder", (18.0, 0.0, 68.0, 100.0)), ("alu", (16.0, 28.0, 64.0, 52.0))];
+        let labels = [
+            ("decoder", (18.0, 0.0, 68.0, 100.0)),
+            ("alu", (16.0, 28.0, 64.0, 52.0)),
+            ("register", (0.0, 0.0, 152.0, 32.0)),
+            ("memory", (0.0, 0.0, 112.0, 100.0)),
+        ];
         let tight = [("bus", (20.0, 10.0, 112.0, 20.0)), ("clock", (0.0, 72.0, 72.0, 24.0)), ("power", (0.0, 0.0, 48.0, 20.0))];
         for s in SHAPES {
             let id = s.id.strip_prefix("hw.").unwrap();

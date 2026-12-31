@@ -1,6 +1,7 @@
 //! A catalogue entry stretched to a box, with curves flattened.
 
 use super::fixed::Axis;
+use super::letters::{self, Lettering};
 use super::{Band, LABEL_BELOW_WIDTH, Label, Seg, ShapeDef, Side};
 use crate::{Point, Transform};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -65,6 +66,10 @@ pub struct Geometry {
     pub heavy: Vec<Path>,
     /// Closed contours.
     pub details: Vec<Path>,
+    /// Filled and stroked like the outline: what a shape's text adds, such as a stack's cells.
+    pub boxes: Vec<Path>,
+    /// Stroked solid at their own width, whatever the stroke width.
+    pub letters: Vec<Lettering>,
 }
 
 impl Geometry {
@@ -76,19 +81,19 @@ impl Geometry {
 
 /// Maps the entry's coordinates into a box.
 #[derive(Clone, Copy)]
-struct Stretch {
-    x: Axis,
-    y: Axis,
+pub(super) struct Stretch {
+    pub(super) x: Axis,
+    pub(super) y: Axis,
 }
 
 impl Stretch {
-    fn point(self, x: f32, y: f32) -> Point {
+    pub(super) fn point(self, x: f32, y: f32) -> Point {
         Point { x: self.x.at(x), y: self.y.at(y) }
     }
 }
 
 impl ShapeDef {
-    fn stretch(&self, bx: Rect) -> Option<Stretch> {
+    pub(super) fn stretch(&self, bx: Rect) -> Option<Stretch> {
         let r = bx.normalised()?;
         Some(Stretch {
             x: Axis::new(r.x, r.w, self.width, self.fixed_x),
@@ -102,13 +107,34 @@ impl ShapeDef {
         let s = self.stretch(bx)?;
         // Not `max`: NaN must fall to the floor too.
         let tol = if tolerance > MIN_TOLERANCE { tolerance } else { MIN_TOLERANCE };
+        let k = self.scale(bx);
+        let details = if self.round_details { dots(self.details, s, k, tol) } else { flatten(self.details, s, tol) };
+        let letter = |l: &letters::Letter| {
+            // The middle of the letter moves with the box; its size keeps its proportions.
+            let at = s.point(l.x, letters::middle(l.y, l.size));
+            letters::draw(&l.glyph.to_string(), (at.x, at.y), l.size, k, false, tol)
+        };
         Some(Geometry {
             outline: flatten(self.outline, s, tol),
             edges: self.edges.map(|e| flatten(e, s, tol)),
             lines: flatten(self.lines, s, tol),
             heavy: flatten(self.heavy, s, tol),
-            details: flatten(self.details, s, tol),
+            details,
+            boxes: Vec::new(),
+            letters: self.letters.iter().map(letter).collect(),
         })
+    }
+
+    /// [`Geometry`] with what `text` adds to it in a shape with cells: what is drawn and hit.
+    pub fn geometry_with(&self, bx: Rect, tolerance: f32, text: &str) -> Option<Geometry> {
+        let mut g = self.geometry(bx, tolerance)?;
+        if let Some(c) = self.cell_layout(bx, text) {
+            g.boxes = c.boxes;
+            g.lines.extend(c.lines);
+            g.details.extend(c.details);
+            g.letters.extend(c.letters);
+        }
+        Some(g)
     }
 
     /// The label area stretched to `bx`; how text sits in it is `self.label`. For
@@ -160,7 +186,26 @@ fn finish(out: &mut Vec<Path>, points: &mut Vec<Point>, closed: bool) {
     }
 }
 
-fn flatten(segs: &[Seg], s: Stretch, tol: f32) -> Vec<Path> {
+/// Contours that keep their proportions: each one's middle moves with the box, and its size
+/// is scaled by `k`.
+fn dots(segs: &[Seg], s: Stretch, k: f32, tol: f32) -> Vec<Path> {
+    let one = Stretch { x: Axis::new(0.0, 1.0, 1.0, &[]), y: Axis::new(0.0, 1.0, 1.0, &[]) };
+    let mut out = flatten(segs, one, (tol / k).max(MIN_TOLERANCE));
+    for path in &mut out {
+        let span = |f: fn(&Point) -> f32| {
+            let v = path.points.iter().map(f);
+            (v.clone().fold(f32::MAX, f32::min) + v.fold(f32::MIN, f32::max)) / 2.0
+        };
+        let mid = Point { x: span(|p| p.x), y: span(|p| p.y) };
+        let at = s.point(mid.x, mid.y);
+        for p in &mut path.points {
+            *p = Point { x: at.x + (p.x - mid.x) * k, y: at.y + (p.y - mid.y) * k };
+        }
+    }
+    out
+}
+
+pub(super) fn flatten(segs: &[Seg], s: Stretch, tol: f32) -> Vec<Path> {
     let mut out = Vec::new();
     let mut pts: Vec<Point> = Vec::new();
     // The current position, in the entry's coordinates (arcs are solved there).

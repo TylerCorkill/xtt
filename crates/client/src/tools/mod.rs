@@ -306,6 +306,9 @@ pub struct TextEdit {
     pub sections: bool,
     /// A fixed band's label: one line, which the editor doesn't wrap.
     pub one_line: bool,
+    /// Text that fills cells, a line each: centred, never wrapped, at least as wide as the
+    /// box.
+    pub cells: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1488,6 +1491,7 @@ impl Tools {
             align: CENTRED,
             sections: shapes::has_sections(e),
             one_line: false,
+            cells: shapes::of(e).is_some_and(|d| d.cells.is_some()),
         };
         // The renderer draws labels upright, so the editor isn't rotated either.
         if let Some(l) = arrow_label(e) {
@@ -1499,6 +1503,7 @@ impl Tools {
             edit.one_line = def.is_some_and(|d| d.band != Band::None);
             edit.align = match def.map(|d| (d.label, d.label_left)) {
                 _ if edit.sections => (LabelAlign::Start, LabelAlign::Start),
+                _ if edit.cells => CENTRED,
                 Some((Label::TopLeft(_), _)) => (LabelAlign::Start, LabelAlign::Start),
                 Some((Label::Below, _)) => (LabelAlign::Middle, LabelAlign::Start),
                 Some((_, true)) => (LabelAlign::Start, LabelAlign::Middle),
@@ -1541,6 +1546,10 @@ impl Tools {
         self.flush_routes(ctx);
         let Some(edit) = self.editing.take() else { return };
         self.request(UiRequest::EndTextEdit);
+        if edit.cells {
+            self.commit_cells(ctx, &edit, text);
+            return;
+        }
         let text = text.trim_end_matches('\n');
         let blank = text.trim().is_empty();
         // DOM font metrics differ from the renderer's; pad the width so the renderer's
@@ -1606,8 +1615,12 @@ impl Tools {
                 self.editor.begin();
                 let text = if blank { "" } else { text };
                 self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
+                // Closing a library shape's editor on unchanged text leaves its size: a
+                // starting text may fill its area to the last unit.
+                let changed = text != edit.text.trim_end_matches('\n');
                 if let (Some(m), Some(e)) = (measured, ctx.store.doc.get(edit.id))
                     && !blank
+                    && (changed || shapes::of(e).is_none())
                     && m.y > edit.size.y + 0.5
                     // A label below a library shape never resizes it.
                     && height_for_label(e, m.y) > e.transform.h.abs()
@@ -1635,6 +1648,18 @@ impl Tools {
                 }
                 self.editor.commit();
             }
+        }
+        self.after_event(ctx);
+        self.touch();
+    }
+
+    /// [`Tools::commit_text`] for a shape with cells: every line counts, blank ones at the end
+    /// too, and the shape keeps its size. Only a change is written.
+    fn commit_cells(&mut self, ctx: &mut Ctx, edit: &TextEdit, text: &str) {
+        if ctx.store.doc.get_live(edit.id).is_some_and(|e| !e.locked) && text != edit.text {
+            self.editor.begin();
+            self.editor.set(ctx.store, edit.id, Field::Text(text.to_string()));
+            self.editor.commit();
         }
         self.after_event(ctx);
         self.touch();

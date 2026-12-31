@@ -637,7 +637,11 @@ impl Ui {
     pub fn open_text_editor(&mut self, edit: &TextEdit, camera: &Camera) {
         let Some(ta) = self.text_editor.clone() else { return };
         ta.set_value(&edit.text);
-        let kind = if edit.sections { "sections" } else { editor_kind(edit.kind) };
+        let kind = match () {
+            _ if edit.sections => "sections",
+            _ if edit.cells => "cells",
+            _ => editor_kind(edit.kind),
+        };
         let _ = ta.set_attribute("data-kind", kind);
         self.editor_pos = None;
         self.position_text_editor(edit, camera);
@@ -702,6 +706,20 @@ impl Ui {
             let _ = s.set_property("transform", "none");
             let _ = s.set_property("color", &self.ink_css(edit.color));
             autosize_sections(&ta);
+            return;
+        }
+        if edit.cells {
+            // One value a line, centred on the cells and unwrapped: at least the shape's
+            // width, growing evenly to both sides (`autosize_cells`).
+            let _ = ta.set_attribute("data-box-w", &(edit.size.x * z).to_string());
+            let _ = ta.set_attribute("data-box-h", &(edit.size.y * z).to_string());
+            for (name, value) in [("padding", "0px"), ("min-height", ""), ("box-sizing", "content-box")] {
+                let _ = s.set_property(name, value);
+            }
+            let _ = s.set_property("white-space", "pre");
+            let _ = s.set_property("text-align", "center");
+            let _ = s.set_property("color", &self.ink_css(edit.color));
+            autosize_cells(&ta);
             return;
         }
         if is_label(edit.kind) {
@@ -963,6 +981,7 @@ pub fn autosize_editor(ta: &HtmlTextAreaElement) {
             autosize_label(ta);
         }
         Some("sections") => autosize_sections(ta),
+        Some("cells") => autosize_cells(ta),
         kind => autosize(ta, kind == Some("sticky")),
     }
 }
@@ -978,6 +997,19 @@ fn autosize_sections(ta: &HtmlTextAreaElement) {
             let _ = s.set_property(property, &px(min));
         }
     }
+}
+
+/// Size the editor of a shape with cells as [`autosize_sections`] does, then shift it so
+/// that it stays centred on its box (`data-box-w`/`-h`).
+fn autosize_cells(ta: &HtmlTextAreaElement) {
+    autosize_sections(ta);
+    let s = ta.style();
+    let grown = |attr: &str, property: &str| {
+        let min = ta.get_attribute(attr).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        s.get_property_value(property).ok().as_deref().and_then(parse_px).map_or(0.0, |v| v - min)
+    };
+    let (x, y) = (grown("data-box-w", "width"), grown("data-box-h", "height"));
+    let _ = s.set_property("transform", &format!("translate({}, {})", px(-x / 2.0), px(-y / 2.0)));
 }
 
 /// Lay out a label editor in its box (`data-box-h`, screen px), keeping the `data-anchor`

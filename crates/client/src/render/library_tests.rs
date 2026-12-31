@@ -292,7 +292,7 @@ fn every_entry_keeps_its_label_box_inside_its_box() {
             let (o, s) = label_box(&e).unwrap();
             assert!(o.x >= 10.0 && o.y >= 20.0 && o.x + s.x <= 10.0 + w && o.y + s.y <= 20.0 + h, "{}: {o:?} {s:?}", def.id);
             // And the height rule is the inverse of the box.
-            if !def.own_label_sizing && def.band == shapes::Band::None {
+            if !def.own_label_sizing && def.band == shapes::Band::None && def.cells.is_none() {
                 let mut grown = e.clone();
                 grown.transform.h = xtt_doc::geom::height_for_label(&e, 1000.0);
                 assert!((label_box(&grown).unwrap().1.y - 1000.0).abs() < 1e-2, "{}", def.id);
@@ -311,4 +311,60 @@ fn attach_dots_sit_on_the_catalogue_points_above_the_outline() {
     assert_eq!(f.overlay.mesh_under as usize, f.overlay.mesh.indices.len());
     let dots: Vec<[f32; 2]> = f.overlay.shapes.iter().map(|s| s.center).collect();
     assert_eq!(dots, vec![[172.0, 100.0], [244.0, 148.0], [172.0, 196.0], [100.0, 148.0]]);
+}
+
+#[test]
+fn fixed_letters_are_drawn_solid_in_the_stroke_colour_whatever_the_stroke() {
+    let mut e = shape("th.neuron", at(0.0, 0.0, 112.0, 72.0, 0.0));
+    e.fill_color = Color::TRANSPARENT;
+    e.stroke_width = 0.0;
+    let verts = of_color(&mesh(&e).verts, STROKE);
+    // Σ left of the line down the middle, f right of it.
+    assert!(!verts.is_empty());
+    assert!(verts.iter().any(|p| p.x < 58.0) && verts.iter().any(|p| p.x > 58.0));
+    assert!(verts.iter().all(|p| p.x > 37.0 && p.x < 80.0 && p.y > 28.0 && p.y < 48.0), "{verts:?}");
+}
+
+#[test]
+fn an_arrays_indexes_are_muted_and_follow_the_theme() {
+    let mut e = shape("th.array", at(0.0, 0.0, 160.0, 60.0, 0.0));
+    e.text = "a\nb".into();
+    for theme in [Theme::Light, Theme::Dark] {
+        let m = paths::tessellate_element(&e, 0.1, theme);
+        let muted = theme.palette().muted.0;
+        let below: Vec<_> = m.verts.iter().filter(|v| v.color == muted).collect();
+        assert!(!below.is_empty() && below.iter().all(|v| v.pos[1] > 41.0));
+    }
+}
+
+#[test]
+fn every_cell_value_is_placed_and_cut_where_the_shared_layout_says() {
+    let mut e = shape("th.array", at(10.0, 20.0, 640.0, 60.0, 0.3));
+    e.text = (0..33).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+    let f = build(std::slice::from_ref(&e), &Overlay::default());
+    let values = shapes::cell_values(&e);
+    assert_eq!((f.content.texts.len(), values.len()), (32, 32));
+    for (t, v) in f.content.texts.iter().zip(values) {
+        let c = v.clip;
+        assert_eq!(t.clip, Some([c.x, c.y, c.w, c.h]));
+        assert_eq!((t.y, t.vcenter, t.font_size, t.align), (c.y, Some(c.h), v.font_size, Align::Center));
+    }
+    let keys: std::collections::HashSet<_> = f.content.texts.iter().map(|t| t.key).collect();
+    assert_eq!(keys.len(), 32);
+    let editing = build(std::slice::from_ref(&e), &Overlay { editing_text: Some(e.id), ..Default::default() });
+    assert!(editing.content.texts.is_empty());
+}
+
+#[test]
+fn a_tight_label_runs_on_centred() {
+    let mut e = shape("hw.bus", at(0.0, 0.0, 152.0, 40.0, 0.0));
+    e.text = "a name far too long for the shaft of a bus".into();
+    e.font_size = 20.0;
+    let f = build(std::slice::from_ref(&e), &Overlay::default());
+    let t = &f.content.texts[0];
+    assert_eq!((t.line, t.clip, t.align), (None, None, Align::Center));
+    assert_eq!(t.x + t.wrap.unwrap() / 2.0, 76.0);
+    let lr = label_rect(&e).unwrap();
+    assert!(lr.w > 152.0 && (lr.x + lr.w / 2.0 - 76.0).abs() < 1e-3);
+    assert!(contains(&element_aabb(&e), &lr));
 }

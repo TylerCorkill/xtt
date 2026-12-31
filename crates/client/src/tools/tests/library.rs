@@ -74,6 +74,8 @@ fn a_tall_label_grows_every_entry_about_its_centre() {
     for d in shapes::all().chain(testing::SHAPES) {
         // Shapes with sections grow by their own rule (tests/sections.rs).
         let fixed = d.own_label_sizing || d.band != shapes::Band::None || d.sections.is_some();
+        // Shapes with cells keep their size (tests/theory.rs).
+        let fixed = fixed || d.cells.is_some();
         if fixed || matches!(d.label, shapes::Label::Below | shapes::Label::None) {
             continue;
         }
