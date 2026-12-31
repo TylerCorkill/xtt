@@ -292,7 +292,7 @@ fn zoom_center(cam: &mut Camera, f: f32) {
 pub fn zoom_to_fit(store: &Store, cam: &mut Camera, only: Option<&[ElementId]>) {
     let r = match only {
         Some(ids) => store.bounds_of(ids),
-        None => bounds_of(store.doc.visible_sorted()),
+        None => store.bounds_of(&store.doc.visible_sorted().into_iter().map(|e| e.id).collect::<Vec<_>>()),
     };
     let Some(r) = r else {
         cam.x = -cam.width / 2.0 / cam.zoom;

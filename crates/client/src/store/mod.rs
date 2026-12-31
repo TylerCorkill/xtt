@@ -24,10 +24,11 @@ use crate::idmap::{IdMap, IdSet};
 use crate::render::Visible;
 use crate::render::frame::element_aabb as render_box;
 use rstar::{AABB, Envelope, RTree, RTreeObject};
+use xtt_doc::geom::label_box;
 use xtt_doc::{Applied, Bindings, Document, Element, ElementId, ElementKind, Field, Op, Point, paint_cmp};
 use xtt_protocol::Rect;
 
-pub use hit::hit_element;
+pub use hit::{hit_element, hit_segment};
 #[cfg(test)]
 mod library_tests;
 pub use obstacles::{obstacle_box, obstacle_for};
@@ -332,12 +333,21 @@ impl Store {
         v
     }
 
-    /// Union of the bounds of the given live elements.
+    /// Union of the bounds and labels of the given live elements.
     pub fn bounds_of(&self, ids: &[ElementId]) -> Option<Rect> {
         let mut acc: Option<(Point, Point)> = None;
         for id in ids {
             let Some(e) = self.doc.get_live(*id) else { continue };
-            let (a, b) = e.bounds();
+            let (mut a, mut b) = e.bounds();
+            // A label below its shape, or too big for it, is outside the element's own box.
+            if !e.text.trim().is_empty()
+                && let Some((o, s)) = label_box(e)
+                && (o.x + s.x).is_finite()
+                && (o.y + s.y).is_finite()
+            {
+                a = Point { x: a.x.min(o.x), y: a.y.min(o.y) };
+                b = Point { x: b.x.max(o.x + s.x), y: b.y.max(o.y + s.y) };
+            }
             acc = Some(match acc {
                 None => (a, b),
                 Some((lo, hi)) => (

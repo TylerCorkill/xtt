@@ -232,3 +232,16 @@ fn a_moved_shape_takes_the_label_to_the_new_longest_segment() {
     let longest = path.windows(2).max_by(|a, b| dist(a[0], a[1]).total_cmp(&dist(b[0], b[1]))).unwrap();
     assert!((l.origin.y + l.size.y / 2.0 - (longest[0].y + longest[1].y) / 2.0).abs() < 1e-2);
 }
+
+#[test]
+fn zoom_to_fit_shows_the_label() {
+    let (mut h, id) = level();
+    h.label(id, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve");
+    let l = arrow_label(&h.el(id)).unwrap();
+    for select in [false, true] {
+        h.click_select(if select { std::slice::from_ref(&id) } else { &[] });
+        h.cmd(if select { Command::ZoomToSelection } else { Command::ZoomToFit });
+        let view = h.cam.view_rect();
+        assert!(view.y <= l.origin.y && view.y + view.h >= l.origin.y + l.size.y, "{view:?} {l:?}");
+    }
+}
