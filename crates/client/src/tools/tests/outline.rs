@@ -79,10 +79,15 @@ fn assert_outside_farthest_crossing(e: &Element, u: Point) {
     let local = |s: f32| geom::rotate_about(pt(c.x + u.x * s, c.y + u.y * s), c, -e.transform.rotation);
     let off = contours.iter().chain(&lines).map(|p| dist_to_polyline(local(d), p)).fold(f32::INFINITY, f32::min);
     assert!(off < 0.05, "{off} from the outline: {what}");
+    // A line the ray all but runs along, such as a LAN's, is near it without being crossed.
+    let along = |p: &Vec<Point>| {
+        let (ray, seg) = (geom::sub(local(1.0), local(0.0)), geom::sub(p[1], p[0]));
+        p.len() == 2 && (ray.x * seg.y - ray.y * seg.x).abs() < 0.05 * seg.x.hypot(seg.y)
+    };
     let mut s = d + 0.2;
     while s < 250.0 {
         assert!(!contours.iter().any(|p| point_in_polygon(local(s), p)), "inside again at {s}: {what}");
-        assert!(lines.iter().all(|p| dist_to_polyline(local(s), p) > 0.05), "a line at {s}: {what}");
+        assert!(lines.iter().filter(|p| !along(p)).all(|p| dist_to_polyline(local(s), p) > 0.05), "a line at {s}: {what}");
         s += 0.2;
     }
 }

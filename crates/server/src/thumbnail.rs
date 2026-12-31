@@ -941,7 +941,9 @@ mod tests {
                 let fit = Fit::new(std::iter::once(&e)).unwrap();
                 let g = def.geometry(Rect::from(&e.transform), fit.world(0.5)).unwrap();
                 let svg = render(std::slice::from_ref(&e)).unwrap();
-                let outline = format!(r##"<path d="{}" fill="#ff0000" class="i""##, d_of(&g.outline));
+                // With its own edges, such as Data store, the outline is filled without a stroke.
+                let stroke = if g.edges.is_none() { r#" class="i""# } else { "/>" };
+                let outline = format!(r##"<path d="{}" fill="#ff0000"{stroke}"##, d_of(&g.outline));
                 // A shape made only of lines, such as Ground, has nothing to fill.
                 assert!(g.outline.is_empty() || svg.contains(&outline), "{} {w} {h}: {svg}", def.id);
                 if !g.lines.is_empty() {
@@ -1011,6 +1013,30 @@ mod tests {
         // The body filled, the leads not, and no text.
         assert_eq!(svg.matches("#ff0000").count(), 1, "{svg}");
         assert!(svg.contains(r#"fill="none""#) && !svg.contains("typed"), "{svg}");
+    }
+
+    #[test]
+    fn a_thumbnail_draws_every_systems_and_networks_shape() {
+        let defs: Vec<_> = shapes::all().filter(|d| d.id.starts_with("sys.") || d.id.starts_with("net.")).collect();
+        assert_eq!(defs.len(), 38);
+        let els: Vec<Element> = defs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let mut e = library(d.id, d.width, d.height);
+                e.transform.x = (i % 8) as f32 * 400.0;
+                e.transform.y = (i / 8) as f32 * 300.0;
+                e.text = format!("n{i}");
+                e
+            })
+            .collect();
+        let svg = render(&els).unwrap();
+        let fit = Fit::new(els.iter()).unwrap();
+        for (i, (def, e)) in defs.iter().zip(&els).enumerate() {
+            let g = def.geometry(Rect::from(&e.transform), fit.world(0.5)).unwrap();
+            assert!(svg.contains(&format!(r#"<path d="{}""#, d_of(&g.outline))), "{}: {svg}", def.id);
+            assert!(svg.contains(&format!(">n{i}<")), "{} label", def.id);
+        }
     }
 
     #[test]

@@ -9,16 +9,21 @@
 //! A pack is one file holding a `pub const PACK: Pack` and one line in [`PACKS`].
 //! Ids are saved in boards, so a released id is permanent.
 
+mod draw;
 mod fixed;
 mod flowchart;
 mod geometry;
 mod hardware;
+mod network;
 mod search;
+mod systems;
 mod uml;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_systems_network;
 
 pub use geometry::{Attachment, Geometry, MIN_TOLERANCE, Path, Rect};
 pub use search::search;
@@ -32,7 +37,7 @@ pub const LABEL_BELOW_WIDTH: f32 = 160.0;
 /// Every pack, in the order menus and search list them. When a pack is added, it keeps the
 /// mock's order: flowchart, UML, databases, systems and cloud, networks and security,
 /// hardware, theory, process and wireframe.
-pub const PACKS: &[Pack] = &[flowchart::PACK, uml::PACK, hardware::PACK];
+pub const PACKS: &[Pack] = &[flowchart::PACK, uml::PACK, systems::PACK, network::PACK, hardware::PACK];
 
 /// A group of shapes.
 #[derive(Debug)]

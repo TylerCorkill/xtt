@@ -70,7 +70,8 @@ An entry can also say, all without any stored field:
   that stretches with the box (the bus, clock and power labels).
 
 Settings for entries that don't follow the general rules:
-* **Points only** (`pins_only`, such as the logic gates): arrows attach only at `pins`. An end
+* **Points only** (`pins_only`, such as the logic gates, and the topic and access point,
+  whose gaps a straight arrow would pass through): arrows attach only at `pins`. An end
   dropped on, inside or near the shape is pinned to the nearest one, and an unpinned end leaves
   from one too. A point may be off the outline, at the end of an extra line (a lead).
 * **No label** (`Label::None`): no editor opens, and the style panel hides Font size when every
