@@ -14,6 +14,7 @@ pub mod arrows;
 mod bends;
 pub mod budget;
 pub mod keys;
+mod library;
 pub mod clipboard;
 pub mod commands;
 pub mod draw;
@@ -930,7 +931,7 @@ impl Tools {
         allow: impl Fn(ElementId) -> bool,
     ) -> Option<AttachHint> {
         let id = arrows::bind_target(store, p, BIND_DISTANCE_PX / zoom, None).filter(|id| allow(*id))?;
-        let snap = store.doc.get_live(id).and_then(|s| pins::dot_near(s.kind, &s.transform, p, zoom, touch));
+        let snap = store.doc.get_live(id).and_then(|s| pins::dot_near(s, &s.transform, p, zoom, touch));
         Some(AttachHint { id, dots: true, snap })
     }
 
