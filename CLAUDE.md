@@ -63,6 +63,8 @@ Event list (add each new event here):
 | Name | Data | When it fires |
 |---|---|---|
 | page view | none | A page loads, or its cleaned path changes |
+| `share-open` | `from`: `board` or `boards` | A share dialog opens, on the board page or `/boards` |
+| `link-copy` | `from`: `board` or `boards`; `kind`: `board` or `invite` | A copy button or menu item copies a link (not when the copy fails, or for Ctrl+C by hand) |
 
 ## Architecture
 

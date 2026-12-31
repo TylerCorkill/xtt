@@ -2,6 +2,7 @@
  * delete). Plain DOM over the JSON API in crates/server/src/accounts/; it never touches
  * canvas state, so it stays out of the wasm client. Non-owners see the share dialog
  * unchanged apart from the description line. */
+import { track } from './analytics';
 import { api, errorCode, type ApiResult, type BoardInfo, type BoardPatch, type Invite, type Members, type NewInvite, type Visibility } from './auth';
 import { all, byId, copyText, req, toast } from './dom';
 
@@ -182,7 +183,10 @@ if (dialog && owner) {
   });
 
   byId('share-invite-copy').addEventListener('click', () => {
-    copyText(inviteUrl.value, () => toast('Link copied', 'success'), inviteUrl);
+    copyText(inviteUrl.value, () => {
+      toast('Link copied', 'success');
+      track('link-copy', { from: 'board', kind: 'invite' });
+    }, inviteUrl);
   });
 
   const del = byId<HTMLButtonElement>('share-delete');

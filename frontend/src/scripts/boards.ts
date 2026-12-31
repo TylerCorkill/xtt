@@ -6,6 +6,7 @@
  *
  * State lives in the query string (?page=&filter=&q=), so reload and back work; the
  * grid/list choice is remembered in localStorage. */
+import { track } from './analytics';
 import {
   api as call, boardTitle, errorCode, fmtAgo, fmtWhen, roleLabel, visLabel,
   type ApiResult, type BoardPage, type BoardPatch, type BoardSummary, type Invite, type Members, type Visibility,
@@ -391,7 +392,10 @@ menu.addEventListener('click', (e) => {
 });
 
 function copy(text: string, input?: HTMLInputElement) {
-  copyText(text, () => toast('Link copied', 'success'), input, () => toast('Couldn’t copy the link', 'error'));
+  copyText(text, () => {
+    toast('Link copied', 'success');
+    track('link-copy', { from: 'boards', kind: 'board' });
+  }, input, () => toast('Couldn’t copy the link', 'error'));
 }
 
 /* ---- Dialogs ---- */
@@ -451,6 +455,7 @@ function setVisibility(v: Visibility) {
   all('#share-access [data-visibility]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.visibility === v)));
 }
 function openShare(b: BoardSummary, from: HTMLElement | null) {
+  if (shareDialog.open) return;
   sharing = b;
   byId('share-title').textContent = 'Share “' + boardTitle(b) + '”';
   shareUrl.value = location.origin + boardUrl(b);
@@ -458,6 +463,7 @@ function openShare(b: BoardSummary, from: HTMLElement | null) {
   byId('share-counts').textContent = '';
   setVisibility(b.visibility);
   openDialog(shareDialog, from);
+  track('share-open', { from: 'boards' });
   shareUrl.select();
   Promise.all([call<Members>('GET', api(b) + '/members'), call<{ invites: Invite[] }>('GET', api(b) + '/invites')]).then(([mr, ir]) => {
     if (sharing !== b || !mr.ok || !ir.ok) return;
