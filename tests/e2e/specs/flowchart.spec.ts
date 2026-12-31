@@ -6,7 +6,7 @@ import {
   thumbnail, svgTexts, pathStarts, pngInk, contentBox, type El,
 } from './finish-helpers';
 
-// The same layout as the Rust test (tools/tests/finish.rs), around the middle of the view.
+// Much the same layout as the Rust test (tools/tests/finish.rs), around the middle of the view.
 const TERMINATOR = { x: 640, y: 130 };
 const PROCESS = { x: 640, y: 260 };
 const DECISION = { x: 640, y: 400 };
