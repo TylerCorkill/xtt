@@ -1,6 +1,11 @@
 // The shapes panel (XTT-29, 39, 40, 41, 43, 48): "/" and Insert shape, search, Recent,
 // drag onto the board, phones and touch, keyboard and screen reader.
-import { test, expect, boardId, prepContext, exportBoard, live, selectTool } from './fixtures';
+import { test, expect, boardId, prepContext, exportBoard, live, selectTool, inkPixels, drag, expectExport } from './fixtures';
+import {
+  signIn, userName, ready, placeAt, labelSelected, elements, centre, pathOf, settle, exportPng, thumbnail,
+  pngInk, contentBox, pathStarts, svgTexts, type El,
+} from './finish-helpers';
+import { PNG } from 'pngjs';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 
 async function board(page: Page, path?: string) {
@@ -10,13 +15,6 @@ async function board(page: Page, path?: string) {
   await ready(page);
   return id;
 }
-async function ready(page: Page) {
-  await expect(page.locator('body')).toHaveAttribute('data-boot', 'ready');
-  await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'online');
-  await expect(page.locator('#btn-insert')).toBeEnabled();
-  await page.evaluate(() => document.querySelector('#notice-fallback')?.setAttribute('hidden', ''));
-}
-
 const button = (page: Page) => page.locator('#btn-insert');
 const panel = (page: Page) => page.getByRole('dialog', { name: 'Insert a shape' });
 const search = (page: Page) => page.getByRole('combobox', { name: 'Search shapes' });
@@ -32,7 +30,6 @@ type Shape = { shape: string; transform: { x: number; y: number; w: number; h: n
 async function shapes(request: APIRequestContext, id: string): Promise<Shape[]> {
   return live(await exportBoard(request, id)).filter((e) => e.kind === 'Shape' || e.kind === 'shape') as unknown as Shape[];
 }
-const centre = (s: Shape) => ({ x: s.transform.x + s.transform.w / 2, y: s.transform.y + s.transform.h / 2 });
 
 /** The one shape on the board, once it is there. */
 async function only(request: APIRequestContext, id: string, count = 1) {
@@ -748,5 +745,323 @@ test.describe('touch on a wide screen', () => {
     await page.setViewportSize({ width: 844, height: 280 });
     await fits(280);
     expect(await page.locator('#shapes-scroll').evaluate((e) => e.scrollHeight > e.clientHeight)).toBe(true);
+  });
+});
+
+/* ---- Finish line: all the shapes everywhere (XTT-59) ---- */
+
+const TWELVE = [
+  'Process', 'Decision', 'Terminator', 'Data', 'Document', 'Multi-document', 'Database',
+  'Predefined process', 'Manual input', 'Manual operation', 'Preparation', 'Delay',
+];
+// Four to a row, clear of the toolbar, the style panel and the button.
+const spot = (i: number) => ({ x: 420 + (i % 4) * 220, y: 170 + Math.floor(i / 4) * 180 });
+
+const PASTE = async (page: Page, text: string) => page.evaluate((text) => {
+  const clipboardData = new DataTransfer();
+  clipboardData.setData('text/plain', text);
+  document.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+}, text);
+
+/** Each shape's surroundings, as pixels. */
+async function clips(page: Page, els: El[]) {
+  const out: PNG[] = [];
+  for (const e of els) {
+    const { x, y, w, h } = e.transform;
+    out.push(PNG.sync.read(await page.screenshot({ clip: { x: x - 4, y: y - 4, width: w + 8, height: h + 8 } })));
+  }
+  return out;
+}
+const differing = (a: PNG, b: PNG) => {
+  let n = 0;
+  for (let i = 0; i < a.data.length; i += 4) {
+    if (Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2]) > 40) n++;
+  }
+  return n / (a.width * a.height);
+};
+/** Nothing selected and no pointer over the shapes, so both people see only the board. */
+async function still(...pages: Page[]) {
+  for (const page of pages) {
+    await selectTool(page, 'select');
+    await page.keyboard.press('Escape');
+    await page.mouse.move(1270, 400);
+  }
+  for (const page of pages) await settle(page);
+}
+async function matching(alice: Page, bob: Page, els: El[], step: string) {
+  await still(alice, bob);
+  await expect(async () => {
+    const [a, b] = [await clips(alice, els), await clips(bob, els)];
+    els.forEach((e, i) => expect(differing(a[i], b[i]), `${step}: ${e.shape} ${e.text}`).toBeLessThan(0.01));
+  }).toPass({ timeout: 10_000 });
+}
+
+test('twelve shapes, labelled, joined and changed, on two screens, in the PNG and the thumbnail', async ({ alice, bob, board, baseURL }, info) => {
+  test.setTimeout(180_000);
+  await signIn(alice, userName('Owner', info), `/b/${board}`);
+  await ready(alice);
+  const made = await alice.request.patch(`/api/boards/${board}`, { data: { visibility: 'public' }, headers: { origin: baseURL! } });
+  expect(made.ok(), 'public').toBe(true);
+  await bob.goto(`/b/${board}`);
+  await ready(bob);
+
+  for (const [i, name] of TWELVE.entries()) {
+    await placeAt(alice, name, spot(i).x, spot(i).y);
+    await labelSelected(alice, name);
+  }
+  const all = () => elements(alice.request, board);
+  await expectExport(alice.request, board, (els) => live(els).map((e) => e.text).join() === TWELVE.join(), 'all labelled');
+  const placed = await all();
+  expect(new Set(placed.map((e) => e.shape)).size).toBe(12);
+
+  // An elbow arrow from the Preparation to the Delay.
+  const named = async (text: string) => (await all()).filter((e) => e.text === text)[0];
+  await selectTool(alice, 'arrow');
+  await drag(alice, spot(10).x, spot(10).y, spot(11).x, spot(11).y);
+  const arrow = async () => (await all()).find((e) => e.kind === 'Arrow')!;
+  const joined = async () => {
+    const [a, from, to] = [await arrow(), await named('Preparation'), await named('Delay')];
+    expect(a.routing).toBe('Elbow');
+    expect(JSON.stringify(a.bindings!.start)).toContain(JSON.stringify(from.id));
+    expect(JSON.stringify(a.bindings!.end)).toContain(JSON.stringify(to.id));
+    const end = pathOf(a).at(-1)!, t = to.transform;
+    expect(end.x >= t.x - 1 && end.x <= t.x + t.w + 1 && end.y >= t.y - 1 && end.y <= t.y + t.h + 1, 'the tip is on the Delay').toBe(true);
+  };
+  await expect(joined).toPass();
+
+  // Move, resize, turn and duplicate the Delay.
+  await selectTool(alice, 'select');
+  const at = centre(await named('Delay'));
+  await drag(alice, at.x, at.y, at.x + 20, at.y + 90);
+  await expect.poll(async () => Math.round(centre(await named('Delay')).y)).toBe(Math.round(at.y + 90));
+  await expect(joined).toPass();
+  let t = (await named('Delay')).transform;
+  await drag(alice, t.x + t.w, t.y + t.h, t.x + t.w + 30, t.y + t.h + 20);
+  await expect.poll(async () => Math.round((await named('Delay')).transform.w)).toBe(Math.round(t.w + 30));
+  await expect(joined).toPass();
+  t = (await named('Delay')).transform;
+  await drag(alice, t.x + t.w / 2, t.y - 16, t.x + t.w / 2 + 40, t.y - 6);
+  await expect.poll(async () => (await named('Delay')).transform.rotation).toBeGreaterThan(0.2);
+  await alice.keyboard.press('ControlOrMeta+d');
+  await expectExport(alice.request, board, (els) => live(els).filter((e) => e.text === 'Delay').length === 2, 'duplicated');
+
+  // Copy and paste, once.
+  await alice.keyboard.press('Escape');
+  const process = centre(await named('Process'));
+  await alice.mouse.click(process.x, process.y);
+  const copied = await alice.evaluate(() => {
+    const clipboardData = new DataTransfer();
+    document.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }));
+    return clipboardData.getData('text/plain');
+  });
+  await alice.keyboard.press('Escape');
+  await alice.mouse.move(640, 660);
+  await PASTE(alice, copied);
+  await expectExport(alice.request, board, (els) => live(els).filter((e) => e.text === 'Process').length === 2, 'pasted');
+
+  const els = await all();
+  const shapesOnly = els.filter((e) => e.kind === 'Shape');
+  expect(shapesOnly).toHaveLength(14);
+  expect(new Set(shapesOnly.map((e) => e.shape))).toEqual(new Set(placed.map((e) => e.shape)));
+  expect(shapesOnly.map((e) => e.text).sort()).toEqual([...TWELVE, 'Delay', 'Process'].sort());
+
+  // The same on both screens, before and after both reload.
+  await matching(alice, bob, shapesOnly, 'before reload');
+  for (const page of [alice, bob]) {
+    await page.reload();
+    await ready(page);
+  }
+  await matching(alice, bob, shapesOnly, 'after reload');
+
+  const png = await exportPng(alice, info, 'twelve');
+  const content = contentBox(els);
+  // 24 units of padding all round at 2x, and a little for strokes and the turned shape.
+  expect(Math.abs(png.width - 2 * (content.w + 48)), `width ${png.width} for ${content.w}`).toBeLessThan(12);
+  expect(Math.abs(png.height - 2 * (content.h + 48)), `height ${png.height} for ${content.h}`).toBeLessThan(12);
+  for (const e of shapesOnly) expect(pngInk(png, content, e.transform), `PNG ink: ${e.shape}`).toBeGreaterThan(200);
+
+  const svg = await thumbnail(alice.request, board, info, 'twelve');
+  const starts = pathStarts(svg);
+  for (const e of shapesOnly) {
+    const { x, y, w, h } = e.transform;
+    expect(starts.some((p) => p.x >= x - 8 && p.x <= x + w + 8 && p.y >= y - 8 && p.y <= y + h + 8), `thumbnail path: ${e.shape}`).toBe(true);
+    expect(svgTexts(svg), `thumbnail label: ${e.text}`).toContain(e.text);
+  }
+});
+
+/* ---- Finish line: find and place any flowchart shape (XTT-55) ---- */
+
+const ALL = [
+  ...TWELVE,
+  'Display', 'Stored data', 'Internal storage', 'On-page connector', 'Off-page connector', 'Merge',
+  'Sort', 'Collate', 'Summing junction', 'Or junction', 'Card', 'Note',
+];
+/** A desktop window already open on the board. */
+async function watcher(bob: Page, id: string) {
+  await bob.goto(`/b/${id}`);
+  await ready(bob);
+}
+/** The shape shows on the other screen, where it landed. */
+async function seen(bob: Page, s: Shape) {
+  const { x, y, w, h } = s.transform;
+  await expect.poll(() => inkPixels(bob, x - 6, y - 6, w + 12, h + 12), { message: `the other person sees ${s.shape}` })
+    .toBeGreaterThan(150);
+}
+
+type Way = (page: Page, request: APIRequestContext, id: string) => Promise<void>;
+/** "/", "database", Enter. */
+const byKeyboard: Way = async (page, request, id) => {
+  await page.keyboard.press('/');
+  await page.keyboard.type('database');
+  await page.keyboard.press('Enter');
+  await only(request, id);
+};
+
+test('keyboard only: search and place, then place through the groups', async ({ page, bob, request }) => {
+  const id = await board(page);
+  await watcher(bob, id);
+  await byKeyboard(page, request, id);
+  await seen(bob, (await shapes(request, id))[0]);
+  // Move the Database aside, so the Decision doesn't cover it.
+  for (let i = 0; i < 25; i++) await page.keyboard.press('Shift+ArrowLeft');
+  await expect.poll(async () => centre((await shapes(request, id))[0]).x).toBe(390);
+  await seen(bob, (await shapes(request, id))[0]);
+
+  await page.keyboard.press('/');
+  // Recent, the Flowchart heading, its first row, then one to the right.
+  for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowRight']) await page.keyboard.press(key);
+  await expect(tile(page, 'Decision')).toBeFocused();
+  await page.keyboard.press('Enter');
+  const all = await only(request, id, 2);
+  expect(all.map((s) => s.shape)).toEqual(['flow.database', 'flow.decision']);
+  await seen(bob, all[1]);
+});
+
+test('mouse: drag one shape on and click another', async ({ page, bob, request }) => {
+  const id = await board(page);
+  await watcher(bob, id);
+  await button(page).click();
+  await lift(page, 'Database', 400, 300);
+  await page.mouse.up();
+  await seen(bob, (await only(request, id))[0]);
+  await button(page).click();
+  await tile(page, 'Database').click();
+  const all = await only(request, id, 2);
+  expect(all.map((s) => s.shape)).toEqual(['flow.database', 'flow.database']);
+  await seen(bob, all[1]);
+});
+
+const PHONE = { viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true };
+/** Open the sheet, search, tap the result. */
+const byTap: Way = async (page) => {
+  await button(page).tap();
+  await search(page).tap();
+  await search(page).fill('database');
+  await page.getByRole('option', { name: /^Database/ }).tap();
+};
+
+test('phone: open the sheet, search and tap', async ({ browser, bob, request }, info) => {
+  const id = boardId(info);
+  const ctx = await browser.newContext(PHONE);
+  await prepContext(ctx, 'Pam', info);
+  const phone = await ctx.newPage();
+  await phone.goto(`/b/${id}`);
+  await ready(phone);
+  await watcher(bob, id);
+  await byTap(phone, request, id);
+  const [s] = await only(request, id);
+  expect(s.shape).toBe('flow.database');
+  await seen(bob, s);
+  await ctx.close();
+});
+
+test('every way of placing a shape makes the same element', async ({ page, browser, request }, info) => {
+  const placed: Record<string, unknown>[] = [];
+  const take = async (id: string, i: number) => {
+    await expect.poll(async () => (await shapes(request, id)).length).toBe(i + 1);
+    const el = (await shapes(request, id))[i] as unknown as Record<string, unknown> & Shape;
+    const { id: _id, z: _z, stamps: _stamps, kind_stamp: _kind, transform, ...rest } = el;
+    const { x: _x, y: _y, ...size } = transform;
+    placed.push({ ...rest, size });
+  };
+  const id = await board(page);
+  await byKeyboard(page, request, id);
+  await take(id, 0);
+  await button(page).click();
+  await lift(page, 'Database', 300, 300);
+  await page.mouse.up();
+  await take(id, 1);
+  await button(page).click();
+  await tile(page, 'Database').click();
+  await take(id, 2);
+  const ctx = await browser.newContext(PHONE);
+  await prepContext(ctx, 'Pam', info);
+  const phone = await ctx.newPage();
+  await phone.goto(`/b/${id}`);
+  await ready(phone);
+  await byTap(phone, request, id);
+  await take(id, 3);
+  await ctx.close();
+  expect(placed[0].shape).toBe('flow.database');
+  for (const other of placed.slice(1)) expect(other).toEqual(placed[0]);
+});
+
+test('each of the 24 flowchart shapes is found by its name and placed', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const id = await board(page);
+  await slash(page);
+  const listed = await flow(page).getByRole('button').evaluateAll((bs) => bs.map((b) => [b.getAttribute('aria-label')!, b.getAttribute('data-shape')!]));
+  expect(listed.map(([name]) => name)).toEqual(ALL);
+  await page.keyboard.press('Escape');
+  for (const [i, [name, shape]] of listed.entries()) {
+    await page.keyboard.press('/');
+    await page.keyboard.type(name);
+    const first = page.getByRole('option').first();
+    await expect(first).toHaveAttribute('data-shape', shape);
+    await expect(first).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Enter');
+    await expect(panel(page)).toBeHidden();
+    await expect.poll(async () => (await shapes(request, id))[i]?.shape, { message: name }).toBe(shape);
+  }
+});
+
+test.describe('at 375x667', () => {
+  test.use(PHONE);
+  test('nothing is cut off with every group open, with results or with none', async ({ page }) => {
+    await board(page);
+    await button(page).tap();
+    const check = async (state: string) => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${state}: page`).toBe(true);
+      const problems = await panel(page).evaluate((p) => {
+        const out: string[] = [];
+        const scroll = p.querySelector('#shapes-scroll')!;
+        const sheet = p.getBoundingClientRect();
+        if (scroll.scrollWidth > scroll.clientWidth) out.push('the list scrolls sideways');
+        for (const el of p.querySelectorAll<HTMLElement>('button, input, [role=option]')) {
+          const r = el.getBoundingClientRect();
+          if (!r.width) continue;
+          if (r.left < sheet.left - 1 || r.right > sheet.right + 1) out.push(`${el.id || el.className} sticks out`);
+          // Below or above the sheet is fine only for what the list scrolls to.
+          if (!scroll.contains(el) && (r.top < 0 || r.bottom > innerHeight)) out.push(`${el.id || el.className} is off screen`);
+        }
+        for (const el of p.querySelectorAll<HTMLElement>('.shape-result-name span, .shapes-head-name, #shapes-hint')) {
+          if (el.getClientRects().length && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflow !== 'visible') out.push(`"${el.textContent}" is truncated`);
+        }
+        return out;
+      });
+      expect(problems, state).toEqual([]);
+    };
+    await expect(head(page)).toHaveAttribute('aria-expanded', 'true');
+    await check('groups');
+    await flow(page).getByRole('button').last().scrollIntoViewIfNeeded();
+    await inside(page, flow(page).getByRole('button').last());
+    await search(page).fill('flowchart');
+    await expect(page.getByRole('option')).toHaveCount(ALL.length);
+    await check('results');
+    await page.getByRole('option').last().scrollIntoViewIfNeeded();
+    await inside(page, page.getByRole('option').last());
+    await search(page).fill('zzz');
+    await check('no results');
+    await inside(page, page.locator('#shapes-none-clear'));
   });
 });

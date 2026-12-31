@@ -545,6 +545,11 @@ fn text(out: &mut String, e: &Element, fit: &Fit, area: (f32, f32, f32, f32), in
     let lines: Vec<String> = match ink {
         Ink::Below => label_below(e).map(|l| l.1).unwrap_or_default(),
         Ink::Arrow(_) => arrow_label(e).map(|l| l.lines.iter().take(MAX_LINES).map(|s| clean(s)).collect()).unwrap_or_default(),
+        // A library shape's label wraps in its area, as on the board.
+        Ink::Label | Ink::Text if shapes::of(e).is_some() => {
+            let source: String = e.text.chars().take(MAX_LINES * MAX_LINE_CHARS).collect();
+            xtt_doc::geom::wrap_text(&source, area.2 / fs).iter().take(MAX_LINES).map(|l| clean(l)).collect()
+        }
         _ => e.text.lines().take(MAX_LINES).map(clean).collect(),
     };
     if lines.iter().all(|l| l.trim().is_empty()) {
@@ -1148,6 +1153,59 @@ mod tests {
         assert!(l.lines.len() > 3, "{l:?}");
         for line in &l.lines {
             assert!(svg.contains(&format!(">{line}</tspan>")), "{line}: {svg}");
+        }
+    }
+
+    /// XTT-69: a library shape's label breaks in the thumbnail where it breaks on the board.
+    #[test]
+    fn a_library_shapes_label_wraps_in_its_area() {
+        let mut e = el(ElementKind::Shape, 0.0, 0.0, 144.0, 80.0);
+        e.shape = "flow.process".into();
+        e.text = "Wait for delivery".into();
+        let svg = render(std::slice::from_ref(&e)).unwrap();
+        assert!(svg.contains(">Wait for</tspan>") && svg.contains(">delivery</tspan>"), "{svg}");
+        e.text = "Check stock".into();
+        assert!(render(&[e]).unwrap().contains(">Check stock</tspan>"));
+    }
+
+    /// XTT-68: the composition of tests/e2e/specs/labels.spec.ts, before and after its second
+    /// rectangle moves. The label box meets no line, head or rectangle, and the thumbnail's
+    /// text is in it.
+    #[test]
+    fn a_compositions_label_is_clear_of_its_lines_heads_and_shapes() {
+        let layouts: [(&[(f32, f32)], (f32, f32)); 2] = [
+            (&[(400.0, 190.0), (525.0, 190.0), (525.0, 230.0), (650.0, 230.0)], (650.0, 190.0)),
+            (&[(350.0, 230.0), (350.0, 460.0), (450.0, 460.0)], (450.0, 420.0)),
+        ];
+        for (path, (x, y)) in layouts {
+            let rects = [el(ElementKind::Rectangle, 300.0, 150.0, 100.0, 80.0), el(ElementKind::Rectangle, x, y, 100.0, 80.0)];
+            let (x0, y0) = path.iter().fold((f32::MAX, f32::MAX), |(x, y), p| (x.min(p.0), y.min(p.1)));
+            let (x1, y1) = path.iter().fold((0f32, 0f32), |(x, y), p| (x.max(p.0), y.max(p.1)));
+            let mut arrow = el(ElementKind::Arrow, x0, y0, x1 - x0, y1 - y0);
+            arrow.points = path.iter().map(|p| Point { x: p.0 - x0, y: p.1 - y0 }).collect();
+            arrow.routing = Routing::Elbow;
+            arrow.arrowheads = Arrowheads { start: Arrowhead::FilledDiamond, end: Arrowhead::None };
+            arrow.text = "1..*".into();
+            let (o, size) = xtt_doc::geom::label_box(&arrow).unwrap();
+            // Every segment is level or upright, so its box is the segment itself.
+            let meets = |a: Point, b: Point| {
+                a.x.max(b.x) >= o.x && a.x.min(b.x) <= o.x + size.x && a.y.max(b.y) >= o.y && a.y.min(b.y) <= o.y + size.y
+            };
+            let world = world_points(&arrow);
+            assert!(!world.windows(2).any(|s| meets(s[0], s[1])), "a line: {o:?} {size:?}");
+            let heads = arrow_heads(&world, true, arrow.arrowheads, arrow.stroke_width);
+            assert!(heads[0].is_some() && heads[1].is_none());
+            let outline = &heads[0].as_ref().unwrap().outline;
+            let fold = |f: fn(f32, f32) -> f32, i: f32| outline.iter().fold(Point { x: i, y: i }, |m, p| Point { x: f(m.x, p.x), y: f(m.y, p.y) });
+            assert!(!meets(fold(f32::min, f32::MAX), fold(f32::max, f32::MIN)), "the head");
+            for r in &rects {
+                let t = r.transform;
+                assert!(!meets(Point { x: t.x, y: t.y }, Point { x: t.x + t.w, y: t.y + t.h }), "a rectangle");
+            }
+            let l = arrow_label(&arrow).unwrap();
+            let svg = render(&[rects[0].clone(), rects[1].clone(), arrow.clone()]).unwrap();
+            let at = format!(r#"<tspan x="{}" y="{}">1..*</tspan>"#, n(o.x + size.x * l.align_x.fraction()), n(o.y + arrow.font_size * 0.95));
+            assert!(svg.contains(&at), "{at}: {svg}");
         }
     }
 

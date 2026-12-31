@@ -650,6 +650,16 @@ fn wrap_line(line: &str, max: f32, out: &mut Vec<String>) {
     out.push(current.trim_end().to_string());
 }
 
+/// `text` as lines at most `max` font sizes wide, typed line breaks kept: how an arrow's label
+/// wraps, and close to how the board wraps a shape's.
+pub fn wrap_text(text: &str, max: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        wrap_line(line.trim_end_matches('\r'), max, &mut lines);
+    }
+    lines
+}
+
 /// Which side of its box a label's lines are aligned to (towards the arrow).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LabelAlign {
@@ -699,9 +709,7 @@ pub fn arrow_label(el: &Element) -> Option<ArrowLabel> {
     if el.text.trim().is_empty() {
         lines.push(String::new());
     } else {
-        for line in el.text.split('\n') {
-            wrap_line(line.trim_end_matches('\r'), ARROW_LABEL_WRAP / fs, &mut lines);
-        }
+        lines = wrap_text(&el.text, ARROW_LABEL_WRAP / fs);
     }
     let widest = lines.iter().map(|l| text_width(l)).fold(0.0, f32::max);
     let size = Point {
