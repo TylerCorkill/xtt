@@ -16,6 +16,8 @@ make lint          # clippy native AND --target wasm32-unknown-unknown, -D warni
 make e2e           # make web-release, then Playwright (tests/e2e) in webgpu + webgl2 projects (server started with XTT_DEV_LOGIN=1)
 ```
 
+CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`. The `lint-test` job runs `make web`, `make lint` and `make test`; `ci-passed` (named `CI passed`) fails unless every job in its `needs` succeeded. It is the one check to require (main's ruleset requires `CI passed`); add each new job to the `needs` of `ci-passed`. CI leaves out browser tests and the Docker build (for now), `cargo fmt`, coverage, the `#[ignore]` soak and GPU tests, and speed tests.
+
 - The pages are an Astro project in `frontend/` (static output, no SSR; needs Node ≥ 22, `npm ci` runs on first `make web`). It builds into `web/`, which is gitignored output: edit `frontend/`, never `web/`. The board page bundles the wasm client from `frontend/src/pkg` (wasm-pack's output, also gitignored), so the client is built before the pages.
 
 - Run a single test with `cargo test -p xtt-client --lib shift_click_and_marquee`. The packages are `xtt-doc`, `xtt-protocol`, `xtt-server`, `xtt-client` and `xtt-integration-tests`.

@@ -34,6 +34,19 @@ updates:
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
 
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      # Every night at 3am Pacific (follows PST/PDT).
+      interval: "cron"
+      cronjob: "0 3 * * *"
+      timezone: "America/Los_Angeles"
+    labels: [dependabot]
+    open-pull-requests-limit: 5
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
+
   - package-ecosystem: docker
     directory: /
     schedule:
