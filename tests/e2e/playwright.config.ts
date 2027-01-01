@@ -74,7 +74,7 @@ export default defineConfig({
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 1280, height: 800 },
-        launchOptions: { args: ['--disable-webgpu', '--disable-features=WebGPU'] },
+        launchOptions: { args: ['--disable-webgpu', '--disable-features=WebGPU', '--disable-3d-apis'] },
       },
       metadata: { backend: 'webgl2' },
     },
