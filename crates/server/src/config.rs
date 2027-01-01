@@ -37,7 +37,7 @@ pub struct Config {
     pub hello_timeout: Duration,
     /// Outbound queue per peer, in bytes of queued frames. A peer whose queue would exceed
     /// it is dropped (it reconnects and resyncs). A frame into an empty queue (e.g. a large
-    /// Welcome) is always accepted.
+    /// Welcome) is always accepted (`XTT_PEER_QUEUE_BYTES`, default 16 MiB).
     pub peer_queue_bytes: usize,
     /// Cap on queued frames per peer, which bounds the overhead of many tiny frames.
     pub peer_queue_frames: usize,
@@ -210,6 +210,9 @@ impl Config {
         }
         if let Some(v) = env_num("XTT_RETAIN_OPS")? {
             c.retain_ops = v;
+        }
+        if let Some(v) = env_num("XTT_PEER_QUEUE_BYTES")? {
+            c.peer_queue_bytes = usize::try_from(v)?;
         }
         if let Some(v) = env_num("XTT_BOARD_IDLE_SECS")? {
             c.board_idle_evict = Duration::from_secs(v);
