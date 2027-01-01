@@ -193,10 +193,14 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and every
 | `lint-test` | `make web`, `make lint`, `make test` |
 | `e2e-build` | `make e2e-build`; uploads `web/` and the server binary for the shards |
 | `e2e-webgl2 (1)` to `(4)` | the Playwright `webgl2` project in four shards; each uploads its report and traces (`playwright-report-webgl2-N`, 14 days) |
+| `docker` | builds the `Dockerfile` (linux/amd64, no build args, nothing pushed or started); required like the others. Pull requests read the layer cache, only `main` writes it |
+| `e2e-webgpu` | on macOS (`macos-26`): `make e2e-build`, then the Playwright `webgpu` and `webkit` projects in one run, no shards; uploads its report and traces (`playwright-report-webgpu`, 14 days). Report only |
 | `ci-passed` (named `CI passed`) | fails unless every job in its `needs` succeeded |
 
-`CI passed` is the one check to require (main's ruleset requires `CI passed`). A new job goes into the `needs` of `ci-passed`.
+`CI passed` is the one check to require (main's ruleset requires `CI passed`). A new job goes into the `needs` of `ci-passed`, with one exception: `e2e-webgpu` is report only, so it is left out. A red run shows on the pull request and doesn't block the merge.
 
 CI requires every spec in the `webgl2` project, except `perf.spec.ts` (left out when `CI` is set) and the opt-in `umami-live.spec.ts` (skipped without `XTT_UMAMI_LIVE=1`). With `CI` set, a test whose renderer or dev login is missing fails instead of skipping.
 
-Not run in CI: the `webgpu` and `webkit` browser projects (run `make e2e` locally), `perf.spec.ts` and other speed tests, the Docker build (for now), `cargo fmt`, coverage, and the `#[ignore]` soak and GPU tests.
+`e2e-webgpu` runs on every pull request (and every push to `main`) and covers WebGPU in Chromium and in WebKit, with the same two exceptions. Safari is covered by one test, `safari.spec.ts`, which fails on any renderer other than its project's.
+
+Not run in CI: `perf.spec.ts` and other speed tests, `cargo fmt`, coverage, and the `#[ignore]` soak and GPU tests.

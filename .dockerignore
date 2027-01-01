@@ -9,3 +9,6 @@ frontend/.astro
 .idea
 .claude
 tests/e2e
+docs
+.github
+*.md
