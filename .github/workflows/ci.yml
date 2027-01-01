@@ -64,7 +64,7 @@ jobs:
           push: false
           outputs: type=cacheonly
           cache-from: type=gha
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
+          cache-to: type=gha,mode=max # TEMP XTT-89 demo: let the PR write
 
   # The one check a ruleset requires. Add each new job's id to `needs`.
   ci-passed:
