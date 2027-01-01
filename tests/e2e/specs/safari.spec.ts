@@ -16,6 +16,8 @@ test('boots, connects and draws when GPUAdapterInfo lacks subgroup sizes (Safari
   });
   await openBoard(page, boardId(info));
   await expect(page.locator('body')).toHaveAttribute('data-boot', 'ready');
+  // A fallback renderer would also boot and draw, and wouldn't exercise the gap above.
+  await expect(page.locator('body')).toHaveAttribute('data-backend', info.project.metadata.backend);
   await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'online');
 
   // Interaction works: draw a rectangle and it becomes undoable.
