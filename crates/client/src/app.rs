@@ -957,7 +957,7 @@ mod imp {
                     }
                 }
                 NetEvent::Error(e) => {
-                    web_sys::console::warn_1(&format!("xtt net (temp XTT-89): {e}").into());
+                    web_sys::console::warn_1(&format!("xtt net: {e}").into());
                 }
                 // Terminal; `sync_ui` shows the access gate from `net.denied()`.
                 NetEvent::Denied(d) => {
