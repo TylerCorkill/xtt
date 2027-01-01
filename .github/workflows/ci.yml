@@ -146,45 +146,6 @@ jobs:
           retention-days: 14
           overwrite: true
 
-  # TEMP (XTT-87): does macos-26 still give a WebGPU adapter? Removed by the next commit.
-  temp-webgpu-probe:
-    runs-on: macos-26
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-      - run: npm ci && npx playwright install chromium webkit
-        working-directory: tests/e2e
-      - name: Request a WebGPU adapter in both browsers
-        working-directory: tests/e2e
-        run: |
-          sw_vers
-          node <<'JS'
-          const { chromium, webkit } = require('@playwright/test');
-          (async () => {
-            const args = ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--ignore-gpu-blocklist'];
-            let ok = true;
-            for (const [name, type, opts] of [['chromium', chromium, { channel: 'chromium', args }], ['webkit', webkit, {}]]) {
-              const browser = await type.launch(opts);
-              const page = await browser.newPage();
-              await page.route('http://localhost/', (r) => r.fulfill({ contentType: 'text/html', body: '<p>probe' }));
-              await page.goto('http://localhost/');
-              const got = await page.evaluate(async () => {
-                const a = navigator.gpu && (await navigator.gpu.requestAdapter());
-                if (!a) return null;
-                const d = await a.requestDevice();
-                return { vendor: a.info?.vendor, architecture: a.info?.architecture, fallback: a.info?.isFallbackAdapter, device: !!d };
-              });
-              console.log(name, browser.version(), JSON.stringify(got));
-              ok &&= !!got;
-              await browser.close();
-            }
-            process.exit(ok ? 0 : 1);
-          })();
-          JS
-
   # The one check a ruleset requires. Add each new job's id to `needs`.
   ci-passed:
     name: CI passed
