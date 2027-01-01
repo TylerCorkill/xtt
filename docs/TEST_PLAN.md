@@ -191,8 +191,12 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and every
 | job | what it does |
 |---|---|
 | `lint-test` | `make web`, `make lint`, `make test` |
+| `e2e-build` | `make e2e-build`; uploads `web/` and the server binary for the shards |
+| `e2e-webgl2 (1)` to `(4)` | the Playwright `webgl2` project in four shards; each uploads its report and traces (`playwright-report-webgl2-N`, 14 days) |
 | `ci-passed` (named `CI passed`) | fails unless every job in its `needs` succeeded |
 
 `CI passed` is the one check to require (main's ruleset requires `CI passed`). A new job goes into the `needs` of `ci-passed`.
 
-Not run in CI: browser tests (`make e2e`) and the Docker build (both for now), `cargo fmt`, coverage, the `#[ignore]` soak and GPU tests, and speed tests.
+CI requires every spec in the `webgl2` project, except `perf.spec.ts` (left out when `CI` is set) and the opt-in `umami-live.spec.ts` (skipped without `XTT_UMAMI_LIVE=1`). With `CI` set, a test whose renderer or dev login is missing fails instead of skipping.
+
+Not run in CI: the `webgpu` and `webkit` browser projects (run `make e2e` locally), `perf.spec.ts` and other speed tests, the Docker build (for now), `cargo fmt`, coverage, and the `#[ignore]` soak and GPU tests.
