@@ -1,5 +1,5 @@
 // What the sharing controls send to Umami (dev login, as accounts.spec.ts).
-import { test, expect, openBoard, waitForBoard, type Page } from './fixtures';
+import { test, expect, openBoard, waitForBoard, skipOrFail, type Page } from './fixtures';
 import { STATS, stubUmami, type UmamiStub } from './umami-stub';
 
 /** Sign in through /login's dev form and land on `next`. */
@@ -59,7 +59,7 @@ function expectClean(umami: UmamiStub, ...secrets: string[]) {
 test.describe('sharing analytics', () => {
   test.beforeEach(async ({ request }) => {
     const cfg = await (await request.get('/api/auth/config')).json();
-    test.skip(!cfg.enabled_providers.includes('dev'), 'server was started without XTT_DEV_LOGIN=1');
+    skipOrFail(!cfg.enabled_providers.includes('dev'), 'server was started without XTT_DEV_LOGIN=1');
   });
 
   test('each way into a share dialog counts one open', async ({ aliceCtx, board }) => {

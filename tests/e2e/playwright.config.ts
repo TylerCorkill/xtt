@@ -25,6 +25,8 @@ const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xtt-e2e-'));
 
 export default defineConfig({
   testDir: './specs',
+  // perf.spec.ts measures frame times, which mean nothing on a shared CI runner.
+  testIgnore: process.env.CI ? '**/perf.spec.ts' : [],
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,

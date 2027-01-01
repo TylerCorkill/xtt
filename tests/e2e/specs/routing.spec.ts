@@ -1,7 +1,7 @@
 // Elbow arrows end to end: two people on one board (the release's finish line), and the style
 // panel's Straight / Elbow choice with a mouse, a keyboard and a touch screen.
 import { PNG } from 'pngjs';
-import { test, expect, openBoard, waitForBoard, prepContext, drawRect, drag, selectTool, exportBoard, expectExport, live,
+import { test, expect, openBoard, waitForBoard, prepContext, drawRect, drag, selectTool, exportBoard, expectExport, live, skipOrFail,
   type Page, type ExportedElement } from './fixtures';
 
 type Pt = { x: number; y: number };
@@ -190,7 +190,7 @@ test.describe('arrow type', () => {
 
   test('Enter follows a keyboard-focused link in the access gate', async ({ alice, bob, board, request }) => {
     const cfg = await (await request.get('/api/auth/config')).json();
-    test.skip(!cfg.enabled_providers.includes('dev'), 'server was started without XTT_DEV_LOGIN=1');
+    skipOrFail(!cfg.enabled_providers.includes('dev'), 'server was started without XTT_DEV_LOGIN=1');
     // Alice claims the board, so it is private.
     await alice.goto(`/login?next=/b/${board}`);
     await alice.locator('#login-dev-name').fill('Alice');
