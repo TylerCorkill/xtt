@@ -183,3 +183,16 @@ E2E specs live in `tests/e2e/specs/`. Each runs under the `webgpu` and `webgl2` 
 | systems-diagrams.spec.ts | Finish line: a C4, a network and a threat-model diagram built the same way; upright routes that enter no other shape and cross zones straight; PNG ink and a thumbnail path per shape; screenshots in both themes |
 | reset.spec.ts | Reset path from the style panel and the context menu |
 | perf.spec.ts | Boards seeded by `xtt-seed`; each probe prints rAF frame p50/p95 plus `build_ms` and re-tessellation / re-shape counts from `window.__xtt_render_stats` (`localStorage['xtt:stats']`). Probes: 5k pan (soft p95 budget 20 ms WebGPU, 34 ms WebGL2), ~3k-point freehand stroke on 5k, dragging a 1k selection, dragging a shape with 200 attached arrows (soft budgets, also for the release), dragging 500 joined pairs (numbers only), marquee over 5k, zoom on 5k text elements |
+
+## 9. CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`.
+
+| job | what it does |
+|---|---|
+| `lint-test` | `make web`, `make lint`, `make test` |
+| `ci-passed` (named `CI passed`) | fails unless every job in its `needs` succeeded |
+
+`CI passed` is the one check to require (main's ruleset requires `CI passed`). A new job goes into the `needs` of `ci-passed`.
+
+Not run in CI: browser tests (`make e2e`) and the Docker build (both for now), `cargo fmt`, coverage, the `#[ignore]` soak and GPU tests, and speed tests.
