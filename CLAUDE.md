@@ -13,10 +13,11 @@ make pages         # astro build only (frontend/ changed, the wasm didn't); the 
 make dist          # web-release + scripts/dist-web.sh → target/web-dist: web/ checked for unhashed asset references, plus .br/.gz siblings. Serve with XTT_WEB_DIR=target/web-dist
 make test          # cargo test --workspace
 make lint          # clippy native AND --target wasm32-unknown-unknown, -D warnings, then `astro check` (TypeScript) in frontend/
-make e2e           # make web-release, then Playwright (tests/e2e) in webgpu + webgl2 projects (server started with XTT_DEV_LOGIN=1)
+make e2e-build     # what the browser tests run against: make web-release (with a dummy Umami website id), xtt-server and xtt-seed
+make e2e           # make e2e-build, then Playwright (tests/e2e) in webgpu + webgl2 + webkit projects (server started with XTT_DEV_LOGIN=1)
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`. The `lint-test` job runs `make web`, `make lint` and `make test`; `ci-passed` (named `CI passed`) fails unless every job in its `needs` succeeded. It is the one check to require (main's ruleset requires `CI passed`); add each new job to the `needs` of `ci-passed`. CI leaves out browser tests and the Docker build (for now), `cargo fmt`, coverage, the `#[ignore]` soak and GPU tests, and speed tests.
+CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`. The `lint-test` job runs `make web`, `make lint` and `make test`. `e2e-build` runs `make e2e-build` and uploads `web/` and the server binary; `e2e-webgl2 (1)` to `(4)` run the Playwright `webgl2` project against them in four shards, without building (each uploads a `playwright-report-webgl2-N` artifact). With `CI` set, a test whose renderer or dev login is missing fails instead of skipping. `ci-passed` (named `CI passed`) fails unless every job in its `needs` succeeded. It is the one check to require (main's ruleset requires `CI passed`); add each new job to the `needs` of `ci-passed`. CI leaves out the `webgpu` and `webkit` browser projects, `perf.spec.ts` and other speed tests, the opt-in `umami-live` specs, the Docker build (for now), `cargo fmt`, coverage, and the `#[ignore]` soak and GPU tests.
 
 - The pages are an Astro project in `frontend/` (static output, no SSR; needs Node ≥ 22, `npm ci` runs on first `make web`). It builds into `web/`, which is gitignored output: edit `frontend/`, never `web/`. The board page bundles the wasm client from `frontend/src/pkg` (wasm-pack's output, also gitignored), so the client is built before the pages.
 
