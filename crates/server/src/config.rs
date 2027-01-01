@@ -404,11 +404,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn temporary_deliberate_failure() {
-        assert_eq!(1 + 1, 3, "TEMPORARY: shows CI going red (XTT-82)");
-    }
-
-    #[test]
     fn secret_key_must_be_32_base64_bytes() {
         let k = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
         assert_eq!(parse_secret_key(k).unwrap()[31], 31);
