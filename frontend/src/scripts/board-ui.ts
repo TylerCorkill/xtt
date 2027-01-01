@@ -2,6 +2,7 @@
  * menu's close and keys, tool variant menus, toolbar roving focus. Rust (the wasm client)
  * owns everything else, and calls back through `window.xtt` (DESIGN.md §DOM contract;
  * crates/client/src/ui/dom.rs). */
+import { track } from './analytics';
 import { initials } from './auth';
 import { all, byId, copyText, req, stepIndex, store, toast } from './dom';
 
@@ -80,6 +81,7 @@ function openDialog(id: string) {
   if (id === 'share-dialog') shareUrl.value = location.origin + location.pathname;
   if (id === 'name-dialog') nameInput.value = name;
   d.showModal();
+  if (id === 'share-dialog') track('share-open', { from: 'board' });
   if (id === 'name-dialog' || id === 'share-dialog') {
     const i = req<HTMLInputElement>('input', d); i.focus(); i.select();
   } else { d.focus(); }
@@ -100,7 +102,10 @@ document.addEventListener('pointerdown', (e) => {
 
 /* ---- Clipboard ---- */
 function copyLink() {
-  copyText(shareUrl.value || location.href, () => toast('Link copied', 'success'), shareUrl);
+  copyText(shareUrl.value || location.href, () => {
+    toast('Link copied', 'success');
+    track('link-copy', { from: 'board', kind: 'board' });
+  }, shareUrl);
 }
 
 /* ---- JS-owned actions ---- */

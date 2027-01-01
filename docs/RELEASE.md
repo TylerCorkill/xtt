@@ -138,3 +138,41 @@ Steps 1 and 5 were run locally against a database a server was writing to, with 
 version (`a7af4cf`) and this one: the copy passed `integrity_check`, both versions exported the
 copied boards unchanged, the previous version failed on a board the new one had written, and
 opened the restored boards. The `fly` commands have **not** been run.
+
+# Tracking
+
+xtt.me sends page views and events to Umami at `stats.corkill.io` when the image is built with
+`PUBLIC_UMAMI_WEBSITE_ID`, set in `fly.toml` under `[build.args]`. Without that line the pages
+have no tracker and nothing is sent.
+
+## Turning it off
+
+1. Delete the `PUBLIC_UMAMI_WEBSITE_ID` line from `fly.toml` and commit that to `main`.
+2. Deploy current `main` from a clean checkout with `fly deploy`. **Don't deploy an older image
+   to get rid of the tracker:** an older server can't open boards that use newer features (see
+   above).
+3. `curl -fsS https://xtt.me/login | grep -c umami-tracker` should print `0`.
+
+Tabs opened before the deploy keep the tracker until they are reloaded.
+
+## After each Umami upgrade
+
+`c.js` loads live from `stats.corkill.io`, so an upgrade changes what xtt.me runs without a
+deploy, and could stop calling the function that removes board ids and invite tokens. Run the
+live tracker test after every upgrade. From the repo root:
+
+```sh
+PUBLIC_UMAMI_WEBSITE_ID=00000000-0000-0000-0000-000000000000 make web-release
+cargo build -p xtt-server
+cd tests/e2e
+npm ci && npx playwright install chromium
+XTT_UMAMI_LIVE=1 npx playwright test umami-live --project=webgpu --project=webgl2
+```
+
+It serves your local build as `https://xtt.me` and downloads the real `c.js`; it answers
+`/api/c` itself, so nothing is recorded in Umami and production is never contacted. All four
+tests should pass. `web/` keeps the dummy id until you build again.
+
+If a message holds an id or token, or arrives when Do Not Track is on, turn tracking off.
+A failure that says `c.js answered 403` means the stats server challenged the test and nothing
+was checked: wait a few minutes and run it again.

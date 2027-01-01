@@ -1,7 +1,9 @@
 /* /i/{token}: viewing never redeems the token (link previews fetch with GET); "Join board"
  * POSTs /api/invites/{token}/accept. */
+import { track } from './analytics';
 import { api, errorCode, type AuthConfig } from './auth';
 import { byId } from './dom';
+import { finishSignin } from './signin-stats';
 
 const join = byId<HTMLButtonElement>('invite-join');
 const m = /^\/i\/([A-Za-z0-9_-]+)$/.exec(location.pathname);
@@ -14,6 +16,8 @@ function fail(title: string, msg: string) {
   join.hidden = true;
 }
 
+const joined = (result: 'ok' | 'expired' | 'revoked' | 'not_found' | 'error') => track('invite-join', { result });
+
 const toLogin = () => location.replace('/login?next=' + encodeURIComponent(location.pathname));
 
 if (!token) {
@@ -24,6 +28,7 @@ if (!token) {
     if (!res.ok) throw new Error('status ' + res.status);
     const user = res.data.user;
     if (!user) return toLogin();
+    finishSignin();
     byId('invite-msg').textContent = 'Join as ' + user.display_name +
       ' to open and edit this board. You’ll be able to come back any time, without the link.';
     join.hidden = false;
@@ -35,16 +40,22 @@ if (!token) {
   join.addEventListener('click', () => {
     join.disabled = true;
     api<{ board_id: string }>('POST', '/api/invites/' + token + '/accept').then((res) => {
-      if (res.ok && res.data?.board_id) { location.replace('/b/' + encodeURIComponent(res.data.board_id)); return; }
+      if (res.ok && res.data?.board_id) {
+        joined('ok');
+        location.replace('/b/' + encodeURIComponent(res.data.board_id));
+        return;
+      }
       join.disabled = false;
       if (res.status === 401) { toLogin(); return; }
       const e = errorCode(res);
+      joined(e === 'invite_expired' ? 'expired' : e === 'invite_revoked' ? 'revoked' : e === 'invite_not_found' ? 'not_found' : 'error');
       if (e === 'invite_expired') fail('This invite link has expired', 'Invite links last 7 days. Ask the board’s owner for a new one.');
       else if (e === 'invite_revoked') fail('This invite link was revoked', 'Ask the board’s owner for a new one.');
       else if (e === 'invite_not_found') fail('This invite link isn’t valid', 'It may be mistyped, or the board was deleted.');
       else fail('Something went wrong', 'Reload to try again.');
     }, () => {
       join.disabled = false;
+      joined('error');
       fail('Something went wrong', 'We couldn’t reach the server. Reload to try again.');
     });
   });

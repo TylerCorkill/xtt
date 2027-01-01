@@ -3,6 +3,7 @@
  * `/api/me`, so a signed-out visitor doesn't log a 401. */
 import { api, initials, signOut, type AuthConfig, type User } from './auth';
 import { all, byId, req, stepIndex, toast } from './dom';
+import { finishSignin } from './signin-stats';
 
 const root = document.getElementById('account');
 if (root) {
@@ -38,7 +39,11 @@ if (root) {
   }
 
   api<AuthConfig>('GET', '/api/auth/config').then(
-    (res) => render(res.ok && res.data ? res.data.user : null),
+    (res) => {
+      const user = res.ok && res.data ? res.data.user : null;
+      if (user) finishSignin();
+      render(user);
+    },
     () => render(null),
   );
 

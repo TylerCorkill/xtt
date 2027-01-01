@@ -31,6 +31,8 @@ lint: $(NPM_DEPS)
 	@# astro check types the board page's import of the wasm client's bindings.
 	[ -f frontend/src/pkg/xtt_client.d.ts ] || $(WASM_DEV)
 	cd frontend && npm run check
+# A dummy website id, so the pages have the tracker tag; the specs never fetch the real script.
+e2e: export PUBLIC_UMAMI_WEBSITE_ID = 00000000-0000-0000-0000-000000000000
 e2e: web-release
 	cargo build -p xtt-server
 	cargo build -p xtt-integration-tests --bin xtt-seed

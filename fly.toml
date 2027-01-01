@@ -12,6 +12,11 @@ primary_region = "iad"
 [build]
   dockerfile = "Dockerfile"
 
+[build.args]
+  # xtt.me's website id in Umami (not a secret). Delete this line to build pages with no
+  # tracker; docs/RELEASE.md, Tracking, has the steps.
+  PUBLIC_UMAMI_WEBSITE_ID = "4c249a99-a68e-40f6-a75a-c70cd10d9829"
+
 [env]
   XTT_ADDR = "0.0.0.0:8080"
   XTT_DB = "/data/xtt.db"

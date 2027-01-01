@@ -12,6 +12,9 @@ import { defineConfig, devices } from '@playwright/test';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { keepStatsOffline } from './specs/umami-stub';
+
+keepStatsOffline();
 
 const port = Number(process.env.XTT_E2E_PORT ?? 8086);
 const external = process.env.XTT_E2E_URL;

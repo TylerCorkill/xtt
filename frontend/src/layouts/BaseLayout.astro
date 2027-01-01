@@ -1,9 +1,11 @@
 ---
-// Every page's <head> (favicon, stylesheet, the theme bootstrap) and the icon sprite.
+// Every page's <head> (favicon, stylesheet, the theme bootstrap, the Umami tracker) and the
+// icon sprite.
 // Page scripts go in the page, after its markup, as bundled <script> modules.
 import type { HTMLAttributes } from 'astro/types';
 import Sprite from '../components/Sprite.astro';
 import favicon from '../assets/favicon.svg?url';
+import umamiScrub from '../scripts/umami-scrub.js?raw';
 import '../styles/style.css';
 
 interface Props {
@@ -20,6 +22,8 @@ const {
   viewport = 'width=device-width, initial-scale=1, viewport-fit=cover',
   body = {},
 } = Astro.props;
+// Set at build time (see Dockerfile). Without it the pages have no tracker at all.
+const umamiId = import.meta.env.PUBLIC_UMAMI_WEBSITE_ID;
 ---
 <!doctype html>
 <html lang="en" data-theme="light">
@@ -41,6 +45,14 @@ const {
     document.documentElement.setAttribute('data-theme', t);
   })();
 </script>
+{umamiId && (
+  <>
+    {/* The cleaning function has to come first: without it the tracker sends raw addresses. */}
+    <script is:inline set:html={umamiScrub}></script>
+    <script is:inline async id="umami-tracker" src="https://stats.corkill.io/c.js" data-website-id={umamiId}
+      data-domains="xtt.me" data-do-not-track="true" data-before-send="xttUmamiScrub"></script>
+  </>
+)}
 </head>
 <body {...body}>
 <Sprite />

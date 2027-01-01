@@ -51,6 +51,33 @@ make e2e           # make web-release, then Playwright (tests/e2e) in webgpu + w
 - In a git worktree, another checkout's server may already hold port 8080. Run with `XTT_ADDR=127.0.0.1:8081 cargo run -p xtt-server`. Each server serves its own checkout's `web/` (build it with `make web` in that checkout).
 - `app.rs`, `ui/dom.rs` and `render/web.rs` compile only for wasm32. Native `cargo test`/`clippy` don't check them, so run the wasm clippy (part of `make lint`) after touching them.
 
+## Analytics (Umami)
+
+- Build variable `PUBLIC_UMAMI_WEBSITE_ID` (a website id, not a secret; a build argument in the Dockerfile's `web` stage). Unset or empty, the pages have no tracker. Set, `BaseLayout.astro` inlines `scripts/umami-scrub.js` and then the tracker tag (`https://stats.corkill.io/c.js`, sends only from `xtt.me`, honors Do Not Track).
+- `umami-scrub.js` is the tracker's `data-before-send`: it cuts every address and referrer down to `/board`, `/invite`, `/login`, `/account` or `/boards` plus `utm_*`, and drops repeated views. Board ids, invite tokens, `next` and search text never leave the page. It doesn't clean event data or the title, so keep ids and names out of both.
+- Events: `track(name, data?)` from `scripts/analytics.ts`. It never throws, waits for the tracker if it is still loading (up to 20 calls) and does nothing without the tag. Call it right before navigating, with no wait.
+- e2e: `make e2e` builds with a dummy id, and `playwright.config.ts` gives every browser context an empty script in place of the tracker (`specs/umami-stub.ts`). `stubUmami(context)`, before the context's first page, records what would be sent.
+- `XTT_UMAMI_LIVE=1` (opt-in) runs `specs/umami-live.spec.ts`, the real `c.js` against the local build; run it after each Umami upgrade (`docs/RELEASE.md`, Tracking).
+
+Event list (add each new event here):
+
+| Name | Data | When it fires |
+|---|---|---|
+| page view | none | A page loads, or its cleaned path changes |
+| `app-ready` | `renderer`: `webgpu`, `webgl2`; `load`: `<2s`, `2–5s`, `5–15s`, `>15s` | The board's renderer started (`body[data-boot=ready]`), once |
+| `app-failed` | none | The board failed to start: no WebGPU or WebGL2, or the wasm didn't load, once |
+| `access-refused` | `gate`: `sign-in`, `forbidden`; `from`: `home`, `board` | The server refuses the board (`body[data-gate]`), once; `from` is the address the page was opened at |
+| `connection-lost` | none | A connection that was online first drops (not by a refusal), once |
+| `signin-start` | `provider`: `github`, `google`, `apple` or `dev` | A provider button on `/login` is used, or the dev form is submitted |
+| `signin-done` | `provider` | A signed-in user is next seen in that tab, within 20 minutes of the start and after any two-factor code (`scripts/signin-stats.ts`) |
+| `signin-error` | `code`: an own key of `ERRORS` in `scripts/auth.ts` | `/login` shows an error from `#error=`, or a submitted two-factor code fails |
+| `totp-change` | `on`: `true` or `false` | The server accepts turning two-factor on or off |
+| `share-open` | `from`: `board` or `boards` | A share dialog opens, on the board page or `/boards` |
+| `link-copy` | `from`: `board` or `boards`; `kind`: `board` or `invite` | A copy button or menu item copies a link (not when the copy fails, or for Ctrl+C by hand) |
+| `invite-create` | none | The server returns a new invite link |
+| `invite-join` | `result`: `ok`, `expired`, `revoked`, `not_found` or `error` | "Join board" gets an answer (nothing for a 401, which goes to sign-in) |
+| `visibility-change` | `to`: `public` or `private` | The server accepts a visibility change, on the board page or `/boards` |
+
 ## Architecture
 
 The design doc is `docs/ARCHITECTURE.md`. The UX spec and DOM contract (ids, `data-*` attributes, shortcuts) are in `docs/DESIGN.md`. Auth strategy and sign-in setup (providers, keys, prod checklist) are in `docs/AUTH.md`. The bug tracker is `docs/notes/bugs.md`.
