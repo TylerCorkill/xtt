@@ -1,4 +1,4 @@
-.PHONY: web web-release pages dist dev test lint e2e clean
+.PHONY: web web-release pages dist dev test lint e2e e2e-build clean
 # The pages are an Astro project in frontend/ that builds into web/ (what the server serves,
 # XTT_WEB_DIR). The board page imports the wasm client from frontend/src/pkg, so the wasm is
 # built first and bundled (content-hashed) with the rest.
@@ -32,10 +32,11 @@ lint: $(NPM_DEPS)
 	[ -f frontend/src/pkg/xtt_client.d.ts ] || $(WASM_DEV)
 	cd frontend && npm run check
 # A dummy website id, so the pages have the tracker tag; the specs never fetch the real script.
-e2e: export PUBLIC_UMAMI_WEBSITE_ID = 00000000-0000-0000-0000-000000000000
-e2e: web-release
+e2e e2e-build: export PUBLIC_UMAMI_WEBSITE_ID = 00000000-0000-0000-0000-000000000000
+e2e-build: web-release  ## everything the browser tests run against (CI runs the tests elsewhere)
 	cargo build -p xtt-server
 	cargo build -p xtt-integration-tests --bin xtt-seed
+e2e: e2e-build
 	cd tests/e2e && npx playwright test
 clean:
 	cargo clean; rm -rf web frontend/src/pkg frontend/.astro
