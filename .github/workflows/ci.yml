@@ -19,7 +19,6 @@ env:
 
 jobs:
   lint-test:
-    if: false # TEMPORARY: skip to show CI passed goes red
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
