@@ -52,4 +52,6 @@ ENV XTT_ADDR=0.0.0.0:8080 \
 
 VOLUME /data
 EXPOSE 8080
+# TEMP XTT-89 demo
+RUN false
 CMD ["xtt-server"]
