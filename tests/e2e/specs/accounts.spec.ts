@@ -1,7 +1,7 @@
 // Accounts end to end, signing in with dev login (the spawned server sets XTT_DEV_LOGIN=1):
 // a private board, the access gate, an invite, live drawing with a member, removing the
 // member, and making the board public.
-import { test, expect, openBoard, waitForBoard, drawRect, expectExport, live, inkPixels, prepContext, type Page } from './fixtures';
+import { test, expect, openBoard, waitForBoard, drawRect, expectExport, live, inkPixels, prepContext, skipOrFail, type Page } from './fixtures';
 
 /** Sign in through /login's dev form and land on `next`. */
 async function signIn(page: Page, name: string, next: string) {
@@ -26,7 +26,7 @@ async function closeShare(page: Page) {
 test.describe('accounts', () => {
   test.beforeEach(async ({ request }) => {
     const cfg = await (await request.get('/api/auth/config')).json();
-    test.skip(!cfg.enabled_providers.includes('dev'), 'server was started without XTT_DEV_LOGIN=1');
+    skipOrFail(!cfg.enabled_providers.includes('dev'), 'server was started without XTT_DEV_LOGIN=1');
   });
 
   test('private board: gate, invite, live collaboration, removal, going public', async ({ alice, bob, board, browser }, info) => {

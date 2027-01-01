@@ -1,7 +1,7 @@
 // The sign-in events: what a tab records from the start of a sign-in to its end, the errors
 // on the way, and two-factor being turned on or off.
 import { createHmac } from 'node:crypto';
-import { test, expect, boardId, type BrowserContext, type Page } from './fixtures';
+import { test, expect, boardId, skipOrFail, type BrowserContext, type Page } from './fixtures';
 import { stubUmami, type UmamiStub } from './umami-stub';
 
 const STORE = 'xtt:signin';
@@ -88,7 +88,7 @@ async function enableTotp(page: Page) {
 
 test.beforeEach(async ({ request }) => {
   const cfg = await (await request.get('/api/auth/config')).json();
-  test.skip(!cfg.enabled_providers.includes('dev'), 'server was started without XTT_DEV_LOGIN=1');
+  skipOrFail(!cfg.enabled_providers.includes('dev'), 'server was started without XTT_DEV_LOGIN=1');
 });
 
 test('a dev sign-in is one start and one done, wherever it comes back to', async ({ context, page }, info) => {

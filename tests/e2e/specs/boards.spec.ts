@@ -1,7 +1,7 @@
 // The /boards page (dev login; the spawned server sets XTT_DEV_LOGIN=1): the empty state,
 // a page of 12 with a pager, a thumbnail for a drawn board, rename, search, filters, the
 // list view, delete, and thumbnail access for someone signed out.
-import { test, expect, openBoard, waitForBoard, drawRect, expectExport, live, type Page } from './fixtures';
+import { test, expect, openBoard, waitForBoard, drawRect, expectExport, live, skipOrFail, type Page } from './fixtures';
 
 async function signIn(page: Page, name: string, next: string) {
   await page.goto(`/login?next=${encodeURIComponent(next)}`);
@@ -22,7 +22,7 @@ function watchErrors(page: Page): string[] {
 test.describe('boards page', () => {
   test.beforeEach(async ({ request }) => {
     const cfg = await (await request.get('/api/auth/config')).json();
-    test.skip(!cfg.enabled_providers.includes('dev'), 'server was started without XTT_DEV_LOGIN=1');
+    skipOrFail(!cfg.enabled_providers.includes('dev'), 'server was started without XTT_DEV_LOGIN=1');
   });
 
   test('lists boards a page at a time, with thumbnails and owner actions', async ({ alice, browser, board }, info) => {
