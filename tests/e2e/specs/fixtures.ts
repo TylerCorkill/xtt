@@ -28,7 +28,17 @@ export async function prepContext(ctx: BrowserContext, name: string, info: TestI
   }
 }
 
-/** Open /b/<id> and wait until the client reports boot ready (skips if no GPU backend in this env). */
+/**
+ * When `condition` holds (the environment can't run this test): throw `reason` in CI, so a green
+ * run can't hide untested specs, and skip the test everywhere else.
+ */
+export function skipOrFail(condition: boolean, reason: string) {
+  if (!condition) return;
+  if (process.env.CI) throw new Error(reason);
+  base.skip(true, reason);
+}
+
+/** Open /b/<id> and wait until the client reports boot ready (no GPU backend: skips, fails in CI). */
 export async function openBoard(page: Page, id: string) {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -38,7 +48,7 @@ export async function openBoard(page: Page, id: string) {
   (page as any).__errors = errors;
 }
 
-/** Wait until the board page already loaded in `page` is ready and online (skips if no GPU backend). */
+/** Wait until the board page already loaded in `page` is ready and online (no GPU backend: skips, fails in CI). */
 export async function waitForBoard(page: Page, errors: string[] = []) {
   await page.waitForFunction(() => {
     const s = document.body?.dataset.boot;
@@ -47,7 +57,7 @@ export async function waitForBoard(page: Page, errors: string[] = []) {
   const boot = await page.evaluate(() => document.body.dataset.boot);
   if (boot === 'failed') {
     const detail = await page.locator('#fatal-detail').textContent().catch(() => '');
-    base.skip(true, `renderer could not start in this environment: ${detail} ${errors.join(' | ')}`);
+    skipOrFail(true, `renderer could not start in this environment: ${detail} ${errors.join(' | ')}`);
   }
   await expect(page.locator('#conn-status')).toHaveAttribute('data-state', 'online', { timeout: 15_000 });
 }
