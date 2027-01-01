@@ -35,3 +35,6 @@ pub fn start() {
         }
     });
 }
+
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+compile_error!("TEMP: XTT-86 demo, broken release build");
