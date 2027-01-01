@@ -65,7 +65,7 @@ export default defineConfig({
         viewport: { width: 1280, height: 800 },
         // Headed-equivalent GPU path; headless shell has no WebGPU adapter on most hosts.
         channel: 'chromium',
-        launchOptions: { args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--ignore-gpu-blocklist'] },
+        launchOptions: { args: ['--disable-features=WebGPUService'] },
       },
       metadata: { backend: 'webgpu' },
     },
